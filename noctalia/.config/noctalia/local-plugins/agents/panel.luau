@@ -310,7 +310,7 @@ local function ampRouting(data, amp)
       table.insert(titleRow, ui.label({ text = "SERVING", color = "primary", fontWeight = "bold", fontSize = 11 }))
     end
     table.insert(rows, ui.row({ key = `amp-route-{i}`, gap = 10, align = "center" }, {
-      shared.brandIcon(p.type == "openai_chatgpt" and "codex" or "amp", 16),
+      shared.brandIcon(p.type == "openai_chatgpt" and "codex" or p.type == "claude_sub" and "claude" or "amp", 16),
       ui.column({ gap = 1, flexGrow = 1 }, {
         ui.row({ gap = 8, align = "center" }, titleRow),
         muted(summary, { fontSize = 11, color = summaryColor, maxLines = 1 }),
