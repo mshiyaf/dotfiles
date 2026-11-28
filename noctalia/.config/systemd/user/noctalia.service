@@ -1,0 +1,16 @@
+[Unit]
+Description=Noctalia desktop shell
+PartOf=graphical-session.target
+After=graphical-session.target
+StartLimitIntervalSec=60
+StartLimitBurst=5
+
+[Service]
+ExecStart=/usr/bin/noctalia
+Restart=always
+RestartSec=2
+Slice=session.slice
+# An app launched by the shell must not take the shell down on OOM.
+OOMPolicy=continue
+# Leave launched apps running when the shell itself is restarted.
+KillMode=process
