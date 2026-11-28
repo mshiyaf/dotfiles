@@ -85,6 +85,7 @@ TARGET=/tmp/test ./bootstrap.sh     # link into another directory (testing)
 - **SDDM HiDPI:** `sddm/etc/sddm.conf.d/hidpi.conf` is tuned to one 2560x1600 panel.
   Copy it to `/etc/sddm.conf.d/` by hand if it fits.
 - **CUPS label printer:** see `cups/README.md`.
+- **DNS privacy (Wi-Fi fallback DNS, Mullvad Browser policy):** see `docs/DNS-PRIVACY.md`.
 
 ## Keeping it current
 
