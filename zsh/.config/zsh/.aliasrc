@@ -45,6 +45,7 @@ alias python=python3
 # alias vi=vim
 alias t=tmux
 alias ta="tmux a"
+alias hs="~/.config/zsh/herdr-sessionizer.sh"
 # alias backup="python ~/OneDrive/Back\ Up/backup_script.py"
 alias fin=fzf
 alias yt=youtube-dl
