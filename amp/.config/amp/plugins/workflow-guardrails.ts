@@ -204,8 +204,9 @@ export default function workflowGuardrails(amp: PluginAPI) {
     const reason = blockedCommandReason(shell.command, commandPolicy);
     if (!reason) return { action: "allow" };
 
-    const active = amp.activeThread.current?.id === event.thread.id;
-    if (active) {
+    // Ask in every interactive thread, including ones driven from another device or a parent
+    // thread. Bounded Crew/Gate runs never get a prompt and are always rejected.
+    if (process.env.CREW_MANAGED !== "1") {
       try {
         const confirmed = await ctx.ui.confirm({
           title: "Potentially destructive or outward-facing command",

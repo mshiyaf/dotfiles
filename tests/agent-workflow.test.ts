@@ -153,6 +153,22 @@ describe("Amp plugin integration", () => {
       );
       expect(result?.action).toBe("reject-and-continue");
     }
+
+    const push = { toolUseID: "tool-test", tool: "shell_command", input: { command: "git push origin main" }, thread: { id: "thread-test" } };
+    let prompts = 0;
+    const approve = { ui: { confirm: () => { prompts += 1; return Promise.resolve(true); } } };
+    expect((await toolHandler?.(push, approve))?.action).toBe("allow");
+    expect(prompts).toBe(1);
+
+    const previous = process.env.CREW_MANAGED;
+    process.env.CREW_MANAGED = "1";
+    try {
+      expect((await toolHandler?.(push, approve))?.action).toBe("reject-and-continue");
+      expect(prompts).toBe(1);
+    } finally {
+      if (previous === undefined) delete process.env.CREW_MANAGED;
+      else process.env.CREW_MANAGED = previous;
+    }
   });
 
   test("serializes overlapping Herdr lifecycle reports", async () => {

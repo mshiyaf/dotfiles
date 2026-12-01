@@ -251,7 +251,8 @@ primary agent and delegated subagents, but still denies `git push`/`sudo`/hard-r
 dangerous `rm -rf`); `claude` via `--permission-mode acceptEdits` + a
 `git push`/`sudo`/hard-reset deny-list; `codex` via the `workspace-write` sandbox (network off, so
 push is blocked); Amp requires the stowed `workflow-guardrails` plugin, which parses direct shell
-commands and rejects risky operations when no interactive approval surface exists.
+commands and rejects risky operations under `CREW_MANAGED` or when no interactive approval surface exists.
+Outside Crew/Gate, every agent asks before `git push` instead of blocking it.
 CommandCode is the one exception on the *flag*: its headless (`-p`) mode is read-only and cannot
 edit or commit without `--yolo`, so a tasked CommandCode crewmate runs `--yolo` **bounded by the
 required `CREW_MANAGED`-gated PreToolUse guard hook** (`crew-guard.sh`), which denies

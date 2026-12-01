@@ -46,7 +46,7 @@
           "php artisan test*": "allow",
           "vendor/bin/phpunit*": "allow",
           "pytest*": "allow",
-          "git push*": "deny",
+          "git push*": "ask",
           "git reset --hard*": "deny",
           "git clean -f*": "deny",
           "sudo*": "deny",

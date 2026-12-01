@@ -60,6 +60,6 @@ prefix_rule(
 
 prefix_rule(
     pattern = ["git", "push"],
-    decision = "forbidden",
-    justification = "Never push automatically; ask the user to push explicitly after review",
+    decision = "prompt",
+    justification = "Pushing publishes commits; ask the user to approve every push",
 )
