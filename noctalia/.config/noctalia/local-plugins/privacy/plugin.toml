@@ -1,13 +1,13 @@
 id = "mshiyaf/privacy"
 name = "Desktop Privacy"
-version = "0.1.0"
+version = "0.2.0"
 plugin_api = 24
 author = "mshiyaf"
 license = "MIT"
 icon = "shield-lock"
-description = "Pause clipboard history and hide currently-playing information in Noctalia."
-tags = ["privacy", "clipboard", "media", "shortcut"]
-dependencies = ["uv", "wl-copy"]
+description = "Block USB webcams, mute desktop microphones, pause clipboard history and hide media in Noctalia."
+tags = ["privacy", "clipboard", "media", "camera", "microphone", "shortcut"]
+dependencies = ["uv", "wl-copy", "pw-dump", "wpctl", "pkexec", "modprobe", "rmmod"]
 
 [[setting]]
 key = "private_mode"
