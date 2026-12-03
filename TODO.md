@@ -4,16 +4,23 @@
 
 Agents work through Herdr Core by default (see `agents/AGENTS.md` and the `herdr-core` skill).
 The workflow is one Claude session that manages everything, delegating through `hc`.
+Plan and open questions: [Agentic setup plan](https://claude.ai/artifact/KmHhDTnKT8CVNvQgLbWuLa).
+Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https://ampcode.com/artifacts/agentic-development-setup-herdr-claude-and-pi-2b8f8ca0-2250-44c5-b0fc-e056b9093c20) (Amp, public).
 
 - [ ] Design a space-based coordinator: one coordinator agent per Herdr space (project or task), delegating to workers through `hc run --bg` with templates, `hc wait --children`, and `hc send` reports.
   Decided (2026-12-03): no main Claude above the spaces; the user talks to each space's coordinator directly and switches spaces to move between projects.
   Decided (2026-12-03): every implementer gets its own git worktree and branch; the coordinator reviews and merges each branch.
   Decided (2026-12-03): the coordinator is always Claude.
   Workers can be Claude (2 accounts), Codex (2 accounts) or Amp, chosen by remaining quota (`ai-usage --json`); model and effort are chosen by task complexity.
-  Decided (2026-12-03): `ai-account switch` sets one login per tool for the whole machine, so run the second account through Amp instead.
-  Amp uses the Claude and Codex subscriptions, so native Claude runs on one account and Amp's Claude on the other.
-  Fallback if that isn't enough: a launcher that gives each worker its own login folder (`CLAUDE_CONFIG_DIR` / `CODEX_HOME`), with shared settings, hooks and skills linked in.
-  To check: `ai-usage` reports Amp's quota as unknown, so the coordinator can't yet see how much is left on the Amp side.
+  Decided (2026-12-03): `ai-account switch` sets one login per tool for the whole machine, so second accounts run as native workers through a login-folder launcher, not through Amp.
+  Hard requirement: every session, from any account, resumes from any terminal with plain `claude --resume` / `codex resume`.
+  Amp stays an extra worker; `ai-usage` reports its quota as unknown.
+  Decided (2026-12-03): any tool we adopt must run the real CLIs and leave sessions in their normal place.
+  T3 Code is dropped: OpenCode history kept inside it couldn't be resumed elsewhere, and Herdr's phone app already opens the real terminal.
+- [ ] Build the login-folder launcher for `hc` workers.
+  Each account folder (e.g. `~/.local/share/ai-accounts/claude-personal/`) holds only the login (`.credentials.json` / `auth.json`); everything else links back to `~/.claude` or `~/.codex`, so history, settings, hooks and skills are shared.
+  Workers start with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to that folder; your own sessions keep the default home.
+  Verify first: what in Claude's `.claude.json` can be shared without mixing accounts, that Codex state databases are safe across two homes, and that a worker's session resumes from a plain terminal.
 - [ ] Track `hc` templates (`~/.config/herdr-core/templates/*.md`) in a new stow package, e.g. implementer, reviewer, and simplifier roles.
 - [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
 
