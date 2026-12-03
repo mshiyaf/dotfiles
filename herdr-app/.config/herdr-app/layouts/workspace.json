@@ -205,6 +205,22 @@
           "label": "Folded"
         }
       ]
+    },
+    "window_buttons": {
+      "kind": "choice",
+      "label": "Window buttons",
+      "description": "Minimize, maximize and close in the tab row. Tiling window managers (niri) don't need them.",
+      "default": "hide",
+      "choices": [
+        {
+          "value": "hide",
+          "label": "Hide"
+        },
+        {
+          "value": "show",
+          "label": "Show"
+        }
+      ]
     }
   },
   "preview": "mods/sheet-tabs/preview.svg",
