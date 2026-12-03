@@ -10,6 +10,9 @@ Project-specific rules live in each repo's own `AGENTS.md`.
 - Lead with the shortest useful answer; expand only when asked.
 - On technical decisions, don't give much weight to development cost.
   Prefer quality, simplicity, robustness, scalability, and long-term maintainability.
+- We work through Herdr Core (`hc`) unless stated otherwise.
+  Use the `herdr-core` skill for delegating, slow commands, servers, and waiting.
+- Before stating any time estimate, follow the `effort-estimate` skill: size only the delta over existing code, at agent pace.
 
 ## Safety
 - Confirm before hard-to-reverse or outward-facing actions (push, deploy, delete, send).

@@ -1,12 +1,31 @@
 ---
 name: effort-estimate
-description: Use when estimating effort, timeline, cost, budget, phases, or rough quotation for client work. Defaults to INR unless another currency is specified.
+description: Use before giving ANY time or effort estimate, including a one-line duration in conversation about a task in the current repo, and when estimating effort, timeline, cost, budget, phases, or rough quotation for client work. Defaults to INR unless another currency is specified.
 ---
 
 # Effort Estimate
 
 Use this skill to give a structured effort, timeline, and cost response.
 Do not create a proposal document unless the user explicitly asks for one.
+
+## Inline Estimates for Repo Tasks
+
+Applies whenever you state a duration for work in the current codebase, even in passing ("about 2 days").
+Skip the WhatsApp version, pricing, and the output template below; answer in one or two lines.
+
+1. Inventory first.
+   Before quoting, look at what already exists: queries, handlers, models, routes, middleware, response builders, tests, and patterns to copy.
+2. Estimate only the delta.
+   Size the new code and wiring, not the feature as if built from scratch.
+3. Use agent pace, not human pace.
+   Assume a coding agent does the implementation, with a human reviewing.
+4. Calibrate against this ladder:
+   - Wiring new routes, config, flags, or response shapes onto existing logic: 30 minutes to 2 hours.
+   - A new feature inside existing patterns (new model or migration, handlers, tests): half a day to 1 day.
+   - A new subsystem, external integration, data migration, or unclear requirements: days, with the driver named.
+5. Separate agent time from human-gated time (review, deploy, approvals, client sign-off) and say which is which.
+6. Anything above a day must name the specific non-reused piece that drives it.
+   If you cannot name one, reduce the estimate.
 
 ## Defaults
 
