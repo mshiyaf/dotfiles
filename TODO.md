@@ -6,7 +6,8 @@ Agents work through Herdr Core by default (see `agents/AGENTS.md` and the `herdr
 The workflow is one Claude session that manages everything, delegating through `hc`.
 
 - [ ] Design a space-based coordinator: one coordinator agent per Herdr space (project or task), delegating to workers through `hc run --bg` with templates, `hc wait --children`, and `hc send` reports.
-  Open questions are tracked in the plan, not here.
+  Decided (2026-12-03): no main Claude above the spaces; the user talks to each space's coordinator directly and switches spaces to move between projects.
+  Decided (2026-12-03): every implementer gets its own git worktree and branch; the coordinator reviews and merges each branch.
 - [ ] Track `hc` templates (`~/.config/herdr-core/templates/*.md`) in a new stow package, e.g. implementer, reviewer, and simplifier roles.
 - [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
 
