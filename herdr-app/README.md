@@ -10,8 +10,11 @@ Only files that belong to you are tracked:
 - `themes/noctalia-tui.json` - the TUI's colors from `herdr/.config/herdr/config.toml`, on kitty's Noctalia background and ANSI palette.
   It is a snapshot, so it does not follow later Noctalia theme changes.
 - `mods/sessionizer/` - opens `zsh/.config/zsh/herdr-sessionizer.sh` in a popup on `Ctrl+B f`, the GUI's version of the TUI's `prefix+f`.
-- `layouts/workspace.json` - a clone of the shipped `main` layout with `worktree-support` as the spaces list.
+- `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as the spaces list and `workspace-tabs` as the tab row.
   Switch with `ctrl-shift-l`.
+  Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and swap those two blocks back in.
+- `mods/workspace-tabs/` - a copy of the shipped `sheet-tabs` mod plus keyboard tab reordering (`Alt+Shift+[` / `]`).
+  Mods cannot import across folders, so its blocks marked "Local" must be re-applied when taking a newer `sheet-tabs`.
 
 Everything else in `~/.config/herdr-app` is written by the app, so it stays out of this package.
 That includes shipped mods and layouts, which the app restores on start if edited.
