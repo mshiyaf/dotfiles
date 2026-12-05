@@ -35,3 +35,23 @@ To change what the person sees (spaces, tabs, panes), run `herdr-app --skill` in
 - Antigravity (`agy`): only the official, unmodified binary, one account, never an account switcher.
   Never read its quota or local server from outside agy, and leave its permission prompts to the user.
 - Without `$HC_TERMINAL_ID`, or if `hc` is missing, say so and fall back to normal tools.
+
+## Coordinating a space
+
+When you are a space's coordinator (one Claude per Herdr space), these are the user's decisions of 2026-12-05.
+
+- Brief first: write `.agents/briefs/<task>.md` in the main checkout (ignored globally by git) with Task, Acceptance, Scope, Approved, Owner, Result and Next.
+  Give workers its absolute path.
+- Pick the pool with `ai-usage --json` (never for agy) and the model and effort by task size.
+- Workers run interactively in background `hc` terminals, each in its own worktree and branch.
+  Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.
+  Command Code is the exception: give it bounded `cmd --yolo -p` tasks, since `hc` can't see its status.
+- Check resources before every local launch: at most 3 workers per space and 6 overall, and only while `MemAvailable` stays above 3 GB with about 1.5 GB per new worker and the 1-minute load below the core count.
+  If the machine is short, queue the task or run it on an Amp orb (`amp -ox "<brief path and task>"`), then bring the result into a worktree with `amp sync --apply <thread>`.
+  Amp and its orbs use the ChatGPT subscription; Claude subscriptions stay in the official Claude Code CLI.
+- Merge gate: a read-only reviewer on a different model checks the diff, you rerun the checks, and any open item in the brief blocks.
+  When all pass, merge into the local branch yourself; this is the user's standing exception to "never auto-merge".
+  Ask the user only for critical cases: a blocking review finding still open after one fix round, a conflict you can't resolve safely, or changes to secrets, auth, payments, data migrations or data deletion.
+  Never push or deploy.
+- Repo memory: after a merge, add durable lessons (conventions, gotchas, commands) to the repo's own `AGENTS.md`, so every agent and machine sees them.
+  Workers keep Claude auto memory off.

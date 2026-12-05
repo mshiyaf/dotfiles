@@ -87,3 +87,6 @@ $RECYCLE.BIN/
 .com.apple.timemachine.donotpresent
 
 **/.claude/settings.local.json
+
+# Agent task briefs written by hc coordinators (see herdr-core skill)
+.agents/briefs/

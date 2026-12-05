@@ -4,7 +4,7 @@
 
 Agents work through Herdr Core by default (see `agents/AGENTS.md` and the `herdr-core` skill).
 The workflow is one Claude session that manages everything, delegating through `hc`.
-Plan and open questions: [Agentic setup plan](https://claude.ai/artifact/KmHhDTnKT8CVNvQgLbWuLa).
+Plan, decisions and open questions: [docs/agentic-setup-plan.md](docs/agentic-setup-plan.md); visual summary: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6).
 Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https://ampcode.com/artifacts/agentic-development-setup-herdr-claude-and-pi-2b8f8ca0-2250-44c5-b0fc-e056b9093c20) (Amp, public).
 
 - [ ] Design a space-based coordinator: one coordinator agent per Herdr space (project or task), delegating to workers through `hc run --bg` with templates, `hc wait --children`, and `hc send` reports.
@@ -42,8 +42,3 @@ Remove it and everything that only exists for it:
 - [ ] Crew handling in `scripts/.local/bin/gate`, `scripts/.local/bin/ai-branch-name`, `scripts/.local/bin/amp-global-sync`, `amp/.config/amp/plugins/workflow-guardrails.ts`, and `agents/.claude/settings.json`.
 - [ ] Crew references in `agents/.config/opencode/skills/ship-gate/` and `init-agents-md/`, `amp/.config/amp/AGENTS.md`, and the docs (`docs/WORKFLOW.md`, `agents/README.md`, `scripts/README.md`, `opencode/README.md`).
 - [ ] Crew tests in `tests/agent-workflow.test.ts`.
-
-## Fixes
-
-- [ ] `make agents-sync` fails: the AWS skills (`amazon-bedrock`, `aws-*`) were installed into `~/.agents/skills` as real folders on 2026-11-04, and the script refuses to replace them with links.
-  Replace them with links to this repo's copies, then rerun.

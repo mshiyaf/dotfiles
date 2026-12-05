@@ -1,0 +1,214 @@
+# Agentic setup plan
+
+Local copy of the Claude Docs plan (started 2026-12-03), rebuilt from the session that wrote it and updated to 2026-12-05.
+This file is now the source of truth; the visual summary is the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6).
+
+## Summary
+
+Keep Herdr Core (`hc`) as the runtime and a Claude coordinator per Herdr space as the lead, and make every task portable through one written brief.
+Workers (Claude, Codex, Amp, Command Code, agy) each get their own worktree and report back through `hc`.
+The coordinator merges locally on its own and asks you only for critical cases; pushing always stays with you.
+
+Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, and Pi](https://ampcode.com/artifacts/agentic-development-setup-herdr-claude-and-pi-2b8f8ca0-2250-44c5-b0fc-e056b9093c20) (public), and the ADE survey below.
+
+## Decisions
+
+| # | Date | Decision | Why |
+| --- | --- | --- | --- |
+| 1 | 12-03 | Agents work through Herdr Core (`hc`) unless told otherwise; the `herdr-core` skill loads `hc --skill` | One runtime for terminals, delegation, waiting and recovery |
+| 2 | 12-03 | Time estimates follow the `effort-estimate` skill: size the delta over existing code, at agent pace | An inline estimate was 20x too high |
+| 3 | 12-03 | `crew` is no longer used and will be removed | Replaced by `hc` delegation; it also targets the older Herdr TUI |
+| 4 | 12-03 | One coordinator per Herdr space, no main Claude above the spaces; you talk to each coordinator | One space per project or task keeps context small |
+| 5 | 12-03 | Every implementer gets its own git worktree and branch | Parallel work without collisions |
+| 6 | 12-03 | The coordinator is always Claude, on whichever account is the default login; Personal from 12-05 | Memory, artifacts and the existing Claude setup |
+| 7 | 12-03 | Workers are picked by remaining quota; model and effort by task size | Spread load across subscriptions |
+| 8 | 12-03 | Second Claude and Codex accounts run as native workers through a login-folder launcher; only the login differs, history is shared | `ai-account switch` changes one login for the whole machine |
+| 9 | 12-03 | Any tool we adopt must run the real CLIs and leave sessions in their normal place; T3 Code is dropped | OpenCode history kept inside T3 Code couldn't be resumed elsewhere |
+| 10 | 12-05 | Merge gate: read-only reviewer on another model, checks rerun, open brief items block; then the coordinator merges locally by itself and asks you only for critical cases | You want to be interrupted only when it matters |
+| 11 | 12-05 | Briefs live in `.agents/briefs/<task>.md` in the main checkout, ignored globally by git | Durable, local, readable by the space board |
+| 12 | 12-05 | Workers run interactively in background `hc` terminals; Command Code takes bounded `-p` tasks | Status, takeover and resume; `hc` can't see Command Code's status |
+| 13 | 12-05 | Local launches are gated on free memory and load; overflow goes to Amp orbs or waits | 16 cores but 14 GB RAM: memory is the limit |
+| 14 | 12-05 | Codex workers run `codex --yolo --no-daemon`, Command Code workers `cmd --yolo`; workers never push | Your standing choice |
+| 15 | 12-05 | agy: official binary, one account, never switched, quota never read from outside; `ai-usage` skips it | Google's Antigravity terms |
+| 16 | 12-05 | Worker auto memory stays off; durable lessons go into each repo's `AGENTS.md` after merges | Repo memory that every agent and machine sees |
+
+## Current setup
+
+| Layer | What is there (checked 2026-12-05) | Gap |
+| --- | --- | --- |
+| Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
+| Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
+| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi under research |
+| Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
+| Worker templates | None yet: `hc templates` is empty | Implementer and reviewer templates per agent |
+| Accounts | `ai-account` sets the machine-wide default login | Login-folder launcher for workers |
+| Quota | `ai-usage --json` ranks Claude, Codex, Amp (tier, orbs, linked subscriptions) and Command Code | agy is deliberately not read |
+
+## Space coordinator design
+
+1. You open the space and talk to its Claude coordinator.
+2. The coordinator writes the brief in `.agents/briefs/` and confirms the plan with you only when the task is ambiguous or risky.
+3. It picks a pool with `ai-usage --json` and checks free memory and load.
+4. It creates a worktree and branch from a recorded base SHA and starts the worker with `hc run --bg --label brief=<task> --label pool=<pool>`.
+5. It waits with `hc wait --children any`; the worker reports with `hc send` and a path to its result.
+6. A read-only reviewer on a different model checks the exact diff, and the coordinator reruns the checks itself.
+7. Clean review, passing checks and no open brief items: the coordinator merges into the local branch.
+8. Cleanup: `hc kill` and `hc rm` the worker, remove the merged worktree, add lessons to the repo's `AGENTS.md`.
+
+You are asked only for: a blocking review finding still open after one fix round, a conflict it can't resolve safely, changes to secrets, auth, payments, data migrations or data deletion, an agent blocked on a permission prompt, and every push or deploy.
+
+Ground rules from the Amp research:
+
+- One writer per worktree; a worktree separates files, not ports, databases or merge conflicts.
+- If two workers touch the same files, stop one and run them in order.
+- A worker's "done" is a notification, not proof; git, tests and the report decide.
+- Agent messages never approve a merge, push or deploy.
+
+## Task brief contract
+
+Every task gets one short brief that any fresh Claude, Codex, Amp or Pi session can pick up without the old transcript.
+
+```markdown
+# Task: <id> <one-line goal>
+Acceptance: <checks that prove it is done>
+Scope: <repo>, base <SHA>, worktree <path>, files in scope, non-goals
+Approved: <what you approved and when>; still needs approval: <anything critical>
+Owner: coordinator <space>; worker <agent/model/pool>, resume <session or thread ID>
+Result: candidate <SHA>, checks run and skipped, artifact <link>
+Next: <the single next action or decision>
+```
+
+A worker's report through `hc send` is one line: task ID, done or blocked, candidate SHA, path to its full report.
+Test before relying on it: a fresh session given only the brief should name the next action.
+
+## Workers and accounts
+
+| Worker | Launch in `hc` | Good for | Watch out for |
+| --- | --- | --- | --- |
+| Claude Code | `claude` (other account through a login folder) | Hard features, debugging, refactors, review | Auto memory off in workers |
+| Codex | `codex --yolo --no-daemon` (login folders for both accounts) | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
+| Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
+| Command Code | `cmd --yolo -p` bounded tasks | Bulk edits: tests, docs, lint, renames | No status in `hc` |
+| agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
+
+**Login-folder launcher.** Hard requirement: any session, from any account, resumes from any terminal with plain `claude --resume` or `codex resume`.
+
+- Each account folder, e.g. `~/.local/share/ai-accounts/claude-work/`, holds only its login: `.credentials.json` for Claude, `auth.json` for Codex.
+- Everything else links back to `~/.claude` or `~/.codex`: projects, sessions, history, the Codex state databases, settings, hooks, skills and `CLAUDE.md`.
+  Linking everything except the login means files a CLI adds later are shared by default.
+- Workers start with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` pointed at that folder; your own sessions keep the default home.
+- To verify first: what in Claude's `.claude.json` can be shared without mixing accounts, that two Codex homes can share the state databases, and that a worker's session resumes from a plain terminal.
+
+**Resources.** This machine has 16 cores and 14 GB of RAM, with about 4 GB free in normal use, so memory is the limit.
+Before each local launch the coordinator keeps `MemAvailable` above 3 GB, budgets about 1.5 GB per worker and keeps the 1-minute load below the core count.
+Caps: 3 workers per space and 6 overall.
+When the machine is short, the task waits or goes to an Amp orb.
+
+**Amp orbs.** An orb is a cloud machine for one Amp thread: `amp -ox "<task>"` starts one, `--orb-size` picks the size, and `amp sync --apply <thread>` brings the branch into a local worktree.
+Inference still runs on your linked providers (no Amp fee); runtime comes from the tier's included orb hours (750 a1.small hours a month on Megawatt, 620 left on 2026-12-05).
+Amp allows a burst of 20 orbs, then one more every five minutes.
+Caveats: orbs run in execute mode, which stops when a tool needs approval, and orbs should use the ChatGPT subscription, not Claude (see Terms).
+
+**Command Code plan.** Take GOAT ($10 a month, up to $20 per 5 hours, $50 a week, $100 a month, API access included).
+MOAT only pays off when credit spend beyond a plan is regular.
+GOAT credits are per model; the best value for bulk work:
+
+| Use | Model | Monthly credit on GOAT |
+| --- | --- | --- |
+| Mechanical edits, docs, lint | DeepSeek V4.1 Flash, GLM-5.3 Flash | $100 each |
+| Normal features in existing patterns | GLM-5.3, GLM-5.2 | $70 each |
+| Longer coding sessions | Kimi K2.7 Code | $60 |
+| Harder tasks, sparingly | Qwen 3.8 Max, Kimi K3.1 Pro | $20 each |
+| Avoid here | Claude Sonnet 5.5 ($10 credit) | Use native Claude instead |
+
+**Terms.**
+
+- Anthropic: its Claude Code guidance disallows third-party claude.ai logins and routing consumer plan credentials (per the Pi research).
+  Recommendation: keep both Claude subscriptions in the official Claude Code CLI only, unlink them from Amp, and let Amp and its orbs use the ChatGPT subscription, which OpenAI names Amp as a supported partner for.
+- Antigravity (section 6 of Google's terms): calling the unmodified harness from another agent and headless `agy -p` are allowed; reusing its OAuth tokens, modifying or proxying it, and pooling access are not.
+  The penalty is Antigravity access only, with an appeal.
+
+## Herdr layout: the space board
+
+A new herdr-app mod beside the coordinator pane, mocked up in the map:
+
+- Brief: the checklist from the space's brief file, refreshed on change.
+- Workers: `hc ls --json` children of the coordinator with their `brief=` and `pool=` labels, every 3 s while visible.
+- Merge queue: worktrees and reviewer reports, every 10 s.
+- Quota and resources: `ai-usage --json` every 5 minutes (agy excluded), plus free memory and load.
+- Preview drawer: `hc read --lines 6` on the selected worker; Enter opens it in a split.
+- Toggle with `Ctrl+Shift+B`; it pauses polling while the window is hidden.
+  `Ctrl+Shift+D` stays the overview across spaces.
+
+## Review and artifacts
+
+- Diff review: [Plannotator TUI](https://github.com/plannotator/plannotator-tui) supports Herdr Core and sends line comments back with `hc send`.
+- Claude artifacts are owned by the signed-in account; switching accounts with `ai-account` changes who owns new ones (this is why the original plan doc became unreachable from a Personal session).
+  Link each artifact from the task brief, and keep the plan itself in this repo.
+- Amp artifacts are tied to the Amp thread; the research artifact is public and shows `file://` paths from this machine.
+- Keep test output and reports as local files referenced from the brief.
+
+## ADE landscape: features worth taking
+
+Checked on 2026-12-03 against the ADE tier list (Dec 2026), vendor docs and [CodeBrief's review of 32 coding agent apps](https://codebrief.com/2026/11/32-coding-agent-apps-reviewed/).
+Nothing was installed by hand.
+Caveats: CodeBrief's author ranks their own app first, and [Cloudroom's blog](https://www.cloudroom.dev/blog/t3-code-cloudroom-tier-list) describes a dispute over the tier list.
+
+| # | Feature | Who has it | Value for us | How we get it |
+| --- | --- | --- | --- | --- |
+| 1 | A model routes prompts to the right session | Synara, Claude desktop, Cloudroom, Codealong | High | The coordinator plus the space board |
+| 2 | Phone supervision with push | Paseo, T3 Code, Herdr apps | High | Herdr's phone app |
+| 3 | Desktop alert when an agent needs you | Diri, Paradev, notch apps | High | Noctalia plugin reading `hc` |
+| 4 | Several accounts per tool | T3 Code, bb | High | Login-folder launcher |
+| 5 | Hand a task between agents mid-way | T3 Code, Synara | Medium | Brief plus branch |
+| 6 | Tasks that outlive chats, todos that block merges | Traycer, Cloudroom, Diri, Conductor | Medium to high | Brief contract and merge gate |
+| 7 | Automatic PR review | Orca, Paseo | Medium | Reviewer worker on every branch |
+| 8 | Diff-line comments back to the agent | super.engineering | Medium | Plannotator |
+| 9 | Search across every CLI's sessions | Orca, Codealong | Medium | Open |
+| 10 | Remote machines in one sidebar | Herdr, Diri, MonoCode, Zeron | Low | Already in Herdr |
+
+Linux-ready apps: T3 Code (dropped, decision 9), Paseo, Cloudroom, super.engineering, Herdr.
+Mac first or unstated: Synara, Diri, Tern, MonoCode, Orca, Traycer, Paradev, bb, Conductor.
+Cloud or own agent: Capy, Replicas, Devin, Factory.
+
+## Pi and Oh My Pi
+
+Researched by a Codex worker on 2026-12-05 (Pi 1.8.0, Oh My Pi 19.4.4); not installed or run through a model turn yet.
+
+- Pi: model-agnostic coding CLI with TypeScript extensions, packages, skills, MCP, SDK and RPC.
+  Native `hc` support: OSC 7501 status and OSC 7577 recovery, so `hc` sees it working, blocked or done and can bring it back.
+  Sessions are JSONL under `~/.pi/agent/sessions/`; `pi --session <id>` resumes from any shell, so it meets decision 9.
+- Oh My Pi (`omp`): a Pi fork with LSP, debugger and AST-aware edits, plus its own subagents and worktrees that duplicate what the coordinator owns.
+- Providers: OpenAI sign-in (ChatGPT) is explicitly supported for Pi and Amp; Anthropic disallows Claude consumer logins in third-party tools, so Claude only through an API key; Google through a Gemini API key or Vertex, never agy's credentials.
+  Command Code publishes a Pi provider for eligible API keys and excludes Go plan credentials; GOAT's API access needs checking.
+
+Placement: one opt-in Pi worker slot, interactive in a coordinator-made worktree, on a budgeted API key (OpenRouter, Command Code if eligible) or your ChatGPT sign-in, for investigation, small fixes and independent reviews.
+Before it joins automatic dispatch: one real turn, a resume by ID from a second shell, and a recovered kept terminal.
+Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugger or AST edits, with its own subagents turned off (`task.maxRecursionDepth: 0`).
+
+## Cleanup backlog
+
+- [ ] Retire `crew` and everything that only exists for it (see `TODO.md`).
+- [x] Fix `make agents-sync` (2026-12-05: AWS folders replaced with links; backups in `~/.local/share/agents-skills-backup-2026-12-05`).
+- [ ] Point the Noctalia agents plugin at `hc`.
+- [ ] Track `hc` templates in a stow package.
+
+## Open questions
+
+- [ ] Space board: approve the detailed mock-up.
+- [ ] Unlink the Claude subscriptions from Amp (recommended after the Pi research).
+- [ ] Pi: approve the one-slot pilot on an API key or ChatGPT sign-in.
+- [ ] Command Code: confirm GOAT.
+
+## Rollout
+
+Each phase starts only after the one before works in daily use.
+
+1. Phase 0, now: Herdr Core default, crew removed, `hc` templates, login-folder launcher, brief format.
+   Gate: a fresh session resumes a task from its brief alone.
+2. Phase 1: one space, one coordinator, one worker, the full route including the merge gate.
+   Gate: two clean resumes and one recovered worker without re-explaining.
+3. Phase 2: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts.
+   Gate: two weeks without lost approvals or overlapping writes.
+4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi.
+   Adopt only what saves time; keep the rest as fallbacks.

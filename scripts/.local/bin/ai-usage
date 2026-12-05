@@ -294,10 +294,19 @@ async function ampRows(): Promise<Row[]> {
       resetAt: null,
       note: "resets daily",
     });
-    const subscription = output.match(/Subscription\s+([^:]+):\s+(\d+)% other usage and (\d+)% orb usage remaining\s+-\s+(.+)/);
-    if (subscription) {
-      rows.push({ agent: "Amp", account, pool: "subscription", limit: "subscription", used: 100 - Number(subscription[2]), resetAt: null, note: `${subscription[1]}; ${subscription[4]}` });
-      rows.push({ agent: "Amp", account, pool: "orbs", limit: "orbs", used: 100 - Number(subscription[3]), resetAt: null, note: subscription[4] });
+    // Paid tier: "Amp <Name> Tier: agent usage $A of $B remaining (P%), orb usage Xh of Yh <size> orb hours remaining (Q%) - period <from> to <to>".
+    const tier = output.match(/Amp ([^*:]+?) Tier:(?:\*\*)?\s+agent usage \$([\d.]+) of \$([\d.]+) remaining \((\d+)%\), orb usage ([\d.]+)h of ([\d.]+)h (\S+) orb hours remaining \((\d+)%\) - period \S+ to (\d{4}-\d{2}-\d{2})/);
+    if (tier) {
+      const periodEnd = Date.parse(`${tier[9]}T00:00:00Z`) || null;
+      rows.push({ agent: "Amp", account, pool: "agent", limit: "monthly", used: 100 - Number(tier[4]), resetAt: periodEnd, note: `${tier[1]}: $${tier[2]} of $${tier[3]} left` });
+      rows.push({ agent: "Amp", account, pool: "orbs", limit: "monthly", used: 100 - Number(tier[8]), resetAt: periodEnd, note: `${tier[5]}h of ${tier[6]}h ${tier[7]} left` });
+    }
+    // Linked model providers (Claude and ChatGPT subscriptions), each with its own 5-hour and weekly windows.
+    for (const sub of output.matchAll(/(Claude|ChatGPT) Subscription(?: \(Legacy\))? "([^"]+)":(?:\*\*)?\s+(.+)/g)) {
+      const pool = `${sub[1].toLowerCase()}:${sub[2]}`;
+      const windows = [...sub[3].matchAll(/(5-hour|weekly) limit (\d+)% remaining, resets in [^(]*\(([^)]+)\)/g)];
+      if (!windows.length) rows.push({ agent: "Amp", account, pool, limit: "-", used: null, resetAt: null, note: sub[3].replace(/ - https:\S+/, "") });
+      for (const window of windows) rows.push({ agent: "Amp", account, pool, limit: window[1] === "5-hour" ? "5h" : "7d", used: 100 - Number(window[2]), resetAt: Date.parse(window[3]) || null });
     }
     const credits = output.match(/Individual credits:\s+\$([\d.]+) remaining/);
     if (credits) rows.push({ agent: "Amp", account, pool: "credits", limit: "credits", used: null, resetAt: null, note: `$${credits[1]} left` });
