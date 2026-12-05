@@ -41,7 +41,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
 | Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi under research |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
-| Worker templates | None yet: `hc templates` is empty | Implementer and reviewer templates per agent |
+| Worker templates | Four roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` sets the machine-wide default login | Login-folder launcher for workers |
 | Quota | `ai-usage --json` ranks Claude, Codex, Amp (tier, orbs, linked subscriptions) and Command Code | agy is deliberately not read |
 
@@ -206,7 +206,7 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 - [x] Retire `crew` and remove its CLI, integrations, and tests.
 - [x] Fix `make agents-sync` (2026-12-05: AWS folders replaced with links; backups in `~/.local/share/agents-skills-backup-2026-12-05`).
 - [ ] Point the Noctalia agents plugin at `hc`.
-- [ ] Track `hc` templates in a stow package.
+- [x] Track `hc` worker templates in the `herdr-core` stow package.
 
 ## Open questions
 

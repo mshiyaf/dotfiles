@@ -27,6 +27,7 @@ Clone to exactly `~/dev/github.com/mshiyaf/dotfiles`.
 
 Each top-level directory is a stow package that mirrors `$HOME`.
 For example `kitty/.config/kitty/kitty.conf` becomes the link `~/.config/kitty/kitty.conf`.
+The `herdr-core` package installs the worker templates listed by `hc templates`.
 
 Stow runs with `--no-folding`, so it creates real directories and links individual files.
 `voxtype` is the exception (`FOLDED_PACKAGES` in the Makefile): `~/.config/voxtype` is one directory link, because Voxtype saves its config by renaming a temp file, which would replace a file link.
