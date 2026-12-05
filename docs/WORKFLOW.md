@@ -19,8 +19,8 @@ stow packages (`agents/`, `opencode/`, `scripts/`, `commandcode/`, `antigravity/
 | Layer | Shared across all 7? | Where it lives |
 |---|---|---|
 | **Instructions** (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`) | ✅ identical | `agents/AGENTS.md` → linked into each tool; Amp reads `~/AGENTS.md` |
-| **Skills** (36) | ✅ identical | `agents/.config/opencode/skills/` → linked into each tool; Codex discovers `~/.agents/skills`; Amp discovers `~/.claude/skills`; CommandCode discovers `~/.commandcode/skills`; Antigravity discovers `~/.gemini/antigravity-cli/skills` |
-| **Commands** (41 slash commands) | ❌ OpenCode only | `opencode/.config/opencode/commands/` |
+| **Skills** (61) | ✅ identical | `agents/.config/opencode/skills/` → linked into each tool; Codex discovers `~/.agents/skills`; Amp discovers `~/.claude/skills`; CommandCode discovers `~/.commandcode/skills`; Antigravity discovers `~/.gemini/antigravity-cli/skills` |
+| **Commands** (40 slash commands) | ❌ OpenCode only | `opencode/.config/opencode/commands/` |
 | **Subagents** (10 generated roles + native built-ins) | partly | OpenCode canonical prompts → generated Claude/Codex files; Kimi, Amp, CommandCode, and Antigravity compose skills with native agents/tools |
 | **Config** | ❌ per-tool | `opencode.json` / Claude `settings.json` / Codex `config.toml` / Kimi `config.toml` / Amp `settings.json` / CommandCode `settings.json` / Antigravity `settings.json` |
 
@@ -34,9 +34,8 @@ session model unless a workflow such as `gate` launches a separate model explici
 OpenCode slash commands remain thin ergonomic wrappers for context injection and model routing.
 Amp uses the shared skills with native tools such as `Task`, Oracle, Finder, and Librarian rather
 than generated custom role files.
-CommandCode reads the shared `AGENTS.md` and skills directly (like Claude and Codex) and composes
-them with its native agents and taste-learning layer; Gate pins its model explicitly per
-profile, so it does not use generated custom role files either.
+CommandCode reads the shared `AGENTS.md` and skills directly and composes them with its native agents and taste-learning layer.
+The CommandCode Gate engine selects Qwen3.7-Max for review and DeepSeek V4 Pro for fixes.
 
 ### The four layers - what fires when
 
@@ -52,7 +51,8 @@ profile, so it does not use generated custom role files either.
   OpenCode remains canonical for prompts and permissions; Claude/Codex get harness-specific generated files.
   Kimi uses shared skills plus native subagents rather than generated custom role files.
 - **Scripts** (`scripts/.local/bin`, on `$PATH`) = plain CLI tools the human or an agent runs:
-  `wt`/`git-wt` (worktrees), `hc` (parallel agents), `gate` (ship gate).
+  `wt`/`git-wt` (worktrees), `gate` (ship gate).
+- **Herdr Core** provides the separately installed `hc` CLI for coordinating workers in parallel.
 
 ### The sprint shape
 
@@ -375,7 +375,9 @@ Each routes to a subagent (which fixes the model) and usually uses the linked sk
 | `/init-agents-md` | build (gpt-5.6-terra-low) | init-agents-md | Seed a per-project `AGENTS.md` (+ `CLAUDE.md` symlink) |
 | `/init-gate` | build (gpt-5.6-terra-low) | - | Seed optional `.gate.sh` ship-gate overrides |
 
-### Skills (35) - shared across Claude, Codex, OpenCode, Kimi Code, Amp, and CommandCode
+### Skills
+
+This reference covers 35 of the 61 shared skills.
 
 | Skill | For | Used by |
 |---|---|---|
