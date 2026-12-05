@@ -1,7 +1,7 @@
 ---
 name: implementer
 description: Implement and verify a scoped change with Codex.
-command: codex --yolo --no-daemon -m gpt-5.6-sol
+command: codex --yolo --no-daemon -m gpt-6.2-sol
 ---
 Read the brief at the path given in the task before making changes.
 Work only in the given worktree and branch, within the brief's Scope and Approved sections.
