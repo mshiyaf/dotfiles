@@ -78,6 +78,7 @@ Use the native CLI once in the default home so `~/.claude/projects` or `~/.codex
 Run `ai-launch <claude|codex> <personal|work> [args...]`.
 On first use, the launcher creates a private directory under `~/.local/share/ai-launch/` and prints the official login command.
 Sign in to the selected account with that command, then rerun the launcher.
+The launcher checks sign-in through the native CLI before opening a worker.
 
 ```sh
 ai-launch claude work --model sonnet
@@ -89,6 +90,7 @@ Both tools share their project instructions, skills, hooks, and account-neutral 
 Claude also links agents, commands, and project transcripts.
 Codex links the canonical `sessions` directory and uses `CODEX_SQLITE_HOME` for the canonical SQLite databases.
 If an MCP server in the shared Codex config sets `CODEX_HOME`, the launcher overrides that value for the selected account at startup.
+It replaces the default home in trusted-code roots with the selected account home and keeps the code directories needed by configured bundled services.
 It reports other account-bound settings by key so the shared config can be reviewed.
 The launcher checks these links before starting the CLI.
 Keep the account folders at their original paths because the Codex index can store absolute paths through the account folder.

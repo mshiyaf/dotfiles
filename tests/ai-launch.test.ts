@@ -25,6 +25,7 @@ const tools = {
 } as const;
 
 type Tool = keyof typeof tools;
+const fileAuthArgs = ["-c", 'cli_auth_credentials_store="file"'];
 
 function fixture(tool: Tool, account = "work") {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ai-launch-test-"));
@@ -43,14 +44,36 @@ function fixture(tool: Tool, account = "work") {
   }
   fs.writeFileSync(path.join(toolHome, defaults.credential), "default fixture only", { mode: 0o600 });
   fs.writeFileSync(path.join(bin, tool), `#!/usr/bin/env bun
+const args = process.argv.slice(2);
+if (args.join(" ").includes("auth status")) {
+  console.log(JSON.stringify({ loggedIn: process.env.FIXTURE_LOGGED_OUT !== "1" }));
+  process.exit(0);
+}
+if (args.includes("app-server")) {
+  for await (const line of console) {
+    const request = JSON.parse(line);
+    if (request.method === "initialize") console.log(JSON.stringify({ id: request.id, result: {} }));
+    if (request.method === "account/read") {
+      const result = process.env.FIXTURE_LOGGED_OUT === "1" ? {} : { account: { type: "chatgpt" }, userId: "fixture-user" };
+      console.log(JSON.stringify({ id: request.id, result }));
+    }
+  }
+  process.exit(0);
+}
 console.log(JSON.stringify({
-  args: process.argv.slice(2),
+  args,
   claudeHome: process.env.CLAUDE_CONFIG_DIR,
   codexHome: process.env.CODEX_HOME,
   sqliteHome: process.env.CODEX_SQLITE_HOME,
   inheritedAuth: Boolean(process.env.ANTHROPIC_API_KEY || process.env.CODEX_API_KEY || process.env.OPENAI_API_KEY),
+  inheritedSelectors: Object.keys(process.env).filter((name) => [
+    "ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN",
+    "CLAUDECODE", "CLAUDE_SECURESTORAGE_CONFIG_DIR", "OPENAI_ORG", "OPENAI_PROJECT", "CODEX_BEARER_TOKEN",
+  ].includes(name)).sort(),
 }));
 `, { mode: 0o700 });
+
+  const extraEnv: Record<string, string> = {};
 
   function run(...args: string[]) {
     return Bun.spawnSync([process.execPath, script, tool, account, ...args], {
@@ -60,13 +83,18 @@ console.log(JSON.stringify({
         ...(tool === "claude"
           ? { CLAUDE_CONFIG_DIR: toolHome, ANTHROPIC_API_KEY: "discarded fixture" }
           : { CODEX_HOME: toolHome, CODEX_SQLITE_HOME: "/ignored", OPENAI_API_KEY: "discarded fixture" }),
+        ...extraEnv,
       },
       stdout: "pipe",
       stderr: "pipe",
     });
   }
 
-  return { home, toolHome, profile, defaults, run };
+  function login(content = "isolated fixture only", mode = 0o600) {
+    fs.writeFileSync(path.join(profile, defaults.credential), content, { mode });
+  }
+
+  return { home, toolHome, profile, bin, defaults, extraEnv, login, run };
 }
 
 afterEach(() => {
@@ -102,8 +130,8 @@ describe("ai-launch", () => {
       const result = run("--model", "a model", "a prompt");
       expect(result.exitCode, result.stderr.toString()).toBe(0);
       expect(JSON.parse(result.stdout.toString())).toEqual(tool === "claude"
-        ? { args: ["--model", "a model", "a prompt"], claudeHome: profile, inheritedAuth: false }
-        : { args: ["--model", "a model", "a prompt"], codexHome: profile, sqliteHome: toolHome, inheritedAuth: false });
+        ? { args: ["--model", "a model", "a prompt"], claudeHome: profile, inheritedAuth: false, inheritedSelectors: [] }
+        : { args: [...fileAuthArgs, "--model", "a model", "a prompt"], codexHome: profile, sqliteHome: toolHome, inheritedAuth: false, inheritedSelectors: [] });
       expect(fs.statSync(login).ino).toBe(originalLogin.ino);
       expect(fs.lstatSync(link).ino).toBe(originalLink.ino);
     }
@@ -175,7 +203,9 @@ describe("ai-launch", () => {
     const result = run("mcp", "list");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString()).args).toEqual([
+      ...fileAuthArgs,
       "-c", `mcp_servers.first-server.env.CODEX_HOME=${JSON.stringify(profile)}`,
+      "-c", `mcp_servers.first-server.env.NODE_REPL_TRUSTED_CODE_PATHS=${JSON.stringify(profile + ":/opt/node")}`,
       "-c", `mcp_servers.other_server.env.CODEX_HOME=${JSON.stringify(profile)}`,
       "mcp", "list",
     ]);
@@ -196,6 +226,197 @@ describe("ai-launch", () => {
     expect(result.stdout.toString()).toBe("");
     expect(result.stderr.toString()).toContain("mcp_servers.example.env.OTHER_PATH");
     expect(fs.existsSync(profile)).toBe(false);
+  });
+
+  test.each([
+    ["claude", ["ANTHROPIC_CUSTOM_HEADERS", "CLAUDE_CODE_API_KEY_FILE_DESCRIPTOR", "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDECODE", "CLAUDE_SECURESTORAGE_CONFIG_DIR"]],
+    ["codex", ["OPENAI_ORG", "OPENAI_PROJECT", "CODEX_BEARER_TOKEN"]],
+  ] as const)("%s drops inherited authentication and account selectors", (tool, names) => {
+    const { extraEnv, login, run } = fixture(tool);
+    expect(run().exitCode).toBe(1);
+    login();
+    for (const name of names) extraEnv[name] = "discarded fixture";
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString()).inheritedSelectors).toEqual([]);
+  });
+
+  test("allows Claude output limits and AWS profiles in the shared settings", () => {
+    const { toolHome, defaults, login, run } = fixture("claude");
+    fs.writeFileSync(path.join(toolHome, defaults.config), JSON.stringify({
+      env: { CLAUDE_CODE_MAX_OUTPUT_TOKENS: "2048", AWS_PROFILE: "default" },
+    }));
+    expect(run().exitCode).toBe(1);
+    login();
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+
+  test("refuses an account selector in the Claude settings environment", () => {
+    const { toolHome, defaults, run } = fixture("claude");
+    fs.writeFileSync(path.join(toolHome, defaults.config), '{"env":{"ANTHROPIC_CUSTOM_HEADERS":"fixture"}}');
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("env.ANTHROPIC_CUSTOM_HEADERS");
+  });
+
+  test.each(["claude", "codex"] as const)("%s refuses to launch when native status reports a logged-out profile", (tool) => {
+    const { extraEnv, login, run } = fixture(tool);
+    expect(run().exitCode).toBe(1);
+    login("{}");
+    extraEnv.FIXTURE_LOGGED_OUT = "1";
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain(`No login for ${tool} work`);
+  });
+
+  test("rejects a hard link to the default login", () => {
+    const { profile, toolHome, defaults, run } = fixture("claude");
+    expect(run().exitCode).toBe(1);
+    fs.linkSync(path.join(toolHome, defaults.credential), path.join(profile, defaults.credential));
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Unexpected hard link");
+  });
+
+  test("rejects a login file readable by other users", () => {
+    const { profile, defaults, login, run } = fixture("claude");
+    expect(run().exitCode).toBe(1);
+    login();
+    fs.chmodSync(path.join(profile, defaults.credential), 0o644);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Expected a private, regular login file");
+  });
+
+  test("rejects local SQLite state in the Codex account folder", () => {
+    const { profile, login, run } = fixture("codex");
+    expect(run().exitCode).toBe(1);
+    login();
+    fs.writeFileSync(path.join(profile, "state_5.sqlite-wal"), "");
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Expected Codex databases in the default home");
+  });
+
+  test.each(["claude", "codex"] as const)("%s requires the default transcript directory", (tool) => {
+    const { toolHome, defaults, run } = fixture(tool);
+    fs.rmdirSync(path.join(toolHome, defaults.history));
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Expected an existing shared session directory");
+  });
+
+  test("rejects a non-private launcher root", () => {
+    const { profile, login, run } = fixture("codex");
+    expect(run().exitCode).toBe(1);
+    login();
+    const root = path.dirname(profile);
+    fs.chmodSync(root, 0o755);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`Expected a private directory owned by the current user at ${root}`);
+  });
+
+  test("preserves internal links and rejects a nested link to the default plugins", () => {
+    const { profile, toolHome, login, run } = fixture("claude");
+    expect(run().exitCode).toBe(1);
+    login();
+    const ownDir = path.join(profile, "plugins", "cache");
+    const sharedPlugins = path.join(toolHome, "plugins");
+    fs.mkdirSync(ownDir, { recursive: true });
+    fs.mkdirSync(sharedPlugins);
+    fs.writeFileSync(path.join(ownDir, "local"), "");
+    fs.symlinkSync("local", path.join(ownDir, "internal"));
+    expect(run().exitCode).toBe(0);
+
+    const external = path.join(ownDir, "external");
+    fs.symlinkSync(sharedPlugins, external);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`Link leaves the account folder: ${external}`);
+    fs.unlinkSync(external);
+    expect(run().exitCode).toBe(0);
+  });
+
+  test("Codex's executable alias can point to Codex and cannot point to account state", () => {
+    const { bin, profile, toolHome, defaults, login, run } = fixture("codex");
+    expect(run().exitCode).toBe(1);
+    login();
+    const aliases = path.join(profile, "tmp/arg0-linux/codex-arg0test");
+    fs.mkdirSync(aliases, { recursive: true });
+    const alias = path.join(aliases, "apply_patch");
+    fs.symlinkSync(path.join(bin, "codex"), alias);
+    expect(run().exitCode).toBe(0);
+
+    fs.unlinkSync(alias);
+    fs.symlinkSync(path.join(toolHome, defaults.credential), alias);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`Link leaves the account folder: ${alias}`);
+  });
+
+  test("prints a safe move command when a late default source conflicts with a real directory", () => {
+    const { profile, toolHome, login, run } = fixture("claude");
+    const defaultHooks = path.join(toolHome, "hooks");
+    const workHooks = path.join(profile, "hooks");
+    fs.rmdirSync(defaultHooks);
+    expect(run().exitCode).toBe(1);
+    login();
+    fs.mkdirSync(workHooks);
+    fs.mkdirSync(defaultHooks);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(
+      `mv -n -- '${workHooks}' '${profile}-hooks.backup'`,
+    );
+    expect(fs.lstatSync(workHooks).isDirectory()).toBe(true);
+  });
+
+  test("prints a removal command for a dangling approved optional link", () => {
+    const { profile, toolHome, login, run } = fixture("claude");
+    expect(run().exitCode).toBe(1);
+    login();
+    fs.rmdirSync(path.join(toolHome, "hooks"));
+    const link = path.join(profile, "hooks");
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`rm -- '${link}'`);
+    expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+  });
+
+  test.each([
+    ['[mcp_servers.example]\ncommand = "example"\nenv_vars = ["EXAMPLE_TOKEN"]', 'mcp_servers.example.env_vars'],
+    ['[shell_environment_policy.set]\nOPENAI_PROJECT = "fixture"', 'shell_environment_policy.set.OPENAI_PROJECT'],
+    ['[mcp_servers."bad.name"]\ncommand = "example"\n[mcp_servers."bad.name".env]\nCODEX_HOME = "fixture"', 'invalid override key'],
+  ])("rejects an unsafe Codex config field %s", (content, field) => {
+    const { toolHome, defaults, run } = fixture("codex");
+    fs.writeFileSync(path.join(toolHome, defaults.config), content);
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(field);
+  });
+
+  test("allows trusted service code paths and rejects trusted service state paths", () => {
+    const { toolHome, defaults, login, run } = fixture("codex");
+    const config = path.join(toolHome, defaults.config);
+    function setTrustedService(servicePath: string) {
+      fs.writeFileSync(config, [
+        '[mcp_servers.example]',
+        'command = "example"',
+        '[mcp_servers.example.env]',
+        `NODE_REPL_TRUSTED_SERVICES = ${JSON.stringify(JSON.stringify({ example: servicePath }))}`,
+      ].join("\n"));
+    }
+    setTrustedService(path.join(toolHome, "plugins/cache/example/service.mjs"));
+    expect(run().exitCode).toBe(1);
+    login();
+    expect(run().exitCode).toBe(0);
+    setTrustedService(path.join(toolHome, "auth.json"));
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("mcp_servers.example.env.NODE_REPL_TRUSTED_SERVICES");
   });
 
   test("rejects unapproved profile names before creating a folder", () => {
