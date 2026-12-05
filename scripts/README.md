@@ -16,6 +16,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 
 - `ai-usage` (`aiu` alias) - show usage limits and reset times for all installed coding agents, ranked by what to use first, with a "Use first" suggestion.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
+- `ai-launch` - run native Claude Code and Codex workers with separate Personal or Work logins.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
 - `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `wt`.
@@ -70,6 +71,30 @@ The profile files live under `~/.local/share/ai-accounts/` with mode `0600`.
 Only `~/.claude/.credentials.json` or `~/.codex/auth.json` is swapped, so the normal settings and sessions remain shared.
 The active credential is saved before every switch to retain refreshed tokens.
 Switch only after existing sessions for that provider have exited, then start a new session.
+
+## ai-launch - per-account worker sessions
+
+Use the native CLI once in the default home so `~/.claude/projects` or `~/.codex/sessions` exists.
+Run `ai-launch <claude|codex> <personal|work> [args...]`.
+On first use, the launcher creates a private directory under `~/.local/share/ai-launch/` and prints the official login command.
+Sign in to the selected account with that command, then rerun the launcher.
+
+```sh
+ai-launch claude work --model sonnet
+ai-launch codex work --no-daemon
+```
+
+Default CLI sessions still use their Personal logins.
+Both tools share their project instructions, skills, hooks, and account-neutral settings.
+Claude also links agents, commands, and project transcripts.
+Codex links the canonical `sessions` directory and uses `CODEX_SQLITE_HOME` for the canonical SQLite databases.
+If an MCP server in the shared Codex config sets `CODEX_HOME`, the launcher overrides that value for the selected account at startup.
+It reports other account-bound settings by key so the shared config can be reviewed.
+The launcher checks these links before starting the CLI.
+Keep the account folders at their original paths because the Codex index can store absolute paths through the account folder.
+
+After the worker exits, use `claude --resume <id>` or `codex resume <id>` with the default home to reopen its session.
+Use the session ID when the default picker omits a Work session.
 
 ## amp-global-sync - prepare Amp Personal Skills and Plugins
 

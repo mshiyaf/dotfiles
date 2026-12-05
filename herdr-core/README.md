@@ -16,6 +16,6 @@ Give the worker a branch, an existing worktree, an absolute brief path, and a co
 hc run --bg --cwd /path/to/worktree implementer 'Read /path/to/brief.md on branch feat/example. Report to t1wt.'
 ```
 
-The Claude template requires `ai-account current claude` to report `work`.
-The coordinator selects that login before launch.
-Once the login launcher lands, the entry point becomes `ai-launch claude work`.
+The Claude template uses the separate Work login through `ai-launch claude work`.
+Run that command once and follow the printed login command if Work is still signed out.
+See the [ai-launch setup](../scripts/README.md#ai-launch---per-account-worker-sessions).

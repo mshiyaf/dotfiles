@@ -1,0 +1,309 @@
+#!/usr/bin/env bun
+
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const tools = {
+  claude: {
+    credential: ".credentials.json",
+    history: "projects",
+    files: ["CLAUDE.md", "settings.json"],
+    directories: ["skills", "hooks", "agents", "commands", "projects"],
+    authEnv: [
+      "CLAUDE_CODE_OAUTH_TOKEN", "CLAUDE_SECURESTORAGE_CONFIG_DIR",
+      "ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "ANTHROPIC_BASE_URL",
+      "CLAUDE_CODE_USE_BEDROCK", "CLAUDE_CODE_USE_VERTEX", "CLAUDE_CODE_USE_FOUNDRY",
+      "CLAUDE_CODE_USE_MANTLE", "CLAUDE_CODE_USE_ANTHROPIC_AWS", "CLAUDE_CODE_USE_ANTHROPIC_GOOGLE_CLOUD",
+      "ANTHROPIC_PROFILE", "ANTHROPIC_ORGANIZATION_ID", "ANTHROPIC_FEDERATION_RULE_ID",
+    ],
+  },
+  codex: {
+    credential: "auth.json",
+    history: "sessions",
+    files: ["AGENTS.md", "config.toml"],
+    directories: ["skills", "hooks", "sessions"],
+    authEnv: ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
+  },
+} as const;
+
+type Tool = keyof typeof tools;
+
+const accountEnvKey = /account|tenant|workspace|profile|password|api.?key|token|secret|auth|credential|base_url|codex_(?:sqlite_)?home|claude_config_dir/i;
+
+function usage(): never {
+  throw new Error("Usage: ai-launch <claude|codex> <personal|work> [args...]");
+}
+
+function shellQuote(value: string): string {
+  return "'" + value.replaceAll("'", "'\\''") + "'";
+}
+
+function loginCommand(tool: Tool, folder: string, defaultHome: string): string {
+  const quotedFolder = shellQuote(folder);
+  if (tool === "claude") return `CLAUDE_CONFIG_DIR=${quotedFolder} claude auth login`;
+  return `CODEX_HOME=${quotedFolder} CODEX_SQLITE_HOME=${shellQuote(defaultHome)} codex -c 'cli_auth_credentials_store="file"' login`;
+}
+
+function ensureDirectory(directory: string, privateDirectory: boolean) {
+  try {
+    fs.mkdirSync(directory, { mode: 0o700 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
+  const stat = fs.lstatSync(directory);
+  if (!stat.isDirectory()) throw new Error(`Expected a directory at ${directory}`);
+  if (privateDirectory && (stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)) {
+    throw new Error(`Expected a private directory owned by the current user at ${directory}`);
+  }
+}
+
+type Config = Record<string, unknown>;
+
+function table(value: unknown): Config {
+  return value && typeof value === "object" && !Array.isArray(value) ? value as Config : {};
+}
+
+// Parser errors can include config text, so replace them with a path-only error.
+function readConfig(file: string, parse: (text: string) => unknown): Config {
+  try {
+    const config = parse(fs.readFileSync(file, "utf8"));
+    if (config && typeof config === "object" && !Array.isArray(config)) return config as Config;
+  } catch {
+    // Report the path without displaying its contents.
+  }
+  throw new Error(`Unable to parse shareable configuration at ${file}`);
+}
+
+function isAccountEnv(tool: Tool, name: string) {
+  const authEnv: readonly string[] = tools[tool].authEnv;
+  return authEnv.includes(name) || accountEnvKey.test(name);
+}
+
+function sharedConfigError(file: string, field: string): never {
+  throw new Error(`Shared configuration at ${file} has an account-specific setting at ${field}.`);
+}
+
+function defaultHomePathPattern(defaultHome: string): RegExp {
+  const roots = [defaultHome, "~/.codex", "$HOME/.codex", "${HOME}/.codex"];
+  const alternatives = roots.map((root) => root.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")).join("|");
+  return new RegExp(`(?:${alternatives})(?=$|[/:"'\\s,;\\]}])`);
+}
+
+function isUnder(value: string, directory: string): boolean {
+  return path.normalize(value).startsWith(directory + path.sep);
+}
+
+function sharedCodexCodePath(parts: string[], value: string, defaultHome: string, pattern: RegExp) {
+  const [section, , group, key] = parts;
+  const marketplaces = path.join(defaultHome, ".tmp", "bundled-marketplaces");
+  const plugins = path.join(defaultHome, "plugins", "cache");
+  if (section === "marketplaces" && parts.length === 3 && group === "source") {
+    return isUnder(value, marketplaces);
+  }
+  if (section !== "mcp_servers" || group !== "env" || parts.length !== 4) return false;
+
+  // The desktop app writes these code lookup references separately from its MCP home.
+  if (key === "NODE_REPL_TRUSTED_CODE_PATHS") {
+    return value.split(path.delimiter).every((entry) =>
+      !pattern.test(entry) || entry === defaultHome || isUnder(entry, marketplaces) || isUnder(entry, plugins),
+    );
+  }
+  if (key === "NODE_REPL_TRUSTED_SERVICES") {
+    try {
+      const entries = Object.values(table(JSON.parse(value)));
+      return entries.length > 0 && entries.every((entry) =>
+        typeof entry === "string" && (!pattern.test(entry) || isUnder(entry, plugins) && /\.[cm]?js$/.test(entry)),
+      );
+    } catch {
+      return false;
+    }
+  }
+  return false;
+}
+
+function findPinnedCodexPath(value: unknown, defaultHome: string, pattern: RegExp, parts: string[] = []): string | undefined {
+  if (typeof value === "string") {
+    if (!pattern.test(value)) return;
+    if (parts.length === 1 && parts[0] === "sqlite_home" && value === defaultHome) return;
+    if (parts.length === 4 && parts[0] === "mcp_servers" && parts[2] === "env" && parts[3] === "CODEX_HOME") return;
+    if (!sharedCodexCodePath(parts, value, defaultHome, pattern)) return parts.join(".");
+  } else if (value && typeof value === "object") {
+    for (const [key, child] of Object.entries(value)) {
+      const found = findPinnedCodexPath(child, defaultHome, pattern, [...parts, key]);
+      if (found) return found;
+    }
+  }
+}
+
+function codexOverrides(config: Config, file: string, folder: string, defaultHome: string): string[] {
+  const auth = [
+    "forced_chatgpt_workspace_id", "chatgpt_base_url", "openai_base_url",
+    "model_providers", "mcp_oauth_credentials_store", "mcp_enterprise_managed_auth",
+  ];
+  const field = auth.find((key) => key in config);
+  if (field) sharedConfigError(file, field);
+  if (config.model_provider !== undefined && config.model_provider !== "openai") sharedConfigError(file, "model_provider");
+  if (config.cli_auth_credentials_store !== undefined && config.cli_auth_credentials_store !== "file") {
+    sharedConfigError(file, "cli_auth_credentials_store");
+  }
+  if (config.sqlite_home !== undefined && config.sqlite_home !== defaultHome) sharedConfigError(file, "sqlite_home");
+
+  const shellEnv = table(table(config.shell_environment_policy).set);
+  const shellField = Object.keys(shellEnv).find((key) => isAccountEnv("codex", key));
+  if (shellField) sharedConfigError(file, `shell_environment_policy.set.${shellField}`);
+
+  const overrides: string[] = [];
+  for (const [name, definition] of Object.entries(table(config.mcp_servers))) {
+    const server = table(definition);
+    const prefix = `mcp_servers.${name}`;
+    const authField = ["bearer_token_env_var", "http_headers", "env_http_headers", "oauth_resource"].find((key) => key in server);
+    if (authField) sharedConfigError(file, `${prefix}.${authField}`);
+
+    const env = table(server.env);
+    const envField = Object.keys(env).find((key) => key !== "CODEX_HOME" && isAccountEnv("codex", key));
+    if (envField) sharedConfigError(file, `${prefix}.env.${envField}`);
+    if (Array.isArray(server.env_vars)) {
+      const inherited = server.env_vars.find((key) => typeof key === "string" && isAccountEnv("codex", key));
+      if (inherited) sharedConfigError(file, `${prefix}.env_vars (${inherited})`);
+    }
+    if (!Object.hasOwn(env, "CODEX_HOME")) continue;
+    // Codex's -c key parser splits on dots and cannot address a quoted component.
+    if (!/^[A-Za-z0-9_-]+$/.test(name)) sharedConfigError(file, `${prefix}.env.CODEX_HOME (invalid override key)`);
+    overrides.push("-c", `${prefix}.env.CODEX_HOME=${JSON.stringify(folder)}`);
+  }
+
+  const pinned = findPinnedCodexPath(config, defaultHome, defaultHomePathPattern(defaultHome));
+  if (pinned) sharedConfigError(file, pinned);
+  return overrides;
+}
+
+function checkSharedConfig(tool: Tool, sources: Map<string, string>, folder: string, defaultHome: string): string[] {
+  const name = tool === "claude" ? "settings.json" : "config.toml";
+  const file = sources.get(name);
+  if (!file) return [];
+  if (path.basename(fs.realpathSync(file)) !== name) {
+    throw new Error(`Expected the shared configuration link to resolve to ${name}`);
+  }
+  if (tool === "codex") return codexOverrides(readConfig(file, Bun.TOML.parse), file, folder, defaultHome);
+
+  const config = readConfig(file, JSON.parse);
+  const auth = [
+    "apiKeyHelper", "awsAuthRefresh", "awsCredentialExport", "gcpAuthRefresh",
+    "forceLoginMethod", "forceLoginOrgUUID", "forceLoginGatewayUrl", "disableLoginWithClaudeAi",
+  ];
+  const field = auth.find((key) => key in config);
+  if (field) sharedConfigError(file, field);
+  const envField = Object.keys(table(config.env)).find((key) => isAccountEnv(tool, key));
+  if (envField) sharedConfigError(file, `env.${envField}`);
+  return [];
+}
+
+function sharedSources(tool: Tool, defaultHome: string, accountRoot: string): Map<string, string> {
+  const spec = tools[tool];
+  const sources = new Map<string, string>();
+  for (const name of [...spec.files, ...spec.directories]) {
+    const source = path.join(defaultHome, name);
+    const stat = fs.statSync(source, { throwIfNoEntry: false });
+    if (!stat) {
+      if (name === spec.history) throw new Error(`Expected an existing shared session directory at ${source}`);
+      continue;
+    }
+    const directory = (spec.directories as readonly string[]).includes(name);
+    const resolved = fs.realpathSync(source);
+    if (
+      !(directory ? stat.isDirectory() : stat.isFile()) ||
+      (name === spec.history && resolved !== source) ||
+      [".credentials.json", ".claude.json", "auth.json"].includes(path.basename(resolved)) ||
+      resolved.startsWith(accountRoot + path.sep) ||
+      resolved.startsWith(path.join(path.dirname(accountRoot), "ai-accounts") + path.sep)
+    ) {
+      throw new Error(`Unexpected shared source at ${source}`);
+    }
+    sources.set(name, source);
+  }
+  return sources;
+}
+
+function checkLink(link: string, target: string) {
+  if (!fs.lstatSync(link).isSymbolicLink()) throw new Error(`Expected a shared link at ${link}`);
+  if (fs.readlinkSync(link) !== target) throw new Error(`Unexpected target for ${link}; expected ${target}`);
+}
+
+function configureFolder(tool: Tool, folder: string, sources: Map<string, string>): boolean {
+  const entries = new Set(fs.readdirSync(folder));
+  for (const name of entries) {
+    const entry = path.join(folder, name);
+    const shared = sources.get(name);
+    if (shared) {
+      checkLink(entry, shared);
+      continue;
+    }
+    const stat = fs.lstatSync(entry);
+    if (stat.isSymbolicLink()) throw new Error(`Unexpected link at ${entry}`);
+    if (stat.isFile() && stat.nlink !== 1) throw new Error(`Unexpected hard link at ${entry}`);
+    if (tool === "codex" && /\.sqlite(?:-(?:wal|shm|journal))?$/.test(name)) {
+      throw new Error(`Expected Codex databases in the default home, found ${entry}`);
+    }
+  }
+
+  const login = path.join(folder, tools[tool].credential);
+  const stat = fs.lstatSync(login, { throwIfNoEntry: false });
+  if (stat && (!stat.isFile() || stat.uid !== process.getuid?.() || (stat.mode & 0o077) !== 0)) {
+    throw new Error(`Expected a private, regular login file at ${login}`);
+  }
+  for (const [name, target] of sources) {
+    if (entries.has(name)) continue;
+    const link = path.join(folder, name);
+    try {
+      fs.symlinkSync(target, link);
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+      checkLink(link, target);
+    }
+  }
+  return Boolean(stat?.size);
+}
+
+function main() {
+  const [tool, account, ...args] = process.argv.slice(2);
+  if (tool !== "claude" && tool !== "codex") usage();
+  if (account !== "personal" && account !== "work") usage();
+
+  const home = fs.realpathSync(os.homedir());
+  const local = path.join(home, ".local");
+  const share = path.join(local, "share");
+  const root = path.join(share, "ai-launch");
+  const folder = path.join(root, `${tool}-${account}`);
+  const defaultHome = path.join(home, `.${tool}`);
+  const sources = sharedSources(tool, defaultHome, root);
+  const overrides = checkSharedConfig(tool, sources, folder, defaultHome);
+
+  ensureDirectory(local, false);
+  ensureDirectory(share, false);
+  ensureDirectory(root, true);
+  ensureDirectory(folder, true);
+  if (!configureFolder(tool, folder, sources)) {
+    throw new Error(`No login for ${tool} ${account}. Sign in with:\n${loginCommand(tool, folder, defaultHome)}`);
+  }
+
+  const executable = Bun.which(tool);
+  if (!executable) throw new Error(`Cannot find ${tool} on PATH`);
+  const env = { ...process.env };
+  for (const name of tools[tool].authEnv) delete env[name];
+  if (tool === "claude") {
+    env.CLAUDE_CONFIG_DIR = folder;
+    delete env.CLAUDECODE;
+  } else {
+    env.CODEX_HOME = folder;
+    env.CODEX_SQLITE_HOME = defaultHome;
+  }
+  process.execve(executable, [executable, ...overrides, ...args], env);
+}
+
+try {
+  main();
+} catch (error) {
+  console.error("ai-launch: " + (error instanceof Error ? error.message : String(error)));
+  process.exitCode = 1;
+}

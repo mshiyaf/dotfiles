@@ -22,7 +22,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 5 | 12-03 | Every implementer gets its own git worktree and branch | Parallel work without collisions |
 | 6 | 12-03 | The coordinator is always Claude, on whichever account is the default login; Personal from 12-05 | Memory, artifacts and the existing Claude setup |
 | 7 | 12-03 | Workers are picked by remaining quota; model and effort by task size | Spread load across subscriptions |
-| 8 | 12-03 | Second Claude and Codex accounts run as native workers through a login-folder launcher; only the login differs, history is shared | `ai-account switch` changes one login for the whole machine |
+| 8 | 12-03 | Second Claude and Codex accounts run as native workers with private account state and shared session history | `ai-account switch` changes one login for the whole machine |
 | 9 | 12-03 | Any tool we adopt must run the real CLIs and leave sessions in their normal place; T3 Code is dropped | OpenCode history kept inside T3 Code couldn't be resumed elsewhere |
 | 10 | 12-05 | Merge gate: read-only reviewer on another model, checks rerun, open brief items block; then the coordinator merges locally by itself and asks you only for critical cases | You want to be interrupted only when it matters |
 | 11 | 12-05 | Briefs live in `.agents/briefs/<task>.md` in the main checkout, ignored globally by git | Durable, local, readable by the space board |
@@ -42,7 +42,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi under research |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Five roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
-| Accounts | `ai-account` sets the machine-wide default login | Login-folder launcher for workers |
+| Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
 | Quota | `ai-usage --json` ranks Claude, Codex, Amp (tier, orbs, linked subscriptions) and Command Code | agy is deliberately not read |
 
 ## Space coordinator design
@@ -86,19 +86,18 @@ Test before relying on it: a fresh session given only the brief should name the 
 
 | Worker | Launch in `hc` | Good for | Watch out for |
 | --- | --- | --- | --- |
-| Claude Code | `claude` (other account through a login folder) | Hard features, debugging, refactors, review | Auto memory off in workers |
-| Codex | `codex --yolo --no-daemon` (login folders for both accounts) | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
+| Claude Code | `ai-launch claude work` | Hard features, debugging, refactors, review | Auto memory off in workers |
+| Codex | `ai-launch codex work --yolo --no-daemon` | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
 | Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
 | Command Code | `cmd --yolo -p` bounded tasks | Bulk edits: tests, docs, lint, renames | No status in `hc` |
 | agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
 
-**Login-folder launcher.** Hard requirement: any session, from any account, resumes from any terminal with plain `claude --resume` or `codex resume`.
-
-- Each account folder, e.g. `~/.local/share/ai-accounts/claude-work/`, holds only its login: `.credentials.json` for Claude, `auth.json` for Codex.
-- Everything else links back to `~/.claude` or `~/.codex`: projects, sessions, history, the Codex state databases, settings, hooks, skills and `CLAUDE.md`.
-  Linking everything except the login means files a CLI adds later are shared by default.
-- Workers start with `CLAUDE_CONFIG_DIR` or `CODEX_HOME` pointed at that folder; your own sessions keep the default home.
-- To verify first: what in Claude's `.claude.json` can be shared without mixing accounts, that two Codex homes can share the state databases, and that a worker's session resumes from a plain terminal.
+**Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
+It links an explicit list of author files and the transcript directory.
+Credentials and other account-specific state stay local to each folder.
+Codex opens the SQLite databases at the canonical default-home location and uses a fixed link to its sessions directory.
+The default CLIs keep the Personal account and can reopen finished worker sessions by ID.
+See [ai-launch setup](../scripts/README.md#ai-launch---per-account-worker-sessions).
 
 **Resources.** This machine has 16 cores and 14 GB of RAM, with about 4 GB free in normal use, so memory is the limit.
 Before each local launch the coordinator keeps `MemAvailable` above 3 GB, budgets about 1.5 GB per worker and keeps the 1-minute load below the core count.

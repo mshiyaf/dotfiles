@@ -17,10 +17,6 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Amp stays an extra worker; `ai-usage` reports its quota as unknown.
   Decided (2026-12-03): any tool we adopt must run the real CLIs and leave sessions in their normal place.
   T3 Code is dropped: OpenCode history kept inside it couldn't be resumed elsewhere, and Herdr's phone app already opens the real terminal.
-- [ ] Build the login-folder launcher for `hc` workers.
-  Each account folder (e.g. `~/.local/share/ai-accounts/claude-personal/`) holds only the login (`.credentials.json` / `auth.json`); everything else links back to `~/.claude` or `~/.codex`, so history, settings, hooks and skills are shared.
-  Workers start with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to that folder; your own sessions keep the default home.
-  Verify first: what in Claude's `.claude.json` can be shared without mixing accounts, that Codex state databases are safe across two homes, and that a worker's session resumes from a plain terminal.
 - [ ] Pilot two extra worker pools (checked 2026-12-05; map: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6)).
   Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models; Go now, GOAT ($10, capped per 5 h and week) next, MOAT (pay-as-you-go credits, no 5 h or weekly cap) only if credit spend grows.
   It runs in `hc` by full path but reports no status, so use bounded `cmd -p` tasks or add a status hook.

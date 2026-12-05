@@ -45,6 +45,9 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
 - Pick the pool with `ai-usage --json` (never for agy) and the model and effort by task size.
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
   Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.
+  Use `implementer-claude` for Claude Work, or launch an explicit account with `hc run --bg --cwd <worktree> ai-launch claude work` or `hc run --bg --cwd <worktree> ai-launch codex work --yolo --no-daemon`.
+  The launcher accepts `personal` or `work`; the user completes the native login it prints for a new account folder.
+  Use plain `claude --resume <id>` or `codex resume <id>` to reopen a finished worker session from the default home.
   Command Code is the exception: give it bounded `cmd --yolo -p` tasks, since `hc` can't see its status.
 - Check resources before every local launch: at most 3 workers per space and 6 overall, and only while `MemAvailable` stays above 3 GB with about 1.5 GB per new worker and the 1-minute load below the core count.
   If the machine is short, queue the task or run it on an Amp orb (`amp -ox "<brief path and task>"`), then bring the result into a worktree with `amp sync --apply <thread>`.
