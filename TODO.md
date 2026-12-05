@@ -28,7 +28,7 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
   So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.
 - [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
-  Toggle on `Ctrl+Shift+B`, pause polling while hidden. Mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6).
+  Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
 - [ ] Track `hc` templates (`~/.config/herdr-core/templates/*.md`) in a new stow package, e.g. implementer, reviewer, and simplifier roles.
 - [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
 

@@ -48,7 +48,8 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
   Command Code is the exception: give it bounded `cmd --yolo -p` tasks, since `hc` can't see its status.
 - Check resources before every local launch: at most 3 workers per space and 6 overall, and only while `MemAvailable` stays above 3 GB with about 1.5 GB per new worker and the 1-minute load below the core count.
   If the machine is short, queue the task or run it on an Amp orb (`amp -ox "<brief path and task>"`), then bring the result into a worktree with `amp sync --apply <thread>`.
-  Amp and its orbs use the ChatGPT subscription; Claude subscriptions stay in the official Claude Code CLI.
+  Amp and its orbs may use the linked Claude subscriptions (Amp runs Anthropic's Agent SDK) or the ChatGPT one; pick the model by `ai-usage`, since Amp's Claude use draws from the same Claude limits.
+  Outside Amp, Claude logins stay in the official Claude Code CLI; never reuse them in Pi or other tools.
 - Merge gate: a read-only reviewer on a different model checks the diff, you rerun the checks, and any open item in the brief blocks.
   When all pass, merge into the local branch yourself; this is the user's standing exception to "never auto-merge".
   Ask the user only for critical cases: a blocking review finding still open after one fix round, a conflict you can't resolve safely, or changes to secrets, auth, payments, data migrations or data deletion.

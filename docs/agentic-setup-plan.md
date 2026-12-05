@@ -31,6 +31,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 14 | 12-05 | Codex workers run `codex --yolo --no-daemon`, Command Code workers `cmd --yolo`; workers never push | Your standing choice |
 | 15 | 12-05 | agy: official binary, one account, never switched, quota never read from outside; `ai-usage` skips it | Google's Antigravity terms |
 | 16 | 12-05 | Worker auto memory stays off; durable lessons go into each repo's `AGENTS.md` after merges | Repo memory that every agent and machine sees |
+| 17 | 12-05 | Space board look approved: a dense working tool in the Herdr theme, colour only for status, no taglines or decoration | It is a daily tool, not a showcase |
 
 ## Current setup
 
@@ -123,20 +124,34 @@ GOAT credits are per model; the best value for bulk work:
 
 **Terms.**
 
-- Anthropic: its Claude Code guidance disallows third-party claude.ai logins and routing consumer plan credentials (per the Pi research).
-  Recommendation: keep both Claude subscriptions in the official Claude Code CLI only, unlink them from Amp, and let Amp and its orbs use the ChatGPT subscription, which OpenAI names Amp as a supported partner for.
+- Anthropic: its Claude Code legal page bars third-party apps from offering Claude.ai login or routing plan credentials, but its help article on the Agent SDK (updated 2026-10-07) says third-party apps built on the SDK draw from your plan limits.
+  Amp's Claude support runs through the Agent SDK and works in orbs, so the linked Claude subscriptions stay (checked 2026-12-05).
+  They add no extra quota: Amp's Claude use counts against the same 5-hour and weekly limits as Claude Code.
+  Pi has no such route, so Claude logins never go into Pi.
 - Antigravity (section 6 of Google's terms): calling the unmodified harness from another agent and headless `agy -p` are allowed; reusing its OAuth tokens, modifying or proxying it, and pooling access are not.
   The penalty is Antigravity access only, with an appeal.
 
 ## Herdr layout: the space board
 
-A new herdr-app mod beside the coordinator pane, mocked up in the map:
+A new herdr-app mod beside the coordinator pane, mocked up in the map (look approved 2026-12-05).
+
+Look:
+
+- Herdr theme colours; the gold accent only marks the active tab and the prompt.
+- Colour is for status only: amber working, red needs you, green merged, blue on an orb, lilac reviewing.
+- Compact sections with small uppercase labels and thin dividers; no cards, glows, gradients or taglines.
+- Quota bars stay grey and turn amber past 50% used and red past 80%.
+- A worker that needs you gets a red-tinted row with its prompt and an Enter-to-open hint.
+- The coordinator pane header carries model, account, 5h and 7d quota, and context used.
+
+Data:
+
 
 - Brief: the checklist from the space's brief file, refreshed on change.
 - Workers: `hc ls --json` children of the coordinator with their `brief=` and `pool=` labels, every 3 s while visible.
 - Merge queue: worktrees and reviewer reports, every 10 s.
 - Quota and resources: `ai-usage --json` every 5 minutes (agy excluded), plus free memory and load.
-- Preview drawer: `hc read --lines 6` on the selected worker; Enter opens it in a split.
+- Worker strip under the coordinator: worker tabs plus `hc read --lines 6` on the selected one; Tab cycles, Enter opens a split, Esc hides it.
 - Toggle with `Ctrl+Shift+B`; it pauses polling while the window is hidden.
   `Ctrl+Shift+D` stays the overview across spaces.
 
@@ -195,8 +210,6 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 ## Open questions
 
-- [ ] Space board: approve the detailed mock-up.
-- [ ] Unlink the Claude subscriptions from Amp (recommended after the Pi research).
 - [ ] Pi: approve the one-slot pilot on an API key or ChatGPT sign-in.
 - [ ] Command Code: confirm GOAT.
 
