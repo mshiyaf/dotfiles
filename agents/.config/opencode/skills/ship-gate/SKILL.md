@@ -34,7 +34,7 @@ Use `gate init --engine opencode|claude|codex|amp|commandcode|antigravity` to se
 the file. The Amp variant uses `medium` mode and the shared bounded safety policy; it never selects
 Amp `high` or `ultra` modes. The CommandCode variant reviews with Qwen3.7-Max (read-only `-p`, no
 `--yolo`) and applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required
-`CREW_MANAGED`-gated guard hook (`crew-guard.sh`); it fails closed if the hook is missing. The
+`GATE_MANAGED`-gated guard hook (`gate-guard.sh`); it fails closed if the hook is missing. The
 Antigravity variant reviews and applies fixes with `gemini-3.8-flash-high` under
 bounded `--dangerously-skip-permissions`.
 Fields: `GATE_TEST`, `GATE_DOCS`, `GATE_LINT`, `GATE_REVIEW_CMD` (structured JSON review; empty = skip),

@@ -30,12 +30,12 @@ Kimi composes those shared skills with its native `coder`, `explore`, and `plan`
 the conditional role-routing rules in `agents/AGENTS.md`.
 Kimi Code does not currently document a mechanism for independently model-pinned custom role
 agents equivalent to the generated Claude and Codex role files, so Kimi roles use the active
-session model unless a workflow such as `crew` or `gate` launches a separate model explicitly.
+session model unless a workflow such as `gate` launches a separate model explicitly.
 OpenCode slash commands remain thin ergonomic wrappers for context injection and model routing.
 Amp uses the shared skills with native tools such as `Task`, Oracle, Finder, and Librarian rather
 than generated custom role files.
 CommandCode reads the shared `AGENTS.md` and skills directly (like Claude and Codex) and composes
-them with its native agents and taste-learning layer; Crew and Gate pin its model explicitly per
+them with its native agents and taste-learning layer; Gate pins its model explicitly per
 profile, so it does not use generated custom role files either.
 
 ### The four layers - what fires when
@@ -52,7 +52,7 @@ profile, so it does not use generated custom role files either.
   OpenCode remains canonical for prompts and permissions; Claude/Codex get harness-specific generated files.
   Kimi uses shared skills plus native subagents rather than generated custom role files.
 - **Scripts** (`scripts/.local/bin`, on `$PATH`) = plain CLI tools the human or an agent runs:
-  `wt`/`git-wt` (worktrees), `crew` (parallel agents), `gate` (ship gate).
+  `wt`/`git-wt` (worktrees), `hc` (parallel agents), `gate` (ship gate).
 
 ### The sprint shape
 
@@ -162,7 +162,7 @@ and waits for confirmation before acting.
 1. Work on the default `build` agent (gpt-5.6-terra-low).
 2. Use the **`grounding`** skill when touching unfamiliar APIs/versions - forces verification
    against real code instead of hallucinating signatures.
-3. When dispatching Crew, give each worker an evidence contract: desired behavior, acceptance
+3. Give each worker a brief with desired behavior, acceptance
    criteria, non-goals, authority, exact verification, relevant artifacts, and blockers.
 4. Isolate the work in a worktree so it never disturbs your main checkout → **Playbook 10**.
 
@@ -216,7 +216,7 @@ and waits for confirmation before acting.
   It records decisions, repository state, exact verification, risks, and the next action in a
   redacted temporary artifact without modifying the project.
 
-### Playbook 10 - Parallel multi-agent development (`wt` + `crew`)
+### Playbook 10 - Parallel multi-agent development (`wt` + `hc`)
 
 *Run several agents at once, each fully isolated, without them clobbering each other.*
 
@@ -237,141 +237,10 @@ Worktrees are **siblings** of the repo (`<repo>.worktrees/<branch>`), never nest
 they're never committed or scanned. If an executable **`.worktrees-setup`** exists at the repo
 root, `wt`/`git wt new` runs it inside the new worktree (copy `.env`, install deps, warm caches).
 
-**`crew` - many agents at once.** Our lightweight orchestrator (our own take on firstmate - no
-external scripts). Each crewmate = a branch in its own `wt` worktree running an agent in its own
-detached **tmux session or background Herdr workspace** (backend auto-detected at spawn: Herdr
-inside Herdr, tmux otherwise; `CREW_BACKEND=tmux|herdr` forces one).
-On both backends, every tasked crewmate runs in bounded non-interactive mode, commits, and exits.
-A branch-only crewmate without a task remains interactive.
-A crewmate with a task runs **bounded**: it may edit, run tests, and
-commit on its branch, then stops - it never pushes. Each engine is constrained differently but to
-the same effect - auto-approve everything except an explicit deny-list:
-`opencode` via `--agent build --auto` plus a Crew-only global subagent policy (auto-approves the
-primary agent and delegated subagents, but still denies `git push`/`sudo`/hard-reset/`git clean`/
-dangerous `rm -rf`); `claude` via `--permission-mode acceptEdits` + a
-`git push`/`sudo`/hard-reset deny-list; `codex` via the `workspace-write` sandbox (network off, so
-push is blocked); Amp requires the stowed `workflow-guardrails` plugin, which parses direct shell
-commands and rejects risky operations under `CREW_MANAGED` or when no interactive approval surface exists.
-Outside Crew/Gate, every agent asks before `git push` instead of blocking it.
-CommandCode is the one exception on the *flag*: its headless (`-p`) mode is read-only and cannot
-edit or commit without `--yolo`, so a tasked CommandCode crewmate runs `--yolo` **bounded by the
-required `CREW_MANAGED`-gated PreToolUse guard hook** (`crew-guard.sh`), which denies
-`git push`/`sudo`/hard-reset/`git clean`/dangerous `rm`. Functionally it is the same "auto-approve
-except a deny-list" as the others - the guard, not the flag, is what bounds it - but note the
-failure mode differs: the others fail *safe* if their config breaks, whereas CommandCode under
-`--yolo` fails *open* if the hook is bypassed. The hook fails closed on any error, and Crew/Gate
-refuse to launch a CommandCode run when the hook is missing, to keep that residual risk small.
-The guard is a no-op outside `CREW_MANAGED`, so your interactive CommandCode sessions can still push.
-Headless `opencode run` has no TTY to approve prompts, so
-**`--auto` and the stowed subagent settings are required**. OpenCode does not propagate
-`--auto` to delegated subagents, so Crew injects the global bounded policy through
-`OPENCODE_CONFIG_CONTENT` to prevent invisible review permission prompts from hanging a run.
-
-```bash
-crew new "<task>"            # standard profile (the default): AI-name a branch, then worktree + session/workspace running:
-                             #   opencode run "<task>" --agent build --auto
-                              #   --profile fast|standard|deep -> explicit per-engine model tier
-                              #   -b/--branch <name> -> force/reuse a branch (no task -> interactive)
-                             #   --claude / --codex / --kimi / --amp / --commandcode -> select another engine
-                             #   --attach  -> jump into the session now
-                             #   --start <ref> -> branch from <ref>
-crew status [<branch>]       # table: branch | running/done(rc) | commits-ahead | last log line
-crew logs <branch> [-f]      # print (or -f follow) a crewmate's captured output
-crew watch [-n SECS]         # notify (bell + notify-send) when a crewmate finishes or blocks
-crew ls                      # list active crew sessions / workspaces
-                             #   status/watch/ls take --all to span every repo (default: this repo)
-crew attach <branch>         # attach / switch-client to a crewmate
-crew stop <branch> -D        # kill the session (-D also removes worktree + branch)
-```
-
-**crew is scoped per repository.** Sessions and state are namespaced by a repo key (derived from
-the shared `--git-common-dir`, so it is identical from the main repo or any of its worktrees).
-`crew ls`/`status`/`watch` therefore show only the current repo's crewmates - two different repos can
-each run a `feat-x` crewmate without colliding. Pass `--all` for the cross-repo view. Per-crewmate
-state lives in `~/.local/state/crew/<repo-key>/<branch>/` (`branch`, `worktree`, `session`, `task`,
-`log`, `status`), which is what `crew status`/`crew logs` read and `crew stop` clears.
-
-**Two ways to drive it:**
-
-*Manual* - you run `crew` yourself and check in when you like:
-
-```bash
-crew new "fix the flaky login test"        # -> branch: fix/flaky-login (AI-named)
-crew new "add a dark-mode toggle to settings"
-crew new --profile fast --kimi "update shell completion docs"
-crew new --profile standard --amp "add API pagination"
-crew new --profile standard --commandcode "add a /health endpoint"
-crew status                   # see both: running -> done:0 with commits-ahead
-crew logs fix/flaky-login     # read what a crewmate did (or -f to follow)
-# when each shows done with commits: review the branch (Playbook 7), ship via the gate (Playbook 11)
-crew stop fix/flaky-login -D
-```
-
-*Captain-driven* - converse with **one** agent that dispatches and monitors for you (the firstmate
-feel). `/crew` uses the shared `crew` skill, which makes the current agent the captain for that task:
-
-```bash
-/crew "add a dark-mode toggle, fix the flaky login test, and add a /health endpoint"
-```
-
-The captain splits the request into independent features, runs `crew new` per feature, reports what
-it dispatched, then **stops** and hands control back. It does not sit in a polling loop; ask it to
-check in and it runs `crew status`/`crew logs` **once**, surfaces any `BLOCKED:` reason, and tells
-you which branches are `done` with commits - **ready for review**. The captain never edits code,
-pushes, or merges; it hands the ready branches back to you.
-
-Crew profiles select explicit models for every engine rather than inheriting machine defaults:
-
-| Profile | Use for | OpenCode | Claude | Codex | Kimi Code | Amp | CommandCode | Antigravity |
-|---|---|---|---|---|---|---|---|---|
-| `fast` | Mechanical documentation, formatting, boilerplate | Luna Fast | Haiku | Luna Fast | K2.7 Code | low | DeepSeek V4 Flash | Gemini 3.8 Flash Low |
-| `standard` | Normal implementation and tests | Terra | Sonnet | Terra | K2.7 Code | medium | DeepSeek V4 Pro | Gemini 3.8 Flash High |
-| `deep` | Architecture-sensitive work, concurrency, security, difficult debugging | Sol | Opus | Sol | K3 | high | Qwen3.7-Max | Gemini 3.8 Flash High |
-
-The captain assigns profiles explicitly: `fast` for mechanical tasks, `standard` for normal work,
-and `deep` only when stronger reasoning is justified.
-Kimi is available only when explicitly selected with `--kimi`; OpenCode remains the default.
-Like every tasked crewmate, Kimi runs headlessly on both tmux and Herdr.
-Amp is available only when explicitly selected with `--amp`.
-Tasked Amp crewmates use execute mode, so they exit when the bounded turn finishes.
-An Amp crewmate with an explicit branch and no task remains interactive.
-Amp `deep` uses `high`; Crew never selects `ultra` automatically.
-CommandCode is available only when explicitly selected with `--commandcode`.
-Tasked CommandCode crewmates run headlessly with `--yolo` bounded by the `CREW_MANAGED` guard hook
-(its `-p` mode cannot write otherwise), and Crew refuses to launch one if that hook is missing.
-A CommandCode crewmate with an explicit branch and no task remains interactive (no `--yolo`).
-
-**Hands-off alerts (`crew watch`).** The captain has no background loop, so between your check-ins it
-is idle - "report on request" is deliberate, not laziness. If you want to be *pushed* an alert the
-moment a crewmate finishes or blocks, run `crew watch` in its own pane. It tails the state dir, costs
-zero tokens, and fires a terminal bell + `notify-send` toast only on a real transition
-(ready / blocked / crashed), e.g. `crew: feat-dark ready for review - done, 2 commit(s)`. That is the
-event-driven layer an in-chat agent cannot provide on its own.
-
-**How agnostic is this?** The engine (`crew` CLI, worktrees, tmux/herdr, state tracking) is fully
-tool-agnostic - dispatch `opencode`, `claude`, `codex`, `kimi`, `amp`, or `commandcode` crewmates
-from any terminal, all bounded the same way. The `crew` **skill** is shared across all six tools, so
-any can play captain.
-Only the packaged `/crew` **command** is OpenCode-specific. From **Claude**, get the same captain by
-invoking the `crew` skill - it surfaces as `/crew` (or just ask Claude to "use the crew skill to
-build A, B, C"); Claude then drives the same `crew` CLI. From **Codex**, invoke `$crew`.
-From **Kimi Code**, invoke `/skill:crew` or ask it to use the `crew` skill.
-From **Amp**, ask it to use the `crew` skill.
-From **CommandCode**, use `/skills` to run `crew` or ask it to use the `crew` skill.
-
-**When to use which:** one focused task → `wt`; several independent tasks you want running
-(semi-)unattended → `crew` (manual) or `/crew` (captain-driven). Native alternatives if you prefer
-Claude's own: `claude --tmux`, `claude --bg`.
-
-Use Amp native threads for independent research, read-only reviews, and clean-clone orb work.
-Use Crew for concurrent edits, cross-harness execution, or tasks that depend on uncommitted local state.
-Orb threads start from a fresh clone; use a live Amp runner or Crew when local state matters.
-
-**Guardrails:** every worktree is fully isolated, so parallel agents never collide. Crewmates commit
-but never push; the captain never pushes or merges. Always review each ready branch and run it
-through the gate before merging - a `done:0` means the crewmate committed, not that the work is right.
-Features must be **independent**: crewmates do not coordinate edits to shared files, so merge or
-sequence any tasks that would touch the same core files.
+**Herdr Core - parallel worktrees.**
+The space coordinator writes one brief per task with acceptance criteria, scope, and approved actions.
+Give each worker its own branch and worktree.
+Use the `herdr-core` skill for `hc` launch, reporting, and review.
 
 ### Playbook 11 - Shipping through the gate (our no-mistakes alternative)
 
@@ -407,8 +276,8 @@ Override the execute-mode settings path with `GATE_AMP_SETTINGS`.
 The guard plugin must be installed at Amp's system plugin path via `make restow-amp`.
 Gate never selects Amp `high` or `ultra` modes.
 The opt-in CommandCode gate variant reviews with Qwen3.7-Max in read-only `-p` mode (no `--yolo`)
-and applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `CREW_MANAGED`-gated
-guard hook (`crew-guard.sh`); the fix stage fails closed if the hook is missing.
+and applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `GATE_MANAGED`-gated
+guard hook (`gate-guard.sh`); the fix stage fails closed if the hook is missing.
 The hook must be installed via `make restow-commandcode`.
 
 `gate` inherits the shell environment you run it from.
@@ -459,7 +328,7 @@ a ~350-line bash script, not a Go binary or git-proxy - so a plain `git push` st
 
 ## Part 3 - Reference
 
-### Commands (41) - OpenCode `/slash`, grouped by stage
+### Commands (40) - OpenCode `/slash`, grouped by stage
 
 Each routes to a subagent (which fixes the model) and usually uses the linked skill.
 
@@ -495,7 +364,6 @@ Each routes to a subagent (which fixes the model) and usually uses the linked sk
 | `/test-plan` | tester (gpt-5.6-terra) | test-writer | Practical test plan for a change/feature |
 | `/qa-only` | tester (gpt-5.6-terra) | - | Test changed behavior, report bugs, no code changes |
 | `/debug-tests` | debugger (gpt-5.6-sol) | debugging | Debug failing tests, root-cause first |
-| `/crew` | build (gpt-5.6-terra-low) | crew | Dispatch a crewmate per feature, monitor, report ready branches |
 | `/gate-review` | reviewer (gpt-5.6-terra) | gate-review | Structured JSON review for the gate (auto_fix vs ask_user) |
 | `/ship-gate` | build → `gate` | ship-gate | Validate in a disposable worktree, then push + PR |
 | `/commit` | pr-writer (gpt-5.6-luna-low) | git-commit | Commit staged changes (this repo or child repos) |
@@ -507,7 +375,7 @@ Each routes to a subagent (which fixes the model) and usually uses the linked sk
 | `/init-agents-md` | build (gpt-5.6-terra-low) | init-agents-md | Seed a per-project `AGENTS.md` (+ `CLAUDE.md` symlink) |
 | `/init-gate` | build (gpt-5.6-terra-low) | - | Seed optional `.gate.sh` ship-gate overrides |
 
-### Skills (36) - shared across Claude, Codex, OpenCode, Kimi Code, Amp, and CommandCode
+### Skills (35) - shared across Claude, Codex, OpenCode, Kimi Code, Amp, and CommandCode
 
 | Skill | For | Used by |
 |---|---|---|
@@ -535,7 +403,6 @@ Each routes to a subagent (which fixes the model) and usually uses the linked sk
 | `documentation` | READMEs, docs, setup instructions | `/docs-update` |
 | `ship-gate` | Drive the `gate` CLI + optional `.gate.sh` overrides | `/ship-gate` |
 | `gate-review` | Structured JSON review for the ship gate (auto_fix vs ask_user) | `/gate-review`, `gate` |
-| `crew` | Orchestrate parallel crewmates: split, dispatch, monitor, report | `/crew` |
 | `browser` | Headless web QA (`browser-cli.ts`) | (any agent) |
 | `find-skills` | Find/evaluate public skills before installing | (any agent) |
 | `grill-me` | Explicit, dependency-aware requirements interview in serial or frontier mode | (any agent, user-invoked only) |
@@ -583,7 +450,6 @@ Generated Claude/Codex roles cover the 10 custom subagents above.
 | Tool | Subcommands | Purpose |
 |---|---|---|
 | `git wt` / `wt` | `new`, `ls`, `path`, `rm`, `prune` | Sibling worktrees; `wt` adds `cd`; `.worktrees-setup` post-create hook |
-| `crew` | `new`, `status`, `logs`, `watch`, `ls`, `attach`, `stop` | tmux/herdr multi-agent orchestrator over `wt`; OpenCode tasks use bounded `build --auto`; tracks completion; `watch` pushes alerts; `--claude`/`--codex`/`--kimi`/`--amp`/`--commandcode`/`--headless` |
 | `gate` | `init`, `run`, `status` | Ship gate: structured review (auto-fix/ask-user + evidence) → test → docs → lint → push → PR → CI monitor; `init --engine opencode|claude|codex|kimi|amp|commandcode` |
 | `codex-status` | `--json`, `--watch` | ChatGPT/Codex usage + rate-limit meter |
 
@@ -601,10 +467,10 @@ Full usage: [`scripts/README.md`](../scripts/README.md).
 | Codex `rules/default.rules` | Codex | Exec-policy allow/forbid rules for shell approvals |
 | `~/.config/amp/settings.json` | Amp | Runtime preferences and commit attribution |
 | `~/.config/amp/plugins/workflow-guardrails.ts` | Amp | Approval gate for risky shell commands plus Herdr agent-state reporting |
-| Amp Crew/Gate settings | Amp Crew/Gate | Minimal commit attribution settings for execute mode |
-| `~/.commandcode/settings.json` | CommandCode | Registers the `CREW_MANAGED`-gated PreToolUse guard hook (no-op for interactive use) |
+| Amp Gate settings | Amp Gate | Minimal commit attribution settings for execute mode |
+| `~/.commandcode/settings.json` | CommandCode | Registers the `GATE_MANAGED`-gated PreToolUse guard hook (no-op for interactive use) |
 | `~/.gemini/antigravity-cli/settings.json` | Antigravity | Machine-local trust state; seeded once by `agents-sync`, not stowed |
-| `~/.commandcode/hooks/crew-guard.sh` | CommandCode | Fail-closed deny-list for bounded Crew/Gate `--yolo` runs (push/sudo/hard-reset/clean/rm) |
+| `~/.commandcode/hooks/gate-guard.sh` | CommandCode | Fail-closed deny-list for bounded Gate `--yolo` runs (push/sudo/hard-reset/clean/rm) |
 | `.gate.sh` (per repo, optional) | `gate` | Deterministic ship-gate overrides; empty test/lint uses auto-detection |
 | `.worktrees-setup` (per repo) | `git wt` | Post-create hook run inside each new worktree |
 | project `AGENTS.md` (per repo) | all six tools | Project-specific stack, commands, conventions, pitfalls |
@@ -628,7 +494,6 @@ usage % in the status bar; the standalone `codex-status` CLI prints the same on 
 | Requirements grill | `/grill-me` | ask to use `grill-me` | `$grill-me` | `/skill:grill-me` | ask for `grill-me` | `/skills` or ask | ask for `grill-me` |
 | Handoff | `/handoff` | ask to use `handoff` | `$handoff` | `/skill:handoff` | ask for `handoff` | `/skills` or ask | ask for `handoff` |
 | Adversarial verification | `/adversarial-verification` | ask to use it | `$adversarial-verification` | `/skill:adversarial-verification` | ask for it | `/skills` or ask | ask for it |
-| Crew captain | `/crew` or ask | `/crew` | `$crew` | `/skill:crew` | ask for `crew` | `/skills` or ask | ask for `crew` |
 | Ship gate | run `gate run` | `/ship-gate` | run `gate run` | run `gate run` | run `gate run` | run `gate run` | run `gate run` |
 | Web QA | `browser` skill | `browser` skill | `$browser` | `/skill:browser` | ask for `browser` | `/skills` or ask | `browser` skill |
 
@@ -655,9 +520,9 @@ readlink -f ~/.agents/skills/code-review/SKILL.md                               
 readlink -f ~/.claude/settings.json ~/.claude/agents/reviewer.md ~/.codex/agents/reviewer.toml
 test -L ~/.claude/settings.json
 
-# CommandCode crew guard is deployed and executable (Crew/Gate refuse --yolo runs without it)
-test -x ~/.commandcode/hooks/crew-guard.sh && echo "commandcode guard ok"
+# CommandCode gate guard is deployed and executable (Gate refuses --yolo runs without it)
+test -x ~/.commandcode/hooks/gate-guard.sh && echo "commandcode guard ok"
 
 # engines on PATH
-command -v wt git-wt crew gate claude-statusline commandcode agy
+command -v wt git-wt hc gate claude-statusline commandcode agy
 ```

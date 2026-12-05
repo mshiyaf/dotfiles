@@ -2,7 +2,7 @@
 #
 # ai-branch-name - turn a free-text task into ONE git branch name.
 #
-# Used by `crew` and the `wt` shell function so you describe the task instead of
+# Used by the `wt` shell function so you describe the task instead of
 # inventing a branch name. Prints exactly one sanitized branch name on stdout.
 #
 # Usage:

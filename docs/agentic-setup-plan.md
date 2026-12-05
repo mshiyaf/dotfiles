@@ -203,7 +203,7 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 ## Cleanup backlog
 
-- [ ] Retire `crew` and everything that only exists for it (see `TODO.md`).
+- [x] Retire `crew` and remove its CLI, integrations, and tests.
 - [x] Fix `make agents-sync` (2026-12-05: AWS folders replaced with links; backups in `~/.local/share/agents-skills-backup-2026-12-05`).
 - [ ] Point the Noctalia agents plugin at `hc`.
 - [ ] Track `hc` templates in a stow package.
@@ -217,7 +217,7 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 Each phase starts only after the one before works in daily use.
 
-1. Phase 0, now: Herdr Core default, crew removed, `hc` templates, login-folder launcher, brief format.
+1. Phase 0, now: Herdr Core default, legacy orchestrator removed, `hc` templates, login-folder launcher, brief format.
    Gate: a fresh session resumes a task from its brief alone.
 2. Phase 1: one space, one coordinator, one worker, the full route including the merge gate.
    Gate: two clean resumes and one recovered worker without re-explaining.

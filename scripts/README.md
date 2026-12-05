@@ -1,6 +1,6 @@
 # Scripts Dotfiles Package
 
-> 📖 See [`docs/WORKFLOW.md`](../docs/WORKFLOW.md) for how `git-wt`, `crew`, and `gate` fit into
+> 📖 See [`docs/WORKFLOW.md`](../docs/WORKFLOW.md) for how `git-wt`, `hc`, and `gate` fit into
 > the agentic workflow (parallel agents + ship gate playbooks).
 
 GNU Stow package for personal CLI helpers. Commands live under `scripts/.local/bin/` and stow to
@@ -18,9 +18,8 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
-- `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `crew` and `wt`.
+- `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `wt`.
 - `git-wt` - sibling git worktree manager (see below).
-- `crew` - tmux/herdr multi-agent orchestrator built on `git-wt` (see below).
 - `gate` - local AI ship gate: validate in a disposable worktree, then push + PR (see below).
 - `amp-global-sync` - sync the orb-safe skill/plugin subset into local Amp Personal repository checkouts without committing or pushing.
 - `check-app-updates` / `update-apps` - version check + interactive updater for apps installed
@@ -35,13 +34,12 @@ If Kimi is used again, restore and update its integration in these places:
 
 - `scripts/.local/bin/ai-usage` - credentials, token refresh, usage request, and `Promise.all` entry.
 - `scripts/.local/bin/ai-branch-name` - engine help and the `ask_engine` case.
-- `scripts/.local/bin/crew` - `--kimi`, model profiles, headless and interactive launch paths, and guardrails.
 - `scripts/.local/bin/gate` - `gate init --engine kimi` and review/fix commands.
-- `opencode/.config/opencode/opencode.json`, `zsh/.config/zsh/.exports`, `zsh/.config/zsh/completions/_crew`, and `tmux/.local/bin/tmux-agents`.
+- `opencode/.config/opencode/opencode.json`, `zsh/.config/zsh/.exports`, and `tmux/.local/bin/tmux-agents`.
 
 Use `git log -p -G 'kimi' -- <path>` to find the removed implementation for a particular file.
 Confirm the current Kimi CLI and API contracts before restoring it, then update the workflow documentation and tests.
-At minimum, verify `ai-usage --json`, `crew new --kimi`, `gate init --engine kimi`, and `bun test tests/agent-workflow.test.ts tests/ai-account.test.ts`.
+At minimum, verify `ai-usage --json`, `gate init --engine kimi`, and `bun test tests/agent-workflow.test.ts tests/ai-account.test.ts`.
 
 ## ai-account - Claude and Codex login profiles
 
@@ -82,7 +80,7 @@ make amp-global-sync
 ```
 
 The command clones or updates the Amp Personal Skills and Plugins repositories under `~/.cache/amp/repositories/`, validates the source configuration, and copies the managed subset.
-It excludes the local-runner-only `crew` and `ship-gate` skills, excludes `.system`, copies only `proposal-writing/SKILL.md` because global Amp Skills do not serve its binary DOCX assets, and installs only the custom `workflow-guardrails.ts` plugin.
+It excludes the local-runner-only `ship-gate` skill, excludes `.system`, copies only `proposal-writing/SKILL.md` because global Amp Skills do not serve its binary DOCX assets, and installs only the custom `workflow-guardrails.ts` plugin.
 It refuses to overwrite dirty checkouts or unmanaged entries with the same name, then prints the pending Git status and diff summary.
 It never commits or pushes.
 
@@ -162,86 +160,6 @@ cd ~/dev/github.com/you/myrepo
 git wt rm feature-x -D       # remove worktree + branch
 ```
 
-## crew - tmux/herdr multi-agent orchestrator
-
-`crew` runs several agents in parallel, each in its own `git wt` worktree and its own
-background Herdr workspace or detached tmux session. Herdr is the primary local backend and tmux
-is the fallback. This is our own lightweight take on firstmate -
-no daemon, no external scripts. Run it from inside the target repo. The backend is
-auto-detected per crewmate at spawn (herdr inside herdr, tmux inside tmux, else tmux if
-installed; `CREW_BACKEND=tmux|herdr` forces one) and recorded in the state dir, so
-`status`/`attach`/`stop` keep working from anywhere.
-Every tasked crewmate runs headlessly on both Herdr and tmux, then exits when its bounded work is complete.
-A branch-only launch without a task remains interactive.
-A crewmate with a task runs **bounded**: it may
-edit, run tests, and commit on its branch, then stops - it never pushes. Each engine is
-constrained to that effect - auto-approve everything except an explicit deny-list, never a full
-yolo mode: `opencode` via `--agent build --auto` plus a Crew-only global policy inherited by
-delegated subagents (auto-approves edits and routine commands, but still denies `git push`/`sudo`/
-hard-reset/`git clean`/dangerous `rm -rf`; `--auto` is required since headless `run` has no TTY),
-`claude` via `--permission-mode acceptEdits` + a `git push`/`sudo`/hard-reset deny-list, and `codex`
-via the `workspace-write` sandbox (network off, so push is blocked). Amp uses
-minimal execute-mode settings plus the required `workflow-guardrails` plugin, which parses direct
-shell commands and rejects risky operations without false-blocking quoted text.
-Headless Claude runs use its realtime event stream to log concise agent updates and tool activity
-while omitting thinking and verbose tool results, so `crew status` and `crew logs -f` remain useful
-before the task finishes.
-Set `CREW_AMP_SETTINGS` only when supplying equivalent execute-mode settings.
-The guard plugin must be installed at Amp's system plugin path via `make restow-amp`.
-
-`crew` is **task-first**: give it the task and the branch is AI-named for you
-(via `ai-branch-name`, printed as `-> branch: ...`). Pass `-b/--branch <name>`
-only when you want to reuse or force a specific branch.
-
-```bash
-crew new "add dark mode"             # standard profile: Terra / Sonnet / Terra
-crew new --profile fast "update README examples"
-crew new --profile deep --claude "fix transaction race" --attach
-crew new --profile standard --amp "add API pagination"
-crew new --profile standard --commandcode "add a /health endpoint"
-crew new -b feat/dark "add toggle"   # force the branch name
-crew new -b spike-y                  # no task -> interactive opencode in the worktree
-crew status                          # branch | engine | profile | model | running/done(rc) | commits-ahead
-crew logs feat/dark -f               # follow a crewmate's captured output
-crew watch                           # bell + notify-send when a crewmate finishes or blocks
-crew ls                              # list active crew sessions / workspaces
-crew attach feat/dark                # attach / switch-client to a crewmate
-crew stop feat/dark -D               # kill session (-D also removes worktree + branch)
-```
-
-Profiles explicitly select the model for every engine rather than inheriting machine defaults:
-
-| Profile | Use for | OpenCode | Claude | Codex | Amp | CommandCode |
-| --- | --- | --- | --- | --- | --- | --- |
-| `fast` | Mechanical docs, formatting, boilerplate | Luna Fast | Haiku | Luna Fast | low | DeepSeek V4 Flash |
-| `standard` (default) | Normal implementation and tests | Terra | Sonnet | Terra | medium | DeepSeek V4 Pro |
-| `deep` | Architecture-sensitive work, concurrency, security, difficult debugging | Sol | Opus | Sol | high | Qwen3.7-Max |
-
-Amp is opt-in with `--amp` and tasked Amp runs use execute mode on both backends, fixing the TUI
-remaining open after a Herdr crewmate finishes.
-Interactive Amp remains available with `crew new -b <branch> --amp`.
-Amp `deep` uses `high`; Crew never selects `ultra` automatically.
-CommandCode is opt-in with `--commandcode`. Its headless (`-p`) mode is read-only and cannot edit
-or commit without `--yolo`, so tasked CommandCode crewmates run `--yolo` bounded by the required
-`CREW_MANAGED`-gated guard hook (`~/.commandcode/hooks/crew-guard.sh`), which denies
-push/sudo/hard-reset/clean/dangerous rm and fails closed; Crew refuses to launch one if the hook is
-missing (`make restow-commandcode`). Interactive CommandCode remains available with
-`crew new -b <branch> --commandcode` and never uses `--yolo`.
-
-crew is **scoped per repository**: sessions/workspaces are named `crew_<repo-key>_<branch>` and
-state lives in `~/.local/state/crew/<repo-key>/<branch>/` (`branch`, `worktree`, `session`, `task`,
-`engine`, `profile`, `model`, `log`, `status`, `backend`, and on herdr `workspace_id`/`pane_id`).
-The repo key is derived from the shared `--git-common-dir`, so it is stable from the
-main repo or any of its worktrees. `crew ls`/`status`/`watch` show only the current repo's
-crewmates (two repos can each run a `feat-x` without colliding); pass `--all` for the cross-repo
-view. This is what `crew status`, `crew logs`, and `crew watch` read and `crew stop` clears. Run `crew watch`
-in its own pane for zero-token, event-driven alerts (bell + `notify-send`) the moment a crewmate
-is ready or blocked - the push layer a chat agent cannot provide on its own. Tab completion (`_crew`)
-offers subcommands, `new` flags, and live sessions for `attach`/`stop`. Prefer the captain?
-`/crew "build A, B, C"` in OpenCode dispatches crewmates and reports on request (it does not poll
-in a loop). `claude --tmux` / `claude --bg` are native alternatives if you prefer Claude Code's
-own worktree/background orchestration.
-
 ## gate - local AI ship gate
 
 `gate` validates a branch's committed work in a **disposable worktree**, then pushes and
@@ -290,7 +208,7 @@ direct shell commands when no approval UI is available.
 Override the execute-mode settings path with `GATE_AMP_SETTINGS`.
 The guard plugin must be installed at Amp's system plugin path via `make restow-amp`.
 `gate init --engine commandcode` reviews with Qwen3.7-Max in read-only `-p` mode (no `--yolo`) and
-applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `CREW_MANAGED`-gated guard
+applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `GATE_MANAGED`-gated guard
 hook; the fix stage fails closed if the hook is missing (`make restow-commandcode`).
 Gate never selects Amp `high` or `ultra` modes.
 

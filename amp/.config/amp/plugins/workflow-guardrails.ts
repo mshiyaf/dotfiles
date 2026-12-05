@@ -161,7 +161,7 @@ async function reportHerdr(state: "idle" | "working" | "blocked") {
 type HerdrState = "idle" | "working" | "blocked";
 
 export function herdrReportingEnabled(env: Record<string, string | undefined> = process.env) {
-  return env.CREW_MANAGED !== "1" && env.HERDR_ENV === "1" && Boolean(env.HERDR_PANE_ID);
+  return env.GATE_MANAGED !== "1" && env.HERDR_ENV === "1" && Boolean(env.HERDR_PANE_ID);
 }
 
 export function createLifecycleReporter(report: (state: HerdrState) => Promise<void> = reportHerdr) {
@@ -205,8 +205,8 @@ export default function workflowGuardrails(amp: PluginAPI) {
     if (!reason) return { action: "allow" };
 
     // Ask in every interactive thread, including ones driven from another device or a parent
-    // thread. Bounded Crew/Gate runs never get a prompt and are always rejected.
-    if (process.env.CREW_MANAGED !== "1") {
+    // thread. Gate runs always reject these commands without prompting.
+    if (process.env.GATE_MANAGED !== "1") {
       try {
         const confirmed = await ctx.ui.confirm({
           title: "Potentially destructive or outward-facing command",

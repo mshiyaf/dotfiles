@@ -31,14 +31,3 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
 - [ ] Track `hc` templates (`~/.config/herdr-core/templates/*.md`) in a new stow package, e.g. implementer, reviewer, and simplifier roles.
 - [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
-
-## Retire `crew`
-
-`crew` is no longer used; the coordinator replaces it.
-Remove it and everything that only exists for it:
-
-- [ ] `scripts/.local/bin/crew`, `zsh/.config/zsh/completions/_crew`, and crew entries in `zsh/.config/zsh/.shortcutrc` and `deps.conf`.
-- [ ] `agents/.config/opencode/skills/crew/`, `opencode/.config/opencode/commands/crew.md`, and `commandcode/.commandcode/hooks/crew-guard.sh` (plus its entry in `commandcode/.commandcode/settings.json`).
-- [ ] Crew handling in `scripts/.local/bin/gate`, `scripts/.local/bin/ai-branch-name`, `scripts/.local/bin/amp-global-sync`, `amp/.config/amp/plugins/workflow-guardrails.ts`, and `agents/.claude/settings.json`.
-- [ ] Crew references in `agents/.config/opencode/skills/ship-gate/` and `init-agents-md/`, `amp/.config/amp/AGENTS.md`, and the docs (`docs/WORKFLOW.md`, `agents/README.md`, `scripts/README.md`, `opencode/README.md`).
-- [ ] Crew tests in `tests/agent-workflow.test.ts`.

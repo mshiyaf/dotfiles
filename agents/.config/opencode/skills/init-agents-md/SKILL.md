@@ -32,7 +32,7 @@ After the core files are ready, offer only the project-specific lifecycle files 
 - `.agents/setup` for fresh Amp orb dependency installation and generation. Keep it short and executable.
 - `.agents/resume` for fast, idempotent Amp orb reconnect repair only. It must not install dependencies.
 - `.amp/services.yaml` for Amp orb supervised development services and portals. Never embed credentials; use Amp secrets and environment settings.
-- `.worktrees-setup` for local Crew worktree bootstrap.
+- `.worktrees-setup` for local Git worktree bootstrap.
 - `.gate.sh` for the local ship gate's deterministic test, docs, and lint overrides.
 
 Do not create these optional files blindly.

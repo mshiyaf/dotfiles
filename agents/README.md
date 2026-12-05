@@ -9,7 +9,7 @@ Codex, OpenCode, Kimi Code, Amp, CommandCode, and Google Antigravity all read th
 
 Amp-specific settings, checks, plugins, and routing guidance live in the separate `amp/` Stow package.
 Its workflow plugin reports Amp lifecycle state to Herdr and asks before risky shell commands in interactive sessions.
-Unattended Crew and Gate runs require that plugin and fail closed when it is not installed.
+Unattended Gate runs require that plugin and fail closed when it is not installed.
 
 ## Shared instructions
 
@@ -66,7 +66,7 @@ agents/.codex/agents/*.toml                <- generated Codex subagents
 Kimi Code does not currently document an equivalent format for independently model-pinned custom
 role agents.
 It uses the shared skills and the native `coder`, `explore`, and `plan` subagents instead;
-workflows that require explicit K2.7 or K3 routing launch that model through `crew` or `gate`.
+workflows that require explicit K2.7 or K3 routing select that model explicitly in the launch command.
 
 Run `make agents-sync` after editing an OpenCode agent, `agents/models.json`, or the canonical skill set.
 Run `agents-sync --check` in verification to fail if generated files are stale.
