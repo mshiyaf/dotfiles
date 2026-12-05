@@ -307,97 +307,10 @@ async function ampRows(): Promise<Row[]> {
   }
 }
 
-function agyPorts(): number[] {
-  try {
-    const output = execFileSync("ss", ["-ltnp"], { encoding: "utf8", timeout: 2_000 });
-    const ports = [...output.matchAll(/127\.0\.0\.1:(\d+).*users:\(\(\"agy\"/g)].map((match) => Number(match[1]));
-    return [...new Set(ports)];
-  } catch {
-    return [];
-  }
-}
-
-async function antigravityRows(): Promise<Row[]> {
-  const body = JSON.stringify({ metadata: { ideName: "antigravity", extensionName: "antigravity", locale: "en" } });
-  let data: any = null;
-  let quotaSummary: any = null;
-  for (const port of agyPorts()) {
-    for (const scheme of ["http", "https"]) {
-      try {
-        const response = await fetch(`${scheme}://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/GetUserStatus`, {
-          method: "POST",
-          headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
-          body,
-          signal: AbortSignal.timeout(1_500),
-          ...(scheme === "https" ? { tls: { rejectUnauthorized: false } } as any : {}),
-        } as any);
-        if (response.ok) {
-          data = await response.json();
-          const quotaResponse = await fetch(`${scheme}://127.0.0.1:${port}/exa.language_server_pb.LanguageServerService/RetrieveUserQuotaSummary`, {
-            method: "POST",
-            headers: { "Content-Type": "application/json", "Connect-Protocol-Version": "1" },
-            body: JSON.stringify({ forceRefresh: true }),
-            signal: AbortSignal.timeout(5_000),
-            ...(scheme === "https" ? { tls: { rejectUnauthorized: false } } as any : {}),
-          } as any);
-          if (quotaResponse.ok) quotaSummary = await quotaResponse.json();
-        }
-      } catch {}
-      if (data) break;
-    }
-    if (data) break;
-  }
-  if (!data) return [{ agent: "Antigravity", account: "default", pool: "default", limit: "models", used: null, resetAt: null, note: "open agy, then rerun" }];
-
-  const status = data.userStatus ?? {};
-  const groups = quotaSummary?.response?.groups ?? [];
-  if (groups.length) {
-    return groups.flatMap((group: any) => {
-      const groupName = String(group.displayName ?? "models")
-        .replace(/ models$/i, "")
-        .replace(/ and /gi, " + ");
-      return (group.buckets ?? []).map((bucket: any) => ({
-        agent: "Antigravity",
-        account: status.email ?? "default",
-        pool: groupName,
-        limit: bucket.window === "weekly" ? "7d" : bucket.window ?? "quota",
-        used: typeof bucket.remainingFraction === "number" ? percent((1 - bucket.remainingFraction) * 100) : null,
-        resetAt: epoch(bucket.resetTime),
-        note: status.planStatus?.planInfo?.planName,
-      }));
-    });
-  }
-
-  const configs = status.cascadeModelConfigData?.clientModelConfigs ?? [];
-  const grouped = new Map<string, { labels: string[]; left: number; resetAt: number | null }>();
-  for (const config of configs) {
-    const quota = config.quotaInfo;
-    if (!quota || typeof quota.remainingFraction !== "number") continue;
-    const left = Math.round(quota.remainingFraction * 100);
-    const resetAt = epoch(quota.resetTime);
-    const key = `${left}:${resetAt}`;
-    const current = grouped.get(key) ?? { labels: [], left, resetAt };
-    current.labels.push(config.label ?? config.modelId ?? "model");
-    grouped.set(key, current);
-  }
-  return [...grouped.values()].map((group) => {
-    const label = group.labels.length === configs.length
-      ? "all models"
-      : [
-          group.labels.some((label) => label.startsWith("Gemini")) ? "Gemini" : "",
-          group.labels.some((label) => label.startsWith("Claude")) ? "Claude" : "",
-          group.labels.some((label) => label.startsWith("GPT")) ? "GPT" : "",
-        ].filter(Boolean).join(" + ") + ` (${group.labels.length})`;
-    return {
-      agent: "Antigravity",
-      account: status.email ?? "default",
-      pool: label,
-      limit: "quota",
-      used: 100 - group.left,
-      resetAt: group.resetAt,
-      note: status.planStatus?.planInfo?.planName,
-    };
-  });
+// Antigravity's quota is deliberately not read: querying agy's local language server from
+// another program could count as automated access under Google's Antigravity terms.
+function antigravityRows(): Row[] {
+  return [{ agent: "Antigravity", account: "default", pool: "default", limit: "-", used: null, resetAt: null, note: "not checked by design (Antigravity terms)" }];
 }
 
 const colors = !("NO_COLOR" in process.env)
@@ -580,7 +493,7 @@ async function main() {
     console.log("Usage: ai-usage [--json]\n\nShow quota use for installed coding agents, ranked by which pool to spend first.");
     return;
   }
-  const rows = (await Promise.all([codexRows(), claudeRows(), commandCodeRows(), ampRows(), antigravityRows()])).flat();
+  const rows = (await Promise.all([codexRows(), claudeRows(), commandCodeRows(), ampRows(), Promise.resolve(antigravityRows())])).flat();
   const pools = buildPools(rows);
   if (args.has("--json")) console.log(JSON.stringify(pools.map(({ rows: poolRows, ...pool }) => ({ ...pool, rows: poolRows })), null, 2));
   else console.log(`${suggestion(pools)}\n\n${render(pools)}`);

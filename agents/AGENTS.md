@@ -17,6 +17,7 @@ Project-specific rules live in each repo's own `AGENTS.md`.
 ## Safety
 - Confirm before hard-to-reverse or outward-facing actions (push, deploy, delete, send).
 - Never auto-push, auto-merge, or enable yolo / skip-permission modes on your own.
+  The user's standing exceptions for `hc` workers are listed in the `herdr-core` skill.
 - Before deleting or overwriting, look at the target; if it contradicts expectations, stop and surface it.
 
 ## Commits

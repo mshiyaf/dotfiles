@@ -30,4 +30,8 @@ To change what the person sees (spaces, tabs, panes), run `herdr-app --skill` in
 - Clean up only terminals you started: `hc kill <t>; hc rm <t>`.
 - Never `hc server stop` or `restart` unless the user asks.
 - Codex children must run with `--no-daemon`.
+- The user's standing choice, and the exception to the global "never enable yolo" rule: start Codex workers as `codex --yolo --no-daemon` and Command Code workers as `cmd --yolo`.
+  Workers still never push; pushing stays with the user.
+- Antigravity (`agy`): only the official, unmodified binary, one account, never an account switcher.
+  Never read its quota or local server from outside agy, and leave its permission prompts to the user.
 - Without `$HC_TERMINAL_ID`, or if `hc` is missing, say so and fall back to normal tools.

@@ -21,6 +21,14 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Each account folder (e.g. `~/.local/share/ai-accounts/claude-personal/`) holds only the login (`.credentials.json` / `auth.json`); everything else links back to `~/.claude` or `~/.codex`, so history, settings, hooks and skills are shared.
   Workers start with `CLAUDE_CONFIG_DIR` / `CODEX_HOME` set to that folder; your own sessions keep the default home.
   Verify first: what in Claude's `.claude.json` can be shared without mixing accounts, that Codex state databases are safe across two homes, and that a worker's session resumes from a plain terminal.
+- [ ] Pilot two extra worker pools (checked 2026-12-05; map: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6)).
+  Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models; Go now, GOAT ($10, capped per 5 h and week) next, MOAT (pay-as-you-go credits, no 5 h or weekly cap) only if credit spend grows.
+  It runs in `hc` by full path but reports no status, so use bounded `cmd -p` tasks or add a status hook.
+  agy: UI, large-context reading and research on its own Google quota.
+  Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
+  So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.
+- [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
+  Toggle on `Ctrl+Shift+B`, pause polling while hidden. Mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6).
 - [ ] Track `hc` templates (`~/.config/herdr-core/templates/*.md`) in a new stow package, e.g. implementer, reviewer, and simplifier roles.
 - [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
 
