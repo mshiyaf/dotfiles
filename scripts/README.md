@@ -235,7 +235,7 @@ per-app logic from `scripts/.local/share/manual-apps.sh`:
 
 ```bash
 check-app-updates              # check all known apps
-check-app-updates t3code       # check just one: t3code | chatgpt | command-code | herdr-app | claude-desktop | <craft app>
+check-app-updates t3code       # check just one: t3code | chatgpt | command-code | herdr-app | claude-desktop | prime-wine | <craft app>
 
 update-apps                    # interactive fzf picker (Tab = multi-select, Enter = update)
 update-apps t3code claude      # update specific apps/tools directly, no picker
@@ -267,6 +267,12 @@ Currently covers:
 - `herdr-app` - native Herdr GUI, installed per-user at `~/.local/share/herdr-app` by its official
   checksum-verifying installer. `update-apps herdr-app` reruns that installer. It is separate from
   the Herdr TUI and does not replace its server or sessions.
+- `prime-wine` - Prime Video in HD through Brave under Wine (`NelloKudo/prime-wine`).
+  Installed per-user as `~/Applications/PrimeWine.AppImage` (no sudo).
+  The release ships no checksum file, so the download is verified against the sha256 digest GitHub records for the asset, then swapped in with an atomic rename.
+  The bundled `prime-wine.desktop` and icon are installed with `Exec` pointed at the AppImage, an added `X-AppImage-Version` (the installed version is read from it), and a "Manage" action that runs `--manage`.
+  First launch installs Wine, Brave and the prefix; Brave can't update itself under Wine, so use the app's own `--manage` > `update brave` now and then.
+  Install it with `update-apps prime-wine`.
 - Craft apps (`photocraft`, `pdfcraft`, `wordcraft`, `deckcraft`, `gridcraft` - storytold's Craft App
   Suite) - one generic handler, since every app publishes the same release layout on GitHub
   (`storytold/<app>`: `<app>-<ver>-linux-x86_64.AppImage` + `SHA256SUMS.txt`). Installed per-user

@@ -159,6 +159,44 @@ update_craft() {
   ok "$app updated to $ver"
 }
 
+# Installs/updates prime-wine: the AppImage is verified against GitHub's asset
+# digest, swapped in with an atomic rename, and its bundled .desktop and icon are
+# installed with Exec pointed at it, a version field and a --manage action.
+# Per-user, no sudo.
+update_prime_wine() {
+  local info_line ver url sha tmp
+  info_line=$(prime_wine_remote_info) || true
+  [ -n "$info_line" ] || { err "prime-wine: couldn't reach GitHub"; return 1; }
+  IFS=$'\t' read -r ver url sha <<<"$info_line"
+  tmp=$(mktemp -d)
+  info "Downloading PrimeWine-x86_64.AppImage..."
+  curl -fL --progress-bar -o "$tmp/PrimeWine.AppImage" "$url"
+  if [ -z "$sha" ] || [ "$(sha256sum "$tmp/PrimeWine.AppImage" | cut -d' ' -f1)" != "$sha" ]; then
+    rm -rf "$tmp"
+    err "prime-wine: release digest missing or mismatched - not installing"
+    return 1
+  fi
+  chmod +x "$tmp/PrimeWine.AppImage"
+  (cd "$tmp" && ./PrimeWine.AppImage --appimage-extract prime-wine.desktop >/dev/null &&
+    ./PrimeWine.AppImage --appimage-extract prime-wine.png >/dev/null)
+  mkdir -p "$(dirname "$PRIME_WINE_APPIMAGE")"
+  install -m755 "$tmp/PrimeWine.AppImage" "$PRIME_WINE_APPIMAGE.new"
+  mv -f "$PRIME_WINE_APPIMAGE.new" "$PRIME_WINE_APPIMAGE"
+  install -Dm644 "$tmp/squashfs-root/prime-wine.png" \
+    "$HOME/.local/share/icons/hicolor/256x256/apps/prime-wine.png"
+  mkdir -p "$(dirname "$PRIME_WINE_DESKTOP")"
+  {
+    sed -e "s|^Exec=.*|Exec=\"$PRIME_WINE_APPIMAGE\"|" -e '/^TryExec=/d' \
+      -e '/^X-AppImage-Version=/d' -e '/^Actions=/d' "$tmp/squashfs-root/prime-wine.desktop"
+    printf 'X-AppImage-Version=%s\nActions=manage;\n\n' "$ver"
+    printf '[Desktop Action manage]\nName=Manage (update Brave, reinstall, uninstall)\nExec="%s" --manage\n' \
+      "$PRIME_WINE_APPIMAGE"
+  } > "$PRIME_WINE_DESKTOP"
+  update-desktop-database "$HOME/.local/share/applications" >/dev/null 2>&1 || true
+  rm -rf "$tmp"
+  ok "prime-wine updated to $ver"
+}
+
 # Builds an Omarchy recipe ($1 = package name) with makepkg from its published
 # files and installs the result with pacman. makepkg verifies the upstream
 # source against the recipe's sha256sums.
@@ -201,23 +239,24 @@ declare -A LABEL=(
   [command-code]="Command Code"
   [herdr-app]="Herdr GUI"
   [claude-desktop]="Claude Desktop"
+  [prime-wine]="Prime Video (prime-wine)"
 )
 declare -A LOCAL_FN=(
   [t3code]=t3code_local [chatgpt]=chatgpt_local
   [command-code]=command_code_local [herdr-app]=herdr_app_local
-  [claude-desktop]=claude_desktop_local
+  [claude-desktop]=claude_desktop_local [prime-wine]=prime_wine_local
 )
 declare -A REMOTE_FN=(
   [t3code]=t3code_remote [chatgpt]=chatgpt_remote
   [command-code]=command_code_remote [herdr-app]=herdr_app_remote
-  [claude-desktop]=claude_desktop_remote
+  [claude-desktop]=claude_desktop_remote [prime-wine]=prime_wine_remote
 )
 declare -A UPDATE_FN=(
   [t3code]=update_t3code [chatgpt]=update_chatgpt
   [command-code]=update_command_code [herdr-app]=update_herdr_app
-  [claude-desktop]=update_claude_desktop
+  [claude-desktop]=update_claude_desktop [prime-wine]=update_prime_wine
 )
-ORDER=(t3code chatgpt command-code herdr-app claude-desktop)
+ORDER=(t3code chatgpt command-code herdr-app claude-desktop prime-wine)
 
 # Craft apps share one set of functions, each taking the app id - which is why
 # every LOCAL_FN/REMOTE_FN/UPDATE_FN call below passes "$key" (the per-app

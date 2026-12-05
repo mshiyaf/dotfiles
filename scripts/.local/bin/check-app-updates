@@ -9,7 +9,7 @@
 #
 # Usage:
 #   check-app-updates          Check all known apps
-#   check-app-updates t3code   Check a single app (t3code|chatgpt|command-code|herdr-app|claude-desktop,
+#   check-app-updates t3code   Check a single app (t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine,
 #                              a Craft app: photocraft|pdfcraft|wordcraft|deckcraft|gridcraft,
 #                              an Omarchy recipe: hype|disktree-bin,
 #                              or a self-updating tool: claude|codex|amp|agy|herdr|opencode|
@@ -82,7 +82,7 @@ check_tool() {
 }
 
 apps=("${1:-all}")
-[ "${apps[0]}" = all ] && apps=(t3code chatgpt command-code herdr-app claude-desktop "${CRAFT_APPS[@]}" "${OPR_APPS[@]}" "${TOOL_ORDER[@]}")
+[ "${apps[0]}" = all ] && apps=(t3code chatgpt command-code herdr-app claude-desktop prime-wine "${CRAFT_APPS[@]}" "${OPR_APPS[@]}" "${TOOL_ORDER[@]}")
 
 for app in "${apps[@]}"; do
   case "$app" in
@@ -106,6 +106,10 @@ for app in "${apps[@]}"; do
       check "claude-desktop" claude_desktop_local claude_desktop_remote \
         "download: https://code.claude.com/docs/en/desktop-linux (no AUR package - manual .deb only)"
       ;;
+    prime-wine)
+      check "prime-wine" prime_wine_local prime_wine_remote \
+        "download: https://github.com/NelloKudo/prime-wine/releases/latest"
+      ;;
     *)
       if is_craft_app "$app"; then
         check "$app" craft_local craft_remote \
@@ -116,7 +120,7 @@ for app in "${apps[@]}"; do
       elif [ -n "${TOOL_UPDATE[$app]+x}" ]; then
         check_tool "$app"
       else
-        err "unknown app: $app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|$(IFS='|'; echo "${CRAFT_APPS[*]}|${TOOL_ORDER[*]}"))"
+        err "unknown app: $app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|$(IFS='|'; echo "${CRAFT_APPS[*]}|${TOOL_ORDER[*]}"))"
         exit 2
       fi
       ;;

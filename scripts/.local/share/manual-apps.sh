@@ -187,6 +187,39 @@ print(f\"{ver}\t{url}\t{assets['SHA256SUMS.txt']}\")
 
 craft_remote() { craft_remote_info "$1" | cut -f1; }
 
+# --- prime-wine ----------------------------------------------------------------
+#
+# Prime Video in HD via Brave under Wine (NelloKudo/prime-wine). One AppImage,
+# installed per-user in ~/Applications (no sudo). The release has no checksum
+# file, so update-apps verifies the download against the sha256 digest GitHub
+# records for the asset. The bundled .desktop has no version field, so
+# update-apps adds X-AppImage-Version (plus a "Manage" action for --manage) and
+# the installed version is read back from there. The Wine prefix and Brave live
+# in ~/.local/share and are managed by the app itself (--manage), not here.
+
+PRIME_WINE_APPIMAGE="$HOME/Applications/PrimeWine.AppImage"
+PRIME_WINE_DESKTOP="$HOME/.local/share/applications/prime-wine.desktop"
+
+prime_wine_local() {
+  [ -f "$PRIME_WINE_DESKTOP" ] || return 1
+  grep -oP '(?<=X-AppImage-Version=)\S+' "$PRIME_WINE_DESKTOP"
+}
+
+# Prints "<version>\t<appimage-url>\t<sha256>".
+prime_wine_remote_info() {
+  github_api "repos/NelloKudo/prime-wine/releases/latest" 2>/dev/null |
+    python3 -c "
+import json, sys
+d = json.load(sys.stdin)
+ver = d['tag_name'].lstrip('v')
+a = next(a for a in d['assets'] if a['name'] == 'PrimeWine-x86_64.AppImage')
+digest = a.get('digest') or ''
+print(f\"{ver}\t{a['browser_download_url']}\t{digest.removeprefix('sha256:')}\")
+" 2>/dev/null
+}
+
+prime_wine_remote() { prime_wine_remote_info | cut -f1; }
+
 # --- Omarchy package recipes (omacom/omarchy-pkgs) -------------------------------
 #
 # Apps whose authentic packaging is Omarchy's own recipe (written by the app's
