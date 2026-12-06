@@ -25,22 +25,27 @@ trap 'deny "gate guard: internal error - denying to stay bounded"' ERR
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // .tool_input.shell_command // ""')
 
-# `git push` in any spelling: git global options (-C dir, -c k=v, --git-dir,
-# --work-tree, --no-pager, ...), a path-qualified git, wrappers, and pushes after
-# &&, ; or | or inside bash -c '...'. `git stash push` and `git log --grep push`
-# do not match. Unlike the Claude hook, any `git push` text is blocked here.
-arg='("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)'
-opt='(-[Cc][[:space:]]+'"$arg"'|--(git-dir|work-tree|namespace|exec-path|super-prefix|config-env)[[:space:]]+'"$arg"'|-[^[:space:]]*)'
-push='git([[:space:]]+'"$opt"')*[[:space:]]+push([[:space:]]|$|[;&|)"'"'"'])'
-
 # Block outward-facing or destructive operations during Gate fixes.
 danger='(^|[;&|[:space:]])sudo([[:space:]]|$)'
-danger+="|$push"
 danger+='|git[[:space:]]+reset[[:space:]]+--hard'
 danger+='|git[[:space:]]+clean'
 danger+='|(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*[rRf][a-zA-Z]*[[:space:]]'
 danger+='|:\(\)[[:space:]]*\{'
 danger+='|curl[^|]*\|[[:space:]]*(ba)?sh'
+
+# `git push` in any spelling (global options, wrappers, eval, bash -c, redirections)
+# is decided by the shared tokenizer helper in deny mode. If the helper is missing
+# or fails, fall back to a coarse match that denies anything mentioning git ... push.
+helper="${PUSH_GUARD_PY:-$HOME/.claude/hooks/push-guard.py}"
+push_out=""
+if [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
+	push_out=$(printf '%s' "$input" | python3 -I "$helper" deny 2>/dev/null) || push_out='"permissionDecision": "deny"'
+else
+	printf '%s' "$cmd" | grep -qE 'git.*push|push.*git' && push_out='"permissionDecision": "deny"'
+fi
+case "$push_out" in
+*'"permissionDecision": "deny"'*) deny "gate guard blocks git push: $(printf '%s' "$cmd" | cut -c1-100)" ;;
+esac
 
 if printf '%s' "$cmd" | grep -qE "$danger"; then
 	deny "gate guard blocks outward/destructive command: $(printf '%s' "$cmd" | cut -c1-100)"
