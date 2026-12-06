@@ -78,6 +78,7 @@ export default class SpaceBoard extends View {
     // One load at a time: the workers and queue ticks both ask.
     const runId = this.runId;
     this.repoLoad ??= loadRepo({ exec, cwd: this.cwd }).then((repo) => {
+      if ((repo?.main ?? null) !== (this.repo?.main ?? null)) this.resetSections(); // another repo shows none of the old one
       this.repo = repo ?? null;
       if (runId === this.runId) this.startWatch(cx);
       return this.repo;
@@ -85,10 +86,20 @@ export default class SpaceBoard extends View {
     return this.repoLoad;
   }
 
+  // Rows belong to one repo: switching repos drops them, and an answer for the old repo is ignored.
+  resetSections() {
+    this.workers = fresh([]);
+    this.briefs = fresh([]);
+    this.queue = fresh([]);
+    this.briefNames = null;
+    this.selected = null;
+  }
+
   refreshWorkers(cx) {
     cx.spawn(async (cx) => {
       const repo = await this.ensureRepo(cx);
       const w = await loadWorkers({ exec, repo, home: home() });
+      if (repo !== this.repo) return;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
       const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
@@ -100,8 +111,10 @@ export default class SpaceBoard extends View {
     if (!this.tasks.length) return; // hidden: nothing reloads until the board is shown again
     const names = [...new Set(this.workers.rows.map((x) => x.brief).filter(Boolean))].sort();
     this.briefNames = names.join("\n");
+    const repo = this.repo;
     cx.spawn(async (cx) => {
-      const b = await loadBriefs({ readText: readTextFile, repo: this.repo, names });
+      const b = await loadBriefs({ readText: readTextFile, repo, names });
+      if (repo !== this.repo) return;
       this.setSection("briefs", b.briefs, b.errors);
       cx.notify();
     });
@@ -111,6 +124,7 @@ export default class SpaceBoard extends View {
     cx.spawn(async (cx) => {
       const repo = await this.ensureRepo(cx);
       const q = await loadQueue({ exec, readText: readTextFile, repo });
+      if (repo !== this.repo) return;
       this.setSection("queue", q.queue, q.errors);
       cx.notify();
     });
