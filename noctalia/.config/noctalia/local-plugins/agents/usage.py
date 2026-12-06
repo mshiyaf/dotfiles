@@ -734,9 +734,9 @@ HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done":
 SESSION_ORDER = {"blocked": 0, "error": 1, "working": 2, "idle": 3, "done": 4}
 
 
-def local_output(*args: str) -> str | None:
+def local_output(*args: str, timeout: float = 5) -> str | None:
     try:
-        return subprocess.run(args, capture_output=True, text=True, timeout=5, check=True).stdout
+        return subprocess.run(args, capture_output=True, text=True, timeout=timeout, check=True).stdout
     except (OSError, subprocess.SubprocessError, ValueError):
         return None
 
@@ -893,13 +893,19 @@ def launch_lock(deadline: float):
                 fcntl.flock(handle, fcntl.LOCK_UN)
 
 
+def app_up(deadline: float) -> bool:
+    # A probe may not run past the deadline.
+    remaining = deadline - time.monotonic()
+    return remaining > 0 and local_output("herdr-app", "status", timeout=min(5, remaining)) is not None
+
+
 def ensure_herdr_app(wait: float = 10.0) -> bool:
     """Start the Herdr app when it has no window, since `do` commands only reach a running one."""
     deadline = time.monotonic() + wait
     with launch_lock(deadline) as locked:
         if not locked:
             return False
-        if local_output("herdr-app", "status") is not None:
+        if app_up(deadline):
             return True
         # An app process that is still starting must not get a second launch.
         if not herdr_app_running():
@@ -908,14 +914,15 @@ def ensure_herdr_app(wait: float = 10.0) -> bool:
             except OSError:
                 return False
         while time.monotonic() < deadline:
-            if local_output("herdr-app", "status") is not None:
+            if app_up(deadline):
                 return True
-            time.sleep(0.25)
+            time.sleep(max(0.0, min(0.25, deadline - time.monotonic())))
     return False
 
 
 def focus(address: str) -> int:
-    ensure_herdr_app()
+    if not ensure_herdr_app():
+        return 1
     # Agents can live outside the app's layout or lack status reporting.
     for command in ("agent.focus", "pane.focus", "terminal.peek"):
         if local_output("herdr-app", "do", command, "--terminal", address) is not None:

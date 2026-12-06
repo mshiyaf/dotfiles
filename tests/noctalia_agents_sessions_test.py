@@ -248,13 +248,36 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 patch.object(USAGE, "Path", side_effect=lambda p: fake / str(p)[6:]):
             self.assertTrue(USAGE.herdr_app_running())
 
-    def test_focus_gives_up_waiting_when_the_app_never_comes_up(self):
+    def fake_clock(self):
+        now = [0.0]
+
+        def sleep(seconds):
+            now[0] += seconds
+
+        return now, patch.object(USAGE.time, "monotonic", side_effect=lambda: now[0]), patch.object(USAGE.time, "sleep", side_effect=sleep)
+
+    def test_focus_gives_up_without_focus_commands_when_the_app_never_comes_up(self):
         self.stub({}, commands=("herdr-app",))
-        clock = iter([0.0, 0.0, 1.0, 20.0, 21.0, 22.0, 23.0])
-        with patch.object(USAGE, "launch_herdr_app"), patch.object(USAGE.time, "sleep"), \
-                patch.object(USAGE, "herdr_app_running", return_value=False), \
-                patch.object(USAGE.time, "monotonic", side_effect=lambda: next(clock)):
-            self.assertEqual(USAGE.focus("t6"), 0)
+        _, clock, sleep = self.fake_clock()
+        with patch.object(USAGE, "launch_herdr_app"), clock, sleep, \
+                patch.object(USAGE, "herdr_app_running", return_value=False):
+            self.assertEqual(USAGE.focus("t6"), 1)
+        self.assertEqual([c for c in self.calls() if c[:2] == ["herdr-app", "do"]], [])
+
+    def test_status_probe_never_runs_past_the_deadline(self):
+        now, clock, sleep = self.fake_clock()
+        timeouts = []
+
+        def run(args, **kwargs):
+            timeouts.append(kwargs["timeout"])
+            now[0] += kwargs["timeout"]
+            raise USAGE.subprocess.TimeoutExpired(args, kwargs["timeout"])
+
+        with patch.object(USAGE.subprocess, "run", side_effect=run), clock, sleep, \
+                patch.object(USAGE, "launch_herdr_app"), patch.object(USAGE, "herdr_app_running", return_value=False):
+            self.assertFalse(USAGE.ensure_herdr_app(wait=7.0))
+        self.assertLessEqual(now[0], 7.0 + 1e-9)
+        self.assertTrue(all(timeout <= 5 for timeout in timeouts))
 
 
 if __name__ == "__main__":
