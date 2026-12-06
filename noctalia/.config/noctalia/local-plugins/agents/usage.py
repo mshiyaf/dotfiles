@@ -835,7 +835,32 @@ def hc_sessions() -> list:
     return sessions
 
 
+def launch_herdr_app() -> None:
+    # A bare `herdr-app` opens (or raises) the window.
+    subprocess.Popen(
+        ["herdr-app"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+        stderr=subprocess.DEVNULL, start_new_session=True,
+    )
+
+
+def ensure_herdr_app(wait: float = 10.0) -> bool:
+    """Start the Herdr app when it has no window, since `do` commands only reach a running one."""
+    if local_output("herdr-app", "status") is not None:
+        return True
+    try:
+        launch_herdr_app()
+    except OSError:
+        return False
+    deadline = time.monotonic() + wait
+    while time.monotonic() < deadline:
+        if local_output("herdr-app", "status") is not None:
+            return True
+        time.sleep(0.25)
+    return False
+
+
 def focus(address: str) -> int:
+    ensure_herdr_app()
     # Agents can live outside the app's layout or lack status reporting.
     for command in ("agent.focus", "pane.focus", "terminal.peek"):
         if local_output("herdr-app", "do", command, "--terminal", address) is not None:

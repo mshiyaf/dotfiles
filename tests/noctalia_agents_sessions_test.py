@@ -155,12 +155,14 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             "herdr-app do agent.focus --terminal remote/t5": {},
             "niri msg -j windows": [{"app_id": "other-app", "id": 9}, {"app_id": "herdr-app", "id": 17}],
             "niri msg action focus-window --id 17": {},
+            "herdr-app status": {},
         }, commands=("herdr-app", "niri"))
 
         with patch.object(sys, "argv", [str(HELPER), "focus", "remote/t5"]):
             self.assertEqual(USAGE.main(), 0)
 
         self.assertEqual(self.calls(), [
+            ["herdr-app", "status"],
             ["herdr-app", "do", "agent.focus", "--terminal", "remote/t5"],
             ["niri", "msg", "-j", "windows"],
             ["niri", "msg", "action", "focus-window", "--id", "17"],
@@ -168,16 +170,47 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
 
     def test_focus_peeks_at_a_terminal_outside_the_layout(self):
         self.stub({
+            "herdr-app status": {},
             "herdr-app do terminal.peek --terminal t6": {},
         }, commands=("herdr-app",))
 
         self.assertEqual(USAGE.focus("t6"), 0)
 
         self.assertEqual(self.calls(), [
+            ["herdr-app", "status"],
             ["herdr-app", "do", "agent.focus", "--terminal", "t6"],
             ["herdr-app", "do", "pane.focus", "--terminal", "t6"],
             ["herdr-app", "do", "terminal.peek", "--terminal", "t6"],
         ])
+
+    def test_focus_starts_the_app_when_it_has_no_window(self):
+        self.stub({
+            "herdr-app do agent.focus --terminal t6": {},
+        }, commands=("herdr-app",))
+        started = []
+
+        def start():
+            started.append("herdr-app")
+            responses = json.loads((self.bin / "responses").read_text())
+            responses["herdr-app status"] = {}
+            (self.bin / "responses").write_text(json.dumps(responses))
+
+        with patch.object(USAGE, "launch_herdr_app", side_effect=start), patch.object(USAGE.time, "sleep"):
+            self.assertEqual(USAGE.focus("t6"), 0)
+
+        self.assertEqual(started, ["herdr-app"])
+        self.assertEqual(self.calls(), [
+            ["herdr-app", "status"],
+            ["herdr-app", "status"],
+            ["herdr-app", "do", "agent.focus", "--terminal", "t6"],
+        ])
+
+    def test_focus_gives_up_waiting_when_the_app_never_comes_up(self):
+        self.stub({}, commands=("herdr-app",))
+        clock = iter([0.0, 1.0, 20.0, 21.0, 22.0])
+        with patch.object(USAGE, "launch_herdr_app"), patch.object(USAGE.time, "sleep"), \
+                patch.object(USAGE.time, "monotonic", side_effect=lambda: next(clock)):
+            self.assertEqual(USAGE.focus("t6"), 0)
 
 
 if __name__ == "__main__":

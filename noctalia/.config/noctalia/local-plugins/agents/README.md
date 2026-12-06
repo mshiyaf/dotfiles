@@ -18,6 +18,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - Live Herdr Core agent sessions with their status and brief label when set.
   Blocked and error sessions appear first, each with its own label.
   Clicking a session brings its terminal into view in Herdr and raises the app window in niri.
+  If the Herdr app has no window, clicking starts it first (a bare `herdr-app`) and waits up to ten seconds for it to answer.
 - `+` opens the agent command in a terminal.
 - The panel floats near the bar icon, like the control center.
 
