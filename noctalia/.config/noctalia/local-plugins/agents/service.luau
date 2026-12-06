@@ -3,7 +3,8 @@
 
 local shared = require("./shared.luau")
 
-local TICK_MS = 60000
+local SESSION_POLL_MS = 10000
+local QUOTA_TICK_MS = 60000
 local THRESHOLDS = { 75, 90, 100 }
 
 local snapshot = {
@@ -18,6 +19,8 @@ local running = false
 local queued = false
 local queuedForce = false
 local lastFetchMs = 0
+local sessionsRunning = false
+local liveSessions = nil
 
 -- key -> { level = highest threshold already announced, resetsAt = window end we saw }
 local notified = {}
@@ -170,6 +173,30 @@ local function publish()
   noctalia.state.set(shared.STATE_KEY, snapshot)
 end
 
+local function refreshSessions()
+  if sessionsRunning then
+    return
+  end
+  sessionsRunning = true
+  local started = noctalia.runAsync({ python(), `{noctalia.pluginDir()}/usage.py`, "sessions" }, function(result)
+    sessionsRunning = false
+    if not result or result.exitCode ~= 0 then
+      return
+    end
+    local data = noctalia.json.decode(result.stdout or "")
+    if type(data) ~= "table" or type(data.sessions) ~= "table" then
+      return
+    end
+    liveSessions = data.sessions
+    snapshot.data = snapshot.data or {}
+    snapshot.data.sessions = liveSessions
+    publish()
+  end, SESSION_POLL_MS)
+  if not started then
+    sessionsRunning = false
+  end
+end
+
 local refresh
 local checkAmpFailover
 
@@ -215,6 +242,8 @@ refresh = function(force)
       data = noctalia.json.decode(result.stdout or "")
     end
     if type(data) == "table" then
+      -- The quota helper may have sampled sessions before the latest session poll.
+      data.sessions = liveSessions or data.sessions
       snapshot.data = data
       snapshot.error = ""
       snapshot.updatedAt = shared.nowSec()
@@ -449,14 +478,21 @@ end)
 loadNotified()
 loadFailover()
 loadLastSnapshot()
-noctalia.setUpdateInterval(TICK_MS)
+local lastQuotaTickMs = noctalia.nowMs()
+noctalia.setUpdateInterval(SESSION_POLL_MS)
 publish()
 refresh(false)
+refreshSessions()
 
--- Tick every minute: fetch on the configured interval, and re-check windows that
--- reset by the clock in between.
+-- Keep the quota checks on their one-minute tick between configured fetches.
 function update()
-  if noctalia.nowMs() - lastFetchMs >= intervalMs() - 1000 then
+  refreshSessions()
+  local now = noctalia.nowMs()
+  if now - lastQuotaTickMs < QUOTA_TICK_MS - 1000 then
+    return
+  end
+  lastQuotaTickMs = now
+  if now - lastFetchMs >= intervalMs() - 1000 then
     refresh(false)
   elseif snapshot.data then
     pcall(checkNotifications, snapshot.data)
