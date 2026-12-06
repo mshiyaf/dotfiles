@@ -225,14 +225,14 @@ describe("space board loaders", () => {
     expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
   });
 
-  test("filters by repository and agent, enriches worker labels, and reads blocked prompts only", async () => {
+  test("includes checkout and worktree subfolders and reads blocked prompts only", async () => {
     const row = (address: string, agent: string, status: string, cwd: string) => ({
       address, state: "live", agent, status, where: "dotfiles / 1", cwd,
     });
     const listing = { terminals: [
-      row("t1", "claude-code", "working", repo.main),
+      row("t1", "claude-code", "working", `${repo.main}/herdr-app/mods`),
       row("t2", "codex", "working", `${worktreeRoot}/active/src`),
-      row("t3", "codex", "blocked", `${repo.main}-fork`),
+      row("t3", "codex", "blocked", `${repo.main}-fork/herdr-app/mods`),
       row("t4", "mksh", "working", repo.main),
       row("t5", "codex", "blocked", `${worktreeRoot}-fork/active`),
       row("t6", "codex", "blocked", `/home/other/.herdr/worktrees/dotfiles/active`),

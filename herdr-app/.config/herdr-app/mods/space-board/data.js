@@ -234,7 +234,9 @@ export async function loadWorkers({ exec, repo, home }) {
   const worktreeSuffix = repo.name ? `/.herdr/worktrees/${repo.name}/` : null;
   const worktreeRoot = worktreeSuffix && typeof home === "string" && home.startsWith("/")
     ? `${home.replace(/\/+$/, "")}${worktreeSuffix}` : null;
+  const mainPrefix = `${repo.main.replace(/\/+$/, "")}/`;
   const inRepo = agents.filter(({ cwd }) => cwd === repo.main
+    || cwd.startsWith(mainPrefix)
     || (worktreeRoot && cwd.startsWith(worktreeRoot))
     || (worktreeSuffix && cwd.startsWith(`~${worktreeSuffix}`)));
 
