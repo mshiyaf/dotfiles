@@ -1,9 +1,10 @@
 import { describe, expect, mock, test } from "bun:test";
 
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
+// Bun shares module mocks across test files, so keep these three lines the same in every mod test.
 mock.module("gpui-kit", () => ({ div: () => {}, PathBuilder: {}, View: class {} }));
-mock.module("gpui-base", () => ({ h_flex: () => {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
-mock.module("herdr", () => ({ closeOverlay() {}, exec() {}, focused() {}, home() {}, panes() {}, props() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
+mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
 
 const { age, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
 

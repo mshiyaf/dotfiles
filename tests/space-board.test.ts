@@ -1,8 +1,12 @@
 import { describe, expect, mock, test } from "bun:test";
 
-mock.module("herdr", () => ({ exec() {} }));
+// The mod runs inside Herdr, so stand in for the modules only Herdr provides.
+// Bun shares module mocks across test files, so keep these three lines the same in every mod test.
+mock.module("gpui-kit", () => ({ div: () => {}, PathBuilder: {}, View: class {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
+mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
 
-const data = await import("../herdr-app/.config/herdr-app/mods/space-board/data.js");
+const data = await import("../herdr-app/.config/herdr-app/mods/space-board/main.js");
 
 describe("space board worker and resource parsers", () => {
   test("changes quota tone only past the thresholds", () => {
@@ -187,10 +191,15 @@ detached
       { agent: "Antigravity", account: "default", pool: "default", rows: [], left: null, status: "unknown", nextResetAt: null },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
-      { agent: "Codex", account: "personal", used: 88, status: "usable", nextResetAt, tone: "red" },
-      { agent: "Claude", account: "work", used: null, status: "unknown", nextResetAt: null, tone: "grey" },
+      { agent: "Codex", account: "personal", pool: "default", used: 88, status: "usable", nextResetAt, tone: "red" },
+      { agent: "Claude", account: "work", pool: "default", used: null, status: "unknown", nextResetAt: null, tone: "grey" },
     ]);
     expect(data.parsePools("invalid JSON")).toEqual([]);
+  });
+
+  test("names a pool only when it is not the default one", () => {
+    expect(data.poolLabel({ agent: "Codex", account: "personal", pool: "default" })).toBe("Codex personal");
+    expect(data.poolLabel({ agent: "Amp", account: "me", pool: "orbs" })).toBe("Amp me · orbs");
   });
 });
 
@@ -360,7 +369,7 @@ describe("space board loaders", () => {
 
   test("returns quota and preserves machine readings when one command rejects", async () => {
     const { exec } = stubExec(({ command, args }) => {
-      if (command === "ai-usage" && args[0] === "--json") return JSON.stringify([
+      if (command === "zsh" && args[0] === "-c" && args[1] === "ai-usage --json") return JSON.stringify([
         { agent: "Claude", account: "work", left: 47, status: "usable", nextResetAt: null },
       ]);
       if (command === "cat" && args[0] === "/proc/meminfo") return "MemTotal: 4096000 kB\nMemAvailable: 2048000 kB\n";
@@ -369,7 +378,7 @@ describe("space board loaders", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     expect(await data.loadQuota({ exec })).toEqual({
-      pools: [{ agent: "Claude", account: "work", used: 53, status: "usable", nextResetAt: null, tone: "amber" }], errors: [],
+      pools: [{ agent: "Claude", account: "work", pool: "default", used: 53, status: "usable", nextResetAt: null, tone: "amber" }], errors: [],
     });
     expect(await data.loadMachine({ exec })).toEqual({
       machine: { totalMb: 4000, availableMb: 2000, load1: 1.11, cpus: null }, errors: [expect.stringContaining("could not run nproc")],
