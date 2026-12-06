@@ -4,8 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 const script = path.resolve(import.meta.dir, "../scripts/.local/bin/ai-launch");
-const herdrConfig = path.resolve(import.meta.dir, "../herdr-core/.config");
-const templates = path.join(herdrConfig, "herdr-core/templates");
+const templates = path.resolve(import.meta.dir, "../herdr-core/.config/herdr-core/templates");
+const zsh = Bun.which("zsh");
 const temporaryDirectories: string[] = [];
 const tools = {
   claude: {
@@ -97,7 +97,10 @@ console.log(JSON.stringify({
         HOME: home,
         PATH: `${bin}:${process.env.PATH}`,
         ...(tool === "claude"
-          ? { CLAUDE_CONFIG_DIR: toolHome, ANTHROPIC_API_KEY: "discarded fixture" }
+          ? {
+            ANTHROPIC_API_KEY: "fixture",
+            ...(account === "default" ? {} : { CLAUDE_CONFIG_DIR: toolHome }),
+          }
           : { CODEX_HOME: toolHome, CODEX_SQLITE_HOME: "/ignored", OPENAI_API_KEY: "discarded fixture" }),
         ...extraEnv,
       },
@@ -115,6 +118,21 @@ console.log(JSON.stringify({
   }
 
   return { home, toolHome, profile, bin, defaults, extraEnv, login, run, spawn };
+}
+
+function worktreeFixture(home: string, spawn: ReturnType<typeof fixture>["spawn"]) {
+  const main = path.join(home, "main checkout");
+  const worktree = path.join(home, "worker checkout");
+  const briefs = path.join(main, ".agents/briefs");
+  function git(...args: string[]) {
+    const result = spawn(["git", ...args], home);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  }
+  git("init", "--quiet", main);
+  git("-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+    "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
+  git("-C", main, "worktree", "add", "--quiet", "--detach", worktree);
+  return { main, worktree, briefs, git };
 }
 
 afterEach(() => {
@@ -186,6 +204,32 @@ describe("ai-launch", () => {
     const result = run();
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString()).args).toEqual([]);
+  });
+
+  test("Claude default runs the native CLI without creating an account folder", () => {
+    const { home, toolHome, run } = fixture("claude", "default");
+    fs.rmdirSync(path.join(toolHome, "projects"));
+    const result = run("--model", "opus");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      args: ["--model", "opus"], inheritedAuth: true, inheritedSelectors: [],
+    });
+    expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
+  });
+
+  test("Codex work ignores AI_LAUNCH_WORKER even with briefs present", () => {
+    const { home, profile, toolHome, extraEnv, login, run, spawn } = fixture("codex");
+    const { worktree, briefs } = worktreeFixture(home, spawn);
+    fs.mkdirSync(briefs, { recursive: true });
+    expect(run().exitCode).toBe(1);
+    login();
+    extraEnv.AI_LAUNCH_WORKER = "1";
+    const result = spawn([process.execPath, script, "codex", "work", "--no-daemon", "Prompt"], worktree);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      args: [...fileAuthArgs, "--no-daemon", "Prompt"], codexHome: profile, sqliteHome: toolHome,
+      inheritedAuth: false, inheritedSelectors: [],
+    });
   });
 
   test("fails closed for a linked private file and launches again after its removal", () => {
@@ -474,36 +518,30 @@ describe("ai-launch", () => {
     const { home, run } = fixture("claude", "../work");
     const result = run();
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("<personal|work>");
+    expect(result.stderr.toString()).toContain("ai-launch claude <default|personal|work>");
+    expect(result.stderr.toString()).toContain("ai-launch codex <personal|work>");
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
   });
 });
 
 describe("Herdr Core worker templates", () => {
   test.each(["implementer-claude.md", "reviewer.md"])("%s shares only the main checkout's briefs with Claude", (name) => {
-    const { home, bin, profile, toolHome, extraEnv, login, run, spawn } = fixture("claude");
-    const main = path.join(home, "main checkout");
-    const worktree = path.join(home, "worker checkout");
-    const briefs = path.join(main, ".agents/briefs");
-    const command = templateCommand(name);
     const reviewer = name === "reviewer.md";
+    const { home, bin, profile, extraEnv, login, run, spawn } = fixture("claude", reviewer ? "default" : "work");
+    const { main, worktree, briefs, git } = worktreeFixture(home, spawn);
+    const command = templateCommand(name);
     fs.symlinkSync(script, path.join(bin, "ai-launch"));
-    function git(...args: string[]) {
-      const result = spawn(["git", ...args], home);
-      expect(result.exitCode, result.stderr.toString()).toBe(0);
-    }
-    git("init", "--quiet", main);
-    git("-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
-      "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
-    git("-C", main, "worktree", "add", "--quiet", "--detach", worktree);
 
     if (!reviewer) {
       expect(run().exitCode).toBe(1);
       login();
-      const blocked = spawn(["/bin/sh", "-c", command], worktree);
-      expect(blocked.exitCode).toBe(1);
-      fs.writeFileSync(path.join(profile, ".claude.json"), '{"hasCompletedOnboarding":true}');
     }
+    const onboardingFolder = reviewer ? home : profile;
+    const blocked = spawn(["/bin/sh", "-c", command], worktree);
+    expect(blocked.exitCode).toBe(1);
+    expect(blocked.stderr.toString()).toContain(onboardingFolder);
+    expect(blocked.stderr.toString()).toContain(`ai-launch claude ${reviewer ? "default" : "work"}`);
+    fs.writeFileSync(path.join(onboardingFolder, ".claude.json"), '{"hasCompletedOnboarding":true}');
 
     function launch(cwd: string) {
       const result = spawn(["/bin/sh", "-c", command], cwd);
@@ -516,7 +554,7 @@ describe("Herdr Core worker templates", () => {
 
     fs.mkdirSync(briefs, { recursive: true });
     const { args, claudeHome } = launch(worktree);
-    expect(claudeHome).toBe(reviewer ? toolHome : profile);
+    expect(claudeHome).toBe(reviewer ? undefined : profile);
     expect(args.filter((arg: string) => arg === "--add-dir")).toHaveLength(1);
     expect(args[args.indexOf("--add-dir") + 1]).toBe(briefs);
     if (reviewer) {
@@ -525,6 +563,12 @@ describe("Herdr Core worker templates", () => {
       expect(args[args.indexOf("--allowedTools") + 1]).toBe(
         "Read Grep Glob Bash(git diff:*) Bash(git log:*) Bash(git show:*) Bash(git status:*) Bash(hc send:*)",
       );
+      const bare = path.join(home, "bare.git");
+      const bareWorktree = path.join(home, "bare worktree");
+      fs.mkdirSync(path.join(home, ".agents/briefs"), { recursive: true });
+      git("clone", "--quiet", "--bare", main, bare);
+      git("-C", bare, "worktree", "add", "--quiet", "--detach", bareWorktree);
+      expect(launch(bareWorktree).args).not.toContain("--add-dir");
     } else {
       const personalArgs = [process.execPath, script, "claude", "work"];
       const interactive = spawn([...personalArgs, "Prompt"], worktree);
@@ -538,16 +582,21 @@ describe("Herdr Core worker templates", () => {
     }
   });
 
-  test("the systemd PATH resolves every template command and the Bun shebang", () => {
+  test.skipIf(!zsh)("zsh login PATH prepends worker directories and finds template launcher stubs", () => {
     const home = temporaryHome();
     const localBin = path.join(home, ".local/bin");
     const shims = path.join(home, ".local/share/mise/shims");
     const basePath = "/usr/bin:/bin";
-    const config = fs.readFileSync(path.join(herdrConfig, "environment.d/50-herdr-core-path.conf"), "utf8");
-    const workerPath = config.match(/^PATH=(.+)$/m)?.[1]
-      .replaceAll("${HOME}", home)
-      .replaceAll("${PATH}", basePath);
-    expect(workerPath).toBe(`${localBin}:${shims}:${basePath}`);
+    fs.copyFileSync(path.resolve(import.meta.dir, "../zshenv/.zshenv"), path.join(home, ".zshenv"));
+    function loginPath(PATH: string, command = 'print -r -- "$PATH"') {
+      const result = Bun.spawnSync([zsh!, "-lc", command], { env: { HOME: home, ZDOTDIR: home, PATH } });
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      return result.stdout.toString().trimEnd();
+    }
+    const workerPath = loginPath(basePath);
+    expect(workerPath.split(":").slice(0, 4)).toEqual([localBin, shims, ...basePath.split(":")]);
+    expect(loginPath(`${shims}:${localBin}:${workerPath}:${localBin}`)).toBe(workerPath);
+    expect(loginPath(basePath, 'PATH="$PATH:$PATH"; print -r -- "$PATH"')).toBe(workerPath);
 
     fs.mkdirSync(localBin, { recursive: true });
     fs.mkdirSync(shims, { recursive: true });

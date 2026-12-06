@@ -17,24 +17,20 @@ hc run --bg --cwd /path/to/worktree implementer 'Read /path/to/brief.md on branc
 ```
 
 The Claude implementer template uses the separate Work login through `ai-launch claude work`.
+The reviewer uses the normal Claude login through `ai-launch claude default`.
 Both Claude templates use Git's common directory to locate the main checkout and add its `.agents/briefs` directory to the session when present.
 
 ## Worker exits with status 127
 
-On Linux, the `herdr-core` Stow package installs `~/.config/environment.d/50-herdr-core-path.conf` to put `~/.local/bin` and the mise shims on the user manager's PATH.
-Run these commands from a normal terminal outside Herdr after updating the checkout.
+The `zshenv` Stow package puts `~/.local/bin` and the mise shims first on the login shell's PATH.
+Niri imports the login shell's environment into the systemd user manager, and Herdr Core captures the non-interactive login shell's PATH for workers.
+After updating the checkout, run `make stow PKG="zshenv zsh scripts herdr-core"` and log out and back in to refresh the desktop session.
+To refresh a running Herdr Core directly, open a new normal terminal outside Herdr and run `hc server restart --fresh`.
+Check that a Herdr terminal can find both launchers.
 
 ```sh
-make stow PKG="scripts herdr-core"
-systemctl --user daemon-reload
-systemctl --user show-environment | sed -n '/^PATH=/p'
-systemd-run --user --wait --collect --pipe "$HOME/.local/bin/hc" server restart --fresh
+hc run /bin/sh -c 'command -v ai-launch && command -v bun'
 ```
-
-`systemctl --user daemon-reload` reruns the user environment generators, so the updated PATH is available to subsequently started services in the current login session.
-See [systemd.environment-generator(7)](https://www.freedesktop.org/software/systemd/man/latest/systemd.environment-generator.html).
-The running Herdr Core server keeps its previous PATH until you restart it with `--fresh`.
-The last command restarts it with the reloaded user manager's environment for new workers.
 
 ## Claude stalls on first-run or trust
 

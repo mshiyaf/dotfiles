@@ -16,7 +16,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 
 - `ai-usage` (`aiu` alias) - show usage limits and reset times for all installed coding agents, ranked by what to use first, with a "Use first" suggestion.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
-- `ai-launch` - run native Claude Code and Codex workers with separate Personal or Work logins.
+- `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
 - `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `wt`.
@@ -74,18 +74,23 @@ Switch only after existing sessions for that provider have exited, then start a 
 
 ## ai-launch - per-account worker sessions
 
-Use the native CLI once in the default home so `~/.claude/projects` or `~/.codex/sessions` exists.
-Run `ai-launch <claude|codex> <personal|work> [args...]`.
+For an isolated Personal or Work login, use the native CLI once so `~/.claude/projects` or `~/.codex/sessions` exists.
+Then run `ai-launch <claude|codex> <personal|work> [args...]`.
 On first use, the launcher creates a private directory under `~/.local/share/ai-launch/` and prints the official login command.
 Sign in to the selected account with that command, then rerun the launcher.
 The launcher checks sign-in through the native CLI before opening a worker.
 
 ```sh
+ai-launch claude default --model opus
 ai-launch claude work --model sonnet
 ai-launch codex work --no-daemon
 ```
 
-Default CLI sessions still use their Personal logins.
+`ai-launch claude default` starts Claude with its usual login and settings.
+With `AI_LAUNCH_WORKER=1`, Claude requires completed first-run setup and adds the main Git checkout's `.agents/briefs` directory when present.
+To finish setup, run `ai-launch claude <default|personal|work>` in a normal terminal with the worker flag unset.
+Use `codex` directly for its usual login.
+
 Both tools share their project instructions, skills, hooks, and account-neutral settings.
 Claude also links agents, commands, and project transcripts.
 Codex links the canonical `sessions` directory and uses `CODEX_SQLITE_HOME` for the canonical SQLite databases.

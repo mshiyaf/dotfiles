@@ -38,7 +38,7 @@ const selectorEnvKey = /(?:^|_)(?:account|tenant|workspace|profile|org(?:anizati
 const homeEnvKey = /^(?:CODEX_HOME|CODEX_SQLITE_HOME|CLAUDE_CONFIG_DIR)$/i;
 
 function usage(): never {
-  throw new Error("Usage: ai-launch <claude|codex> <personal|work> [args...]");
+  throw new Error("Usage: ai-launch claude <default|personal|work> [args...]\n       ai-launch codex <personal|work> [args...]");
 }
 
 function shellQuote(value: string): string {
@@ -427,6 +427,7 @@ function withClaudeBriefDirectory(args: string[]): string[] {
   });
   if (result.exitCode !== 0) return args;
   const commonDir = result.stdout.toString().trimEnd();
+  if (path.basename(commonDir) !== ".git") return args;
   const agents = path.join(path.dirname(commonDir), ".agents");
   const briefs = path.join(agents, "briefs");
   if (!fs.lstatSync(agents, { throwIfNoEntry: false })?.isDirectory() ||
@@ -437,21 +438,29 @@ function withClaudeBriefDirectory(args: string[]): string[] {
   return args.toSpliced(endOfOptions === -1 ? args.length : endOfOptions, 0, "--add-dir", briefs);
 }
 
-async function main() {
-  const [tool, ...toolArgs] = process.argv.slice(2);
-  if (tool === "claude-review") {
-    // The reviewer template supplies its tool restrictions and keeps the normal Claude login.
-    const claude = Bun.which("claude");
-    if (!claude) throw new Error("Cannot find claude on PATH");
-    process.execve(claude, [claude, ...withClaudeBriefDirectory(toolArgs)], process.env);
-    return;
+function claudeWorkerArgs(folder: string, account: string, args: string[]): string[] {
+  if (!claudeOnboardingComplete(folder)) {
+    throw new Error(`Claude first-run setup is incomplete in ${folder}. Run ai-launch claude ${account} in a normal terminal and finish first-run.`);
   }
+  return withClaudeBriefDirectory(args);
+}
+
+async function main() {
+  const [tool, account, ...args] = process.argv.slice(2);
   if (tool !== "claude" && tool !== "codex") usage();
-  const [account, ...args] = toolArgs;
-  if (account !== "personal" && account !== "work") usage();
+  const claudeDefault = tool === "claude" && account === "default";
+  if (!claudeDefault && account !== "personal" && account !== "work") usage();
   const claudeWorker = tool === "claude" && process.env.AI_LAUNCH_WORKER === "1";
 
   const home = fs.realpathSync(os.homedir());
+  const executable = Bun.which(tool);
+  if (claudeDefault) {
+    const launchArgs = claudeWorker ? claudeWorkerArgs(home, account, args) : args;
+    if (!executable) throw new Error("Cannot find claude on PATH");
+    process.execve(executable, [executable, ...launchArgs], process.env);
+    return;
+  }
+
   const local = path.join(home, ".local");
   const share = path.join(local, "share");
   const root = path.join(share, "ai-launch");
@@ -464,13 +473,10 @@ async function main() {
   ensureDirectory(share, false);
   ensureDirectory(root, true);
   ensureDirectory(folder, true);
-  const executable = Bun.which(tool);
   const codexExecutable = tool === "codex" && executable ? fs.realpathSync(executable) : undefined;
   const loginFilePresent = configureFolder(tool, folder, defaultHome, sources, codexExecutable);
 
-  if (claudeWorker && !claudeOnboardingComplete(folder)) {
-    throw new Error(`Claude first-run setup is incomplete in ${folder}. Run ai-launch claude ${account} in a normal terminal and finish first-run.`);
-  }
+  const launchArgs = claudeWorker ? claudeWorkerArgs(folder, account, args) : args;
   if (!executable) throw new Error(`Cannot find ${tool} on PATH`);
   const env = { ...process.env };
   const authEnv: readonly string[] = tools[tool].authEnv;
@@ -487,7 +493,6 @@ async function main() {
   if (!loginFilePresent || !await hasNativeLogin(tool, executable, overrides, env)) {
     throw new Error(`No login for ${tool} ${account}. Sign in with:\n${loginCommand(tool, folder, defaultHome)}`);
   }
-  const launchArgs = claudeWorker ? withClaudeBriefDirectory(args) : args;
   process.execve(executable, [executable, ...overrides, ...launchArgs], env);
 }
 
