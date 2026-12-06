@@ -123,3 +123,91 @@ describe("ai-account", () => {
     expect(linked).toContain("acct:work");
   });
 });
+
+describe("Claude status line cache", () => {
+  const status = {
+    model: { display_name: "Opus 5.5" },
+    context_window: { used_percentage: 38.4 },
+    rate_limits: { five_hour: { used_percentage: 61 }, seven_day: { used_percentage: 15 } },
+  };
+
+  function statusline(
+    { root, home, accounts }: ReturnType<typeof workspace>,
+    data: Record<string, unknown>,
+    background = true,
+  ) {
+    fs.mkdirSync(home, { recursive: true });
+    // Sourcing lets the test wait for the exporter before it inspects or removes the fixture.
+    const command = background ? ["bash", "-c", 'source "$1"; wait', "statusline-test", claudeStatusline] : [claudeStatusline];
+    return Bun.spawnSync(command, {
+      env: {
+        ...process.env, HOME: home, AI_ACCOUNT_HOME: accounts,
+        CLAUDE_CONFIG_DIR: path.join(home, ".local/share/ai-launch/claude-personal"),
+      },
+      stdin: new Blob([JSON.stringify({ cwd: root, ...data })]),
+      stdout: "pipe",
+      stderr: "pipe",
+    });
+  }
+
+  test("writes only private header fields and preserves the exact status line", () => {
+    const fixture = workspace();
+    const before = Date.now();
+    const original = statusline(fixture, status, false);
+    const cached = statusline(fixture, { ...status, session_id: "session-one", ignored: "unused" });
+    expect(cached.exitCode).toBe(0);
+    expect(cached.stdout.toString()).toBe(original.stdout.toString());
+    expect(cached.stderr.toString()).toBe("");
+    const folder = path.join(fixture.home, ".cache/claude-statusline");
+    const file = path.join(folder, "session-one.json");
+    const data = JSON.parse(fs.readFileSync(file, "utf8"));
+    expect(data).toEqual({
+      model: "Opus 5.5", account: "personal", context: 38.4, fiveHour: 61, sevenDay: 15,
+      at: expect.any(Number),
+    });
+    expect(data.at).toBeGreaterThanOrEqual(before);
+    expect(data.at).toBeLessThanOrEqual(Date.now());
+    expect(Number.isInteger(data.at)).toBe(true);
+    expect(fs.statSync(folder).mode & 0o777).toBe(0o700);
+    expect(fs.statSync(file).mode & 0o777).toBe(0o600);
+  });
+
+  test("atomically replaces a complete snapshot and leaves no temporary file", () => {
+    const fixture = workspace();
+    const folder = path.join(fixture.home, ".cache/claude-statusline");
+    const file = path.join(folder, "session-two.json");
+    const original = { model: "Earlier" };
+    writeJson(file, original);
+    const reader = fs.openSync(file, "r");
+    try {
+      expect(statusline(fixture, { session_id: "session-two" }).exitCode).toBe(0);
+      expect(JSON.parse(fs.readFileSync(reader, "utf8"))).toEqual(original);
+      expect(JSON.parse(fs.readFileSync(file, "utf8"))).toEqual({
+        model: null, account: "personal", context: null, fiveHour: null, sevenDay: null, at: expect.any(Number),
+      });
+      expect(fs.readdirSync(folder)).toEqual(["session-two.json"]);
+    } finally {
+      fs.closeSync(reader);
+    }
+  });
+
+  test("skips the export when the session ID is missing or unsafe", () => {
+    const fixture = workspace();
+    expect(statusline(fixture, status).exitCode).toBe(0);
+    expect(statusline(fixture, { ...status, session_id: "../../outside" }).exitCode).toBe(0);
+    expect(fs.existsSync(path.join(fixture.home, ".cache"))).toBe(false);
+  });
+
+  test("prints the normal status line when the cache folder cannot be written", () => {
+    const fixture = workspace();
+    const blocked = path.join(fixture.home, ".cache/claude-statusline");
+    fs.mkdirSync(path.dirname(blocked), { recursive: true });
+    fs.writeFileSync(blocked, "a file occupies the cache directory");
+    const original = statusline(fixture, status, false);
+    const result = statusline(fixture, { ...status, session_id: "session-blocked" });
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout.toString()).toBe(original.stdout.toString());
+    expect(result.stderr.toString()).toBe("");
+    expect(fs.readFileSync(blocked, "utf8")).toBe("a file occupies the cache directory");
+  });
+});

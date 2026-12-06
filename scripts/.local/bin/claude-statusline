@@ -81,3 +81,30 @@ line="$line | ${base} | ${branch} | ctx $(bar "$context")"
 [ -n "$seven_day" ] && line="$line | 7d $(bar "$seven_day")"
 
 printf '%s\n' "$line"
+
+# Export only header data after printing. The reader always sees a complete snapshot.
+(
+  session=$(jq -r '.session_id | strings' <<<"$input") || exit 0
+  [[ "$session" =~ ^[a-zA-Z0-9_-]{1,128}$ ]] || exit 0
+
+  umask 077
+  cache="$HOME/.cache/claude-statusline"
+  [[ ! -L "$cache" ]] && mkdir -p -- "$cache" && chmod 700 -- "$cache" || exit 0
+  temp=$(mktemp "$cache/.$session.XXXXXX") || exit 0
+  trap 'rm -f -- "$temp"' EXIT
+
+  jq -c --arg account "$account" '
+    def percentage: try tonumber catch null;
+    {
+      model: (.model | if type == "object" then .display_name // .name else . end
+              | if type == "string" and length > 0 then . else null end),
+      account: ($account | if length > 0 then . else null end),
+      context: (.context_window.used_percentage | percentage),
+      fiveHour: (.rate_limits.five_hour.used_percentage | percentage),
+      sevenDay: (.rate_limits.seven_day.used_percentage | percentage),
+      at: (now * 1000 | floor)
+    }
+  ' <<<"$input" >"$temp" || exit 0
+  mv -fT -- "$temp" "$cache/$session.json" || exit 0
+  trap - EXIT
+) </dev/null >/dev/null 2>&1 &
