@@ -25,23 +25,35 @@ command -v pi >/dev/null 2>&1 || {
 tmp=$(mktemp -d "${TMPDIR:-/tmp}/ai-commit.XXXXXX")
 trap 'rm -rf "$tmp"' EXIT
 
-# Writes the context to stdout; exit 3 when no repository has staged changes.
+# Writes the context to stdout.
+# Exit 2: no repository; 3: nothing staged; 4: a git command failed;
+# 5: a staged file looks like a secret (nothing is sent to the model).
 set +e
 python3 - >"$tmp/context.md" <<'PY'
 from pathlib import Path
+import fnmatch
 import os
+import re
 import subprocess
 import sys
 
 ROOT = Path.cwd()
 SKIP_DIRS = {'.git', '.hg', '.svn', 'node_modules', 'vendor', '.cache', '.next', 'dist', 'build'}
+SECRET_NAMES = [
+    '.env', '.env.*', '*.pem', '*.key', '*.p12', '*.pfx', '*.jks', '*.keystore', '*.kdbx',
+    'id_rsa*', 'id_dsa*', 'id_ecdsa*', 'id_ed25519*', 'auth.json', 'credentials*', 'secrets.*', '*.secret', '*.secrets',
+    '.netrc', '.npmrc', '.pypirc', '.git-credentials', 'service-account*.json',
+]
+SAFE_NAMES = ['.env.example', '.env.sample', '.env.template', '.env.dist', '*.pub']
+PRIVATE_KEY = re.compile(r'^\+.*-----BEGIN [A-Z ]*PRIVATE KEY-----', re.M)
 
 
 def git(cwd, *args):
     try:
         return subprocess.run(['git', '-C', str(cwd), *args], capture_output=True, text=True, timeout=20)
     except Exception as error:
-        return subprocess.CompletedProcess(args, 1, '', str(error))
+        # Never 1: `diff --quiet` uses 1 to mean "has changes".
+        return subprocess.CompletedProcess(args, 128, '', str(error))
 
 
 def repo_root(path):
@@ -68,12 +80,48 @@ if not repos:
     print('ai-commit: no git repository at or under the current directory', file=sys.stderr)
     raise SystemExit(2)
 
+def fail(code, message):
+    print(f'ai-commit: {message}', file=sys.stderr)
+    raise SystemExit(code)
+
+
+def label_of(repo):
+    return '.' if repo == ROOT else str(repo.relative_to(ROOT)) if repo.is_relative_to(ROOT) else str(repo)
+
+
+def looks_secret(name):
+    base = os.path.basename(name).lower()
+    if any(fnmatch.fnmatch(base, pattern) for pattern in SAFE_NAMES):
+        return False
+    return any(fnmatch.fnmatch(base, pattern) for pattern in SECRET_NAMES)
+
+
+ordered = sorted(repos.values(), key=lambda p: (len(p.relative_to(ROOT).parts) if p.is_relative_to(ROOT) else 999, str(p)))
+
+# Check every repository before printing anything: the context goes to a remote model.
 staged_any = False
-for repo in sorted(repos.values(), key=lambda p: (len(p.relative_to(ROOT).parts) if p.is_relative_to(ROOT) else 999, str(p))):
-    label = '.' if repo == ROOT else str(repo.relative_to(ROOT)) if repo.is_relative_to(ROOT) else str(repo)
-    if git(repo, 'diff', '--cached', '--quiet').returncode == 1:
-        staged_any = True
-    print(f'## Repository: {label}')
+for repo in ordered:
+    probe = git(repo, 'diff', '--cached', '--quiet')
+    if probe.returncode == 0:
+        continue
+    if probe.returncode != 1:
+        fail(4, f'git failed in {label_of(repo)}: {probe.stderr.strip() or "exit " + str(probe.returncode)}')
+    staged_any = True
+    names = git(repo, 'diff', '--cached', '--name-only', '-z')
+    diff = git(repo, 'diff', '--cached')
+    if names.returncode != 0 or diff.returncode != 0:
+        fail(4, f'git failed in {label_of(repo)}: {(names.stderr or diff.stderr).strip()}')
+    risky = [name for name in names.stdout.split('\0') if name and looks_secret(name)]
+    if PRIVATE_KEY.search(diff.stdout):
+        risky.append('(a staged private key block)')
+    if risky:
+        fail(5, f'refusing to send staged secrets in {label_of(repo)} to the model: {", ".join(risky)}; unstage them first')
+
+if not staged_any:
+    fail(3, 'nothing is staged; stage the changes to commit first')
+
+for repo in ordered:
+    print(f'## Repository: {label_of(repo)}')
     for title, args in [
         ('Status', ('status', '--short')),
         ('Unstaged stat', ('diff', '--stat')),
@@ -86,10 +134,6 @@ for repo in sorted(repos.values(), key=lambda p: (len(p.relative_to(ROOT).parts)
         print(f'### {title}')
         print(output)
         print()
-
-if not staged_any:
-    print('ai-commit: nothing is staged; stage the changes to commit first', file=sys.stderr)
-    raise SystemExit(3)
 PY
 status=$?
 set -e

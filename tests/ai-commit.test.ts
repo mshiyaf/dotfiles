@@ -128,6 +128,67 @@ describe("ai-commit", () => {
     expect(result.stderr.toString()).toContain("pi is not installed");
   });
 
+  test("refuses to send a staged secret file to the model", () => {
+    const env = setup();
+    repo(env.work);
+    fs.writeFileSync(path.join(env.work, ".env"), "TOKEN=abc\n");
+    git(env.work, "add", ".env");
+
+    const result = run(env);
+    expect(result.exitCode).toBe(5);
+    expect(result.stderr.toString()).toContain("refusing to send staged secrets");
+    expect(result.stderr.toString()).toContain(".env");
+    expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
+  });
+
+  test("refuses a staged private key block in any file", () => {
+    const env = setup();
+    repo(env.work);
+    fs.writeFileSync(path.join(env.work, "notes.txt"), "-----BEGIN OPENSSH PRIVATE KEY-----\nabc\n");
+    git(env.work, "add", "notes.txt");
+
+    const result = run(env);
+    expect(result.exitCode).toBe(5);
+    expect(result.stderr.toString()).toContain("private key");
+    expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
+  });
+
+  test("checks child repositories for secrets before sending anything", () => {
+    const env = setup();
+    repo(env.work);
+    fs.writeFileSync(path.join(env.work, "a.txt"), "fine\n");
+    git(env.work, "add", "a.txt");
+    repo(path.join(env.work, "child"));
+    fs.writeFileSync(path.join(env.work, "child", "id_ed25519"), "key\n");
+    git(path.join(env.work, "child"), "add", "id_ed25519");
+
+    const result = run(env);
+    expect(result.exitCode).toBe(5);
+    expect(result.stderr.toString()).toContain("child");
+    expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
+  });
+
+  test("allows example env files", () => {
+    const env = setup();
+    repo(env.work);
+    fs.writeFileSync(path.join(env.work, ".env.example"), "TOKEN=\n");
+    git(env.work, "add", ".env.example");
+
+    const result = run(env);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+
+  test("reports a git failure instead of treating it as staged changes", () => {
+    const env = setup();
+    repo(env.work);
+    fs.writeFileSync(path.join(env.work, ".git", "index"), "corrupt");
+
+    const result = run(env);
+    expect(result.exitCode).toBe(4);
+    expect(result.stderr.toString()).toContain("git failed");
+    expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
+  });
+
   test("removes its temporary context folder", () => {
     const env = setup();
     repo(env.work);
