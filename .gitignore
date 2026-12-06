@@ -56,9 +56,9 @@ opencode/.opencode/bun.lock*
 .opencode/bun.lock*
 /.commandcode/taste
 
-# Pi credentials and session transcripts
-/pi/.pi/agent/auth.json
-/pi/.pi/agent/sessions/
+# Pi local state written through a folded Stow link
+/pi/.pi/agent/*
+!/pi/.pi/agent/extensions/
 
 # written by the Herdr app next to each mod
 herdr-app/.config/herdr-app/mods/*/jsconfig.json
