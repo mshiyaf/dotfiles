@@ -39,7 +39,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | --- | --- | --- |
 | Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
-| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi under research |
+| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi: you try it standalone first, then decide (2026-12-05) |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Five roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
@@ -209,7 +209,6 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 ## Open questions
 
-- [ ] Pi: approve the one-slot pilot on an API key or ChatGPT sign-in.
 - [ ] Command Code: confirm GOAT.
 
 ## Rollout
