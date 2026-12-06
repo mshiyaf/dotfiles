@@ -1,0 +1,74 @@
+import { describe, expect, test } from "bun:test";
+import { resolve } from "node:path";
+
+const repo = resolve(import.meta.dir, "..");
+
+// Every spelling of a push that each agent's guard must catch.
+export const pushCommands = [
+  "git push",
+  "git push origin main",
+  "/usr/bin/git push origin main",
+  "git -C /tmp/repo push origin feature",
+  'git -C "my repo" push',
+  "git -c k=v push",
+  "git --git-dir=/tmp/r/.git push",
+  "git --git-dir /tmp/r/.git push",
+  "git --work-tree /tmp/r push",
+  "git --no-pager push",
+  "git --no-pager -C /tmp/repo push",
+  "printf ok && git push origin main",
+  "printf ok; git -C d push",
+  "printf ok | git push",
+  "bash -c 'git push origin main'",
+  'bash -lc "cd d && git -C e push"',
+  "FOO=1 git push",
+  "sudo git push",
+];
+
+// Commands that look similar but must not be flagged.
+export const safeCommands = [
+  "git status",
+  "git -C /tmp/repo status",
+  "git log --grep push",
+  'git commit -m "push later"',
+  "git stash push",
+  "git stash push -m wip",
+  "git pushd",
+];
+
+// Safe because the text is only quoted; hooks that match the whole command string may differ.
+export const quotedPushText = ["echo git push", "printf '%s\\n' 'git push origin main'"];
+
+function runHook(script: string, command: string, env: Record<string, string> = {}) {
+  const proc = Bun.spawnSync([resolve(repo, script)], {
+    stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
+    env: { ...process.env, ...env },
+  });
+  expect(proc.exitCode).toBe(0);
+  const out = proc.stdout.toString().trim();
+  return out ? JSON.parse(out).hookSpecificOutput : null;
+}
+
+describe("Claude Code push guard hook", () => {
+  const hook = "agents/.claude/hooks/push-guard.sh";
+
+  test.each(pushCommands)("asks for %s", (command) => {
+    expect(runHook(hook, command)?.permissionDecision).toBe("ask");
+  });
+
+  test.each([...safeCommands, ...quotedPushText])("leaves %s alone", (command) => {
+    expect(runHook(hook, command)).toBeNull();
+  });
+
+  test("fails closed to ask on malformed input", () => {
+    const proc = Bun.spawnSync([resolve(repo, hook)], { stdin: new TextEncoder().encode("not json") });
+    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("ask");
+  });
+
+  test("settings register the hook for Bash and keep the literal ask rule", () => {
+    const settings = JSON.parse(require("node:fs").readFileSync(resolve(repo, "agents/.claude/settings.json"), "utf8"));
+    expect(settings.permissions.ask).toContain("Bash(git push*)");
+    const entry = settings.hooks.PreToolUse.find((h: any) => h.matcher === "Bash");
+    expect(entry.hooks[0].command).toContain("hooks/push-guard.sh");
+  });
+});
