@@ -4,6 +4,7 @@ import { checking, exec, focused, layout, settings, theme, window } from "herdr"
 
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
+const PREVIEW_LINES = 6;
 
 // The hc parsers, command helper, worker selection, status order and visibility
 // guard come from space-board. Stowed mods cannot import from sibling folders.
@@ -20,8 +21,8 @@ function readHcListing(json) {
   if (!Array.isArray(listing?.terminals)) return null;
   return listing.terminals
     .filter((row) => row?.state === "live" && typeof row.address === "string" && row.address)
-    .map(({ address, agent = null, status = null, where = null, cwd = null }) => (
-      { address, agent, status, where, cwd }
+    .map(({ address, agent = null, status = null, cwd = null }) => (
+      { address, agent, status, cwd }
     ));
 }
 
@@ -37,6 +38,7 @@ export function parseHcGet(json) {
     pool: row.labels?.pool ?? null,
     space: row.labels?.["herdr.space"] ?? null,
     status: row.status?.state ?? null,
+    turn: Number.isInteger(row.turn) && row.turn >= 0 ? row.turn : null,
     foregroundCwd: row.foreground?.cwd ?? null,
   };
 }
@@ -109,6 +111,40 @@ export function workerColor(t, state) {
   return t.dim;
 }
 
+export function workerPool(pool) {
+  return pool?.replaceAll("-", " ") ?? "";
+}
+
+export function previewHeader(worker) {
+  // The launch directory stays at the worktree root if the agent changes folders.
+  const task = (worker.cwd ?? worker.foregroundCwd)?.split(/[/\\]+/).filter(Boolean).at(-1);
+  return [
+    workerPool(worker.pool),
+    worker.turn == null ? null : "turn " + worker.turn,
+    task ? "wt/" + task : null,
+  ].filter(Boolean).join(" · ");
+}
+
+export function stripAnsi(text) {
+  return text
+    // OSC supports BEL or ST. Other control strings terminate with ST.
+    .replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b[P_X^]|[\x90\x98\x9e\x9f])[\s\S]*?(?:\x1b\\|\x9c)/g, "")
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x7f-\x9f]/g, "");
+}
+
+export function previewLines(text) {
+  const output = stripAnsi(text).trimEnd();
+  return output ? output.split(/\r?\n/).slice(-PREVIEW_LINES)
+    .map((line, index) => ({ number: index + 1, text: line })) : [];
+}
+
+export async function loadPreview(exec, address) {
+  const errors = [];
+  const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(PREVIEW_LINES)]);
+  return { lines: output === null ? [] : previewLines(output), error: errors.length > 0 };
+}
+
 function mono(el) {
   const font = settings()?.font;
   return el.font_family(typeof font === "string" ? font : "JetBrains Mono");
@@ -129,26 +165,34 @@ export default class WorkerStrip extends View {
     this.workerRequest = null;
     this.timer = null;
     this.selected = null;
+    this.preview = null;
+    this.previewRequest = null;
     this.tabsScroll = ScrollHandle.new();
   }
 
   start(cx) {
     if (this.timer) return;
     this.timer = cx.timer.every(POLL_INTERVAL, (cx) => {
-      if (visible()) this.refreshWorkers(cx);
+      if (visible()) this.refresh(cx);
       else this.stop();
     });
-    this.refreshWorkers(cx);
+    this.refresh(cx);
   }
 
   stop() {
     this.timer?.cancel();
     this.timer = null;
     this.workerRequest = null;
+    this.previewRequest = null;
   }
 
   close() {
     this.stop();
+  }
+
+  refresh(cx) {
+    this.refreshWorkers(cx);
+    this.refreshPreview(cx);
   }
 
   refreshWorkers(cx) {
@@ -165,8 +209,8 @@ export default class WorkerStrip extends View {
         const previousIndex = this.workers?.findIndex((worker) => worker.address === this.selected);
         this.workers = workers;
         const index = Math.max(0, workers.findIndex((worker) => worker.address === this.selected));
-        this.selected = workers[index]?.address ?? null;
-        if (index !== previousIndex) this.tabsScroll.scroll_to_item(index);
+        this.selectWorker(workers[index]?.address ?? null, cx);
+        if (workers.length && index !== previousIndex) this.tabsScroll.scroll_to_item(index);
         this.workerError = errors.length > 0;
         cx.notify();
       } finally {
@@ -175,14 +219,35 @@ export default class WorkerStrip extends View {
     });
   }
 
-  selectWorker(index, cx) {
-    this.selected = this.workers[index].address;
-    this.tabsScroll.scroll_to_item(index);
-    cx.notify();
+  refreshPreview(cx) {
+    const address = this.selected;
+    if (!address || this.previewRequest) return;
+    const request = {};
+    const isCurrent = () => this.previewRequest === request && visible() && focused()?.space === this.workerSpace;
+    this.previewRequest = request;
+    cx.spawn(async (cx) => {
+      try {
+        if (!isCurrent()) return;
+        const preview = await loadPreview(exec, address);
+        if (!isCurrent()) return;
+        this.preview = preview;
+        cx.notify();
+      } finally {
+        if (this.previewRequest === request) this.previewRequest = null;
+      }
+    });
+  }
+
+  selectWorker(address, cx) {
+    if (address === this.selected) return;
+    this.selected = address;
+    this.preview = null;
+    this.previewRequest = null;
+    this.refreshPreview(cx);
   }
 
   renderTabs(t) {
-    const tabs = this.workers.map((worker, index) => {
+    const tabs = this.workers.map((worker) => {
       const selected = worker.address === this.selected;
       const label = div().min_w(0).truncate().child(worker.name || worker.address);
       return h_flex().id(`worker-${worker.address}`).flex_none().max_w(160)
@@ -190,7 +255,10 @@ export default class WorkerStrip extends View {
         .text_color(selected ? t.foreground : t.muted)
         .when(selected, (el) => el.bg(t.selected))
         .hover((el) => el.bg(t.hover))
-        .on_click((_event, cx) => this.selectWorker(index, cx))
+        .on_click((_event, cx) => {
+          this.selectWorker(worker.address, cx);
+          cx.notify();
+        })
         .child(div().size(7).rounded(4).flex_none().bg(workerColor(t, workerDisplayState(worker))))
         .child(worker.name ? label : mono(label));
     });
@@ -201,6 +269,20 @@ export default class WorkerStrip extends View {
         .child("Tab next · Enter split · Esc hide"));
   }
 
+  renderPreview(t, worker) {
+    const header = previewHeader(worker);
+    const previewNote = !this.preview ? "Loading…"
+      : this.preview.error ? "Could not read worker preview"
+      : this.preview.lines.length === 0 ? "No preview yet" : null;
+    return v_flex().px(14).pt(4).min_h(0).overflow_hidden()
+      .when(header, (el) => el.child(div().h(17).text_size(11.5).text_color(t.dim).truncate().child(header)))
+      .when(previewNote, (el) => el.child(div().text_size(11)
+        .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
+      .children((this.preview?.lines ?? []).map((line) => mono(h_flex().h(16).flex_none().items_center()
+        .child(div().w(20).flex_none().text_color(t.dim).child(String(line.number)))
+        .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.muted).child(line.text)))));
+  }
+
   render(cx) {
     const space = focused()?.space ?? null;
     if (space !== this.workerSpace) {
@@ -208,6 +290,7 @@ export default class WorkerStrip extends View {
       this.workerSpace = space;
       this.workers = null;
       this.selected = null;
+      this.preview = null;
       this.workerError = false;
     }
     // Hidden layout blocks retain their view instances and timers.
@@ -220,7 +303,8 @@ export default class WorkerStrip extends View {
     const note = this.workerError ? "Could not load all worker details"
       : !space || checking() || this.workers?.length === 0 ? "No workers in this space"
       : this.workers === null ? "Loading…" : null;
-    return root.when(this.workers?.length > 0, (el) => el.child(this.renderTabs(t)))
+    const worker = this.workers?.find((worker) => worker.address === this.selected);
+    return root.when(worker, (el) => el.child(this.renderTabs(t)).child(this.renderPreview(t, worker)))
       .when(note, (el) => el.child(div().px(14).py(8).text_size(11)
       .text_color(this.workerError ? t.blocked : t.dim).child(note)));
   }
