@@ -111,6 +111,11 @@ describe("space board brief parsers", () => {
     });
   });
 
+  test("requires content beneath a Result heading", () => {
+    expect(data.parseBrief("## Result\n \t\n## Next\nRerun checks.\n", "empty-result").hasResult).toBe(false);
+    expect(data.parseBrief("## Result\n\n## Result (review round 1)\nAll checks passed.\n", "reviewed").hasResult).toBe(true);
+  });
+
   test("reads the last verdict from a report or review headings", () => {
     expect(data.reviewVerdict("Verdict FIX FIRST, 0 BLOCKING.")).toBe("FIX FIRST");
     expect(data.reviewVerdict("## Review round 1: MERGE")).toBe("MERGE");

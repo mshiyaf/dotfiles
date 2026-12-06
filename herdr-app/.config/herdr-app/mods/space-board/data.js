@@ -77,10 +77,10 @@ export function parseBrief(markdown, name) {
     if (heading) {
       section = heading[1] === "##" ? heading[2] : "";
       if (section === "Merged") merged = true;
-      if (/^Result\b/.test(section)) hasResult = true;
       continue;
     }
 
+    if (/^Result\b/.test(section) && line.trim()) hasResult = true;
     if (section === "Progress" && line.trim()) {
       const entry = line.trim().replace(/^[-*+]\s+/, "");
       progress.push(entry);
