@@ -207,6 +207,13 @@ describe("space board brief parsers", () => {
     });
   });
 
+  test("shortens brief items to a title", () => {
+    expect(data.itemTitle("Docked column: put the board in `layouts/workspace.json` as a column.")).toBe("Docked column");
+    expect(data.itemTitle("(SHOULD-FIX) Quota rows (main.js about 193-204): Claude's windows show twice.")).toBe("Quota rows");
+    expect(data.itemTitle("One semantic line per sentence in Markdown; no em dashes.")).toBe("One semantic line per sentence in Markdown");
+    expect(data.itemTitle("Rerun the checks. Then report.")).toBe("Rerun the checks");
+  });
+
   test("requires content beneath a Result heading", () => {
     expect(data.parseBrief("## Result\n \t\n## Next\nRerun checks.\n", "empty-result").hasResult).toBe(false);
     expect(data.parseBrief("## Result\n\n## Result (review round 1)\nAll checks passed.\n", "reviewed").hasResult).toBe(true);

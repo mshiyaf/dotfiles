@@ -246,6 +246,16 @@ function readPools(json) {
   return rows.sort((a, b) => order(a.label) - order(b.label));
 }
 
+// Brief items are full sentences; the board shows a short title per row, as in the mockup:
+// the text before the first colon, without a leading (SEVERITY) tag, (file about N) notes or backticks.
+export function itemTitle(text) {
+  const plain = String(text ?? "").replace(/^\((?:BLOCKING|SHOULD-FIX|NIT)\)\s*/i, "")
+    .replace(/\s*\([^)]*\)/g, "").replace(/`/g, "").trim();
+  const colon = plain.indexOf(":");
+  if (colon > 0 && colon <= 60) return plain.slice(0, colon).trim();
+  return plain.split(/(?<=[.;])\s/)[0].replace(/[.;]$/, "").trim();
+}
+
 export function parsePools(json) {
   return readPools(json) ?? [];
 }
@@ -800,7 +810,7 @@ export default class SpaceBoard extends View {
     const done = brief.items.filter((item) => item.done).length;
     const rows = brief.items.map((item) => h_flex().gap(4).items_start().py(2)
       .child(div().w(12).flex_none().text_color(item.done ? t.done : t.dim).child(item.done ? "✓" : "○"))
-      .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text)));
+      .child(div().min_w(0).truncate().text_color(item.done ? t.foreground : t.muted).child(itemTitle(item.text))));
     if (!rows.length) rows.push(this.note(t, "No checklist items"));
     if (warning) rows.push(warning);
     return this.section(t, `Brief · ${brief.name}`, rows, { first, detail: `${done} of ${brief.items.length}` });
