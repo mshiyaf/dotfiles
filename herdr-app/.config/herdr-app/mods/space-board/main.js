@@ -8,7 +8,20 @@ import { exec, readTextFile, watchFolder, window, focused, home, checking, props
 import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
 
 const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
-const MAX_UNCHECKED = 4; // unchecked items listed under one brief
+
+// ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
+// Module scope: the last good answer outlives a hide and restore (and a reopened board).
+const QUOTA_TTL = 300000;
+let quotaCache = null; // { at, result }
+let quotaLoad = null;
+function cachedQuota() {
+  if (quotaCache && Date.now() - quotaCache.at < QUOTA_TTL) return Promise.resolve(quotaCache.result);
+  quotaLoad ??= loadQuota({ exec }).then((result) => {
+    if (!result.errors?.length) quotaCache = { at: Date.now(), result };
+    return result;
+  }).finally(() => { quotaLoad = null; });
+  return quotaLoad;
+}
 
 // A section's data: loading until the first answer, then ready with rows or an error.
 const fresh = (rows) => ({ loaded: false, rows, error: null });
@@ -145,7 +158,7 @@ export default class SpaceBoard extends View {
 
   refreshQuota(cx) {
     cx.spawn(async (cx) => {
-      const q = await loadQuota({ exec });
+      const q = await cachedQuota();
       this.setSection("quota", q.pools, q.errors);
       cx.notify();
     });
@@ -270,8 +283,7 @@ export default class SpaceBoard extends View {
       .child(h_flex().gap(6).justify_between()
         .child(div().text_size(12).truncate().child(b.name))
         .child(div().text_size(11).text_color(done === b.items.length && b.items.length ? t.ansi2 : t.muted).child(`${done}/${b.items.length}`)))
-      .children(open.slice(0, MAX_UNCHECKED).map((i) => div().text_size(11).text_color(t.muted).truncate().child(`- ${i.n ? `${i.n}. ` : ""}${i.text}`)))
-      .when(open.length > MAX_UNCHECKED, (el) => el.child(this.note(t, `+${open.length - MAX_UNCHECKED} more`)));
+      .children(open.map((i) => div().text_size(11).text_color(t.muted).truncate().child(`- ${i.n ? `${i.n}. ` : ""}${i.text}`)));
   }
 
   workerColor(t, w) {
