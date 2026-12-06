@@ -25,9 +25,17 @@ trap 'deny "gate guard: internal error - denying to stay bounded"' ERR
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // .tool_input.shell_command // ""')
 
+# `git push` in any spelling: git global options (-C dir, -c k=v, --git-dir,
+# --work-tree, --no-pager, ...), a path-qualified git, wrappers, and pushes after
+# &&, ; or | or inside bash -c '...'. `git stash push` and `git log --grep push`
+# do not match. Unlike the Claude hook, any `git push` text is blocked here.
+arg='("[^"]*"|'"'"'[^'"'"']*'"'"'|[^[:space:]]+)'
+opt='(-[Cc][[:space:]]+'"$arg"'|--(git-dir|work-tree|namespace|exec-path|super-prefix|config-env)[[:space:]]+'"$arg"'|-[^[:space:]]*)'
+push='git([[:space:]]+'"$opt"')*[[:space:]]+push([[:space:]]|$|[;&|)"'"'"'])'
+
 # Block outward-facing or destructive operations during Gate fixes.
 danger='(^|[;&|[:space:]])sudo([[:space:]]|$)'
-danger+='|git[[:space:]]+push'
+danger+="|$push"
 danger+='|git[[:space:]]+reset[[:space:]]+--hard'
 danger+='|git[[:space:]]+clean'
 danger+='|(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*[rRf][a-zA-Z]*[[:space:]]'

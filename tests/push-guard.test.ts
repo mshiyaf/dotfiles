@@ -113,3 +113,23 @@ describe("Codex push guard rules", () => {
     expect(decision(argv)).toBeNull();
   });
 });
+
+describe("Command Code gate guard hook", () => {
+  const hook = "commandcode/.commandcode/hooks/gate-guard.sh";
+  const run = (command: string) => {
+    const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
+      env: { ...process.env, GATE_MANAGED: "1" },
+    });
+    expect(proc.exitCode).toBe(0);
+    return proc.stdout.toString().includes('"permissionDecision":"deny"');
+  };
+
+  test.each(pushCommands)("denies %s", (command) => {
+    expect(run(command)).toBe(true);
+  });
+
+  test.each(safeCommands)("allows %s", (command) => {
+    expect(run(command)).toBe(false);
+  });
+});
