@@ -80,6 +80,7 @@ export default class SpaceBoard extends View {
     this.repoLoad ??= loadRepo({ exec, cwd: this.cwd }).then((repo) => {
       if ((repo?.main ?? null) !== (this.repo?.main ?? null)) this.resetSections(); // another repo shows none of the old one
       this.repo = repo ?? null;
+      if (!repo?.main) this.repoLoad = null; // a failed or timed-out lookup is asked again next tick
       if (runId === this.runId) this.startWatch(cx);
       return this.repo;
     });
@@ -133,7 +134,9 @@ export default class SpaceBoard extends View {
   refreshMachine(cx) {
     cx.spawn(async (cx) => {
       const m = await loadMachine({ exec });
-      this.setSection("machine", m.machine, m.errors);
+      const m0 = m.machine;
+      const none = !m0 || (m0.availableMb == null && m0.load1 == null); // every probe failed
+      this.setSection("machine", none ? null : m0, m.errors.length ? m.errors : none ? ["no machine data"] : []);
       cx.notify();
     });
   }
@@ -181,7 +184,8 @@ export default class SpaceBoard extends View {
   }
 
   setSection(key, rows, errors) {
-    this[key] = { loaded: true, rows, error: rows?.length || !errors?.length ? null : errors[0] };
+    const has = Array.isArray(rows) ? rows.length > 0 : rows != null;
+    this[key] = { loaded: true, rows, error: has || !errors?.length ? null : errors[0] };
   }
 
   // Opens the worker's terminal. It never types into it: a prompt is answered there, not here.
