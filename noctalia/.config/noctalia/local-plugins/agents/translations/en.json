@@ -24,6 +24,10 @@
       "label": "Reset alerts",
       "description": "Notify when a window you pushed past 75% resets."
     },
+    "notify_sessions": {
+      "label": "Agent session alerts",
+      "description": "Notify when an agent session is blocked or reports an error."
+    },
     "show_sessions": {
       "label": "Show sessions",
       "description": "List running agent sessions from herdr; click one to focus it."

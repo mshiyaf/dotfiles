@@ -56,6 +56,13 @@ description_key = "settings.notify_resets.description"
 default = true
 
 [[setting]]
+key = "notify_sessions"
+type = "bool"
+label_key = "settings.notify_sessions.label"
+description_key = "settings.notify_sessions.description"
+default = true
+
+[[setting]]
 key = "show_sessions"
 type = "bool"
 label_key = "settings.show_sessions.label"

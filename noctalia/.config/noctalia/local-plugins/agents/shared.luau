@@ -262,6 +262,28 @@ function M.sessionWindow(entry)
   return (entry.windows or {})[1]
 end
 
+-- An address stays remembered for the whole stretch in which it needs attention.
+function M.sessionAlerts(sessions, remembered, enabled)
+  local alerts, nextRemembered = {}, {}
+  for _, session in ipairs(sessions) do
+    if session.status == "blocked" or session.status == "error" then
+      local address = session.address
+      if remembered[address] then
+        nextRemembered[address] = true
+      elseif enabled and not nextRemembered[address] then
+        nextRemembered[address] = true
+        table.insert(alerts, session)
+      end
+    end
+  end
+  for address in pairs(remembered) do
+    if not nextRemembered[address] then
+      return alerts, nextRemembered, true
+    end
+  end
+  return alerts, nextRemembered, #alerts > 0
+end
+
 -- Codex account behind an Amp ChatGPT subscription link, matched by login email.
 function M.linkedCodex(data, provider)
   if type(data) ~= "table" or type(data.codex) ~= "table" or not provider or provider.email == "" then

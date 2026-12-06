@@ -1,5 +1,5 @@
 --!nonstrict
--- Headless loop: runs usage.py, publishes its snapshot, and sends quota notifications.
+-- Headless loop: publishes usage and live sessions, and sends notifications.
 
 local shared = require("./shared.luau")
 
@@ -22,7 +22,8 @@ local lastFetchMs = 0
 local sessionsRunning = false
 local liveSessions = nil
 
--- key -> { level = highest threshold already announced, resetsAt = window end we saw }
+-- Quota keys (agent:profile:window) store { level, resetsAt }.
+-- The separate sessions key stores the addresses already alerted.
 local notified = {}
 local notifyFile = nil
 
@@ -167,6 +168,28 @@ local function checkNotifications(data)
   end
 end
 
+local function checkSessionNotifications(sessions)
+  local enabled = noctalia.getConfig("notify_sessions") ~= false
+  local previous = type(notified.sessions) == "table" and notified.sessions or {}
+  local alerts, remembered, changed = shared.sessionAlerts(sessions, previous, enabled)
+  for _, session in ipairs(alerts) do
+    local agent = shared.AGENTS[session.agent]
+    local title = `{agent and agent.name or session.agent} needs you`
+    if session.space ~= "" then
+      title = title .. ` · {session.space}`
+    end
+    local label = session.brief and session.brief ~= "" and session.brief or session.title
+    local msg = session.msg
+    local details = label ~= "" and msg ~= "" and `{label}: {msg}` or label .. msg
+    local tip = "Open it from the board (Ctrl+Shift+A) or the Agents panel."
+    noctalia.notifyError(title, details ~= "" and `{details} {tip}` or tip)
+  end
+  if changed then
+    notified.sessions = remembered
+    saveNotified()
+  end
+end
+
 -- ── Fetch loop ───────────────────────────────────────────────────────────────
 
 local function publish()
@@ -191,6 +214,10 @@ local function refreshSessions()
     snapshot.data = snapshot.data or {}
     snapshot.data.sessions = liveSessions
     publish()
+    local ok, err = pcall(checkSessionNotifications, liveSessions)
+    if not ok then
+      noctalia.log(`agents: session notifications failed: {err}`)
+    end
   end, SESSION_POLL_MS)
   if not started then
     sessionsRunning = false
