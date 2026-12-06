@@ -70,6 +70,28 @@ function gitSubcommand(tokens: string[]): { name: string; args: string[] } | nul
   return index < tokens.length ? { name: tokens[index], args: tokens.slice(index + 1) } : null;
 }
 
+// The string a shell runs for `-c`, skipping options that take a value (`--rcfile <file>`, `-o <name>`).
+function shellCommandString(args: string[]): string | null {
+  let wantsCommand = false;
+  let index = 0;
+  while (index < args.length) {
+    const arg = args[index];
+    if (arg === "--") {
+      index += 1;
+      break;
+    }
+    if (arg.startsWith("--")) {
+      index += arg === "--rcfile" || arg === "--init-file" ? 2 : 1;
+    } else if ((arg.startsWith("-") || arg.startsWith("+")) && arg.length > 1) {
+      if (arg.startsWith("-") && arg.slice(1).includes("c")) wantsCommand = true;
+      index += 1 + [...arg.slice(1)].filter((flag) => flag === "o" || flag === "O").length;
+    } else {
+      break;
+    }
+  }
+  return wantsCommand && index < args.length ? args[index] : null;
+}
+
 function hasShortFlag(args: string[], flag: string) {
   return args.some((arg) => arg.startsWith("-") && !arg.startsWith("--") && arg.slice(1).includes(flag));
 }
@@ -87,9 +109,9 @@ function directCommandReason(tokens: string[], policy: CommandPolicy): string | 
   executable[0] = program;
   if (program === "sudo" && !policy.allowSandboxElevation) return "runs with elevated privileges";
 
-  if (["bash", "sh", "zsh"].includes(program)) {
-    const commandIndex = args.findIndex((arg) => arg === "--command" || (/^-[a-zA-Z]+$/.test(arg) && arg.includes("c")));
-    if (commandIndex >= 0 && args[commandIndex + 1]) return blockedCommandReason(args[commandIndex + 1], policy);
+  if (["bash", "sh", "zsh", "dash", "ksh"].includes(program)) {
+    const command = shellCommandString(args);
+    if (command) return blockedCommandReason(command, policy);
   }
 
   const git = gitSubcommand(executable);

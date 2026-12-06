@@ -27,8 +27,38 @@ export const pushCommands = [
   "sudo git push",
 ];
 
+// Spellings the tokenizer-based hooks (Claude, Codex, Command Code) must also catch.
+export const deepPushCommands = [
+  "git push>/dev/null",
+  "git push 2>&1 | cat",
+  'eval "git push"',
+  "eval git push origin main",
+  "bash --rcfile -lc -c 'git push'",
+  "bash -o pipefail -c 'git push'",
+  "zsh -lc 'git push'",
+  "env -S 'git push'",
+  "env -i FOO=1 git push",
+  "timeout 5 git push",
+  "xargs -a list.txt git push",
+  "nohup nice -n 5 git push",
+  "x=$(git push)",
+  'echo "$(git -C d push)"',
+  "echo `git push`",
+  "bash <<< 'git push'",
+  "find . -maxdepth 0 -exec git push ';'",
+  "git -c alias.p=push p",
+  "git --exec-path /x push",
+  "if true; then git push; fi",
+  "git status \\\n&& git push",
+  "printf ok\ngit push",
+];
+
 // Commands that look similar but must not be flagged.
 export const safeCommands = [
+  "grep -c 'git push' notes.txt",
+  'git commit -m "a; git push later"',
+  "git log --grep=push",
+  "git -c user.name=x commit -m wip",
   "git status",
   "git -C /tmp/repo status",
   "git log --grep push",
@@ -54,7 +84,7 @@ function runHook(script: string, command: string, env: Record<string, string> = 
 describe("Claude Code push guard hook", () => {
   const hook = "agents/.claude/hooks/push-guard.sh";
 
-  test.each(pushCommands)("asks for %s", (command) => {
+  test.each([...pushCommands, ...deepPushCommands])("asks for %s", (command) => {
     expect(runHook(hook, command)?.permissionDecision).toBe("ask");
   });
 
@@ -62,9 +92,20 @@ describe("Claude Code push guard hook", () => {
     expect(runHook(hook, command)).toBeNull();
   });
 
-  test("fails closed to ask on malformed input", () => {
-    const proc = Bun.spawnSync([resolve(repo, hook)], { stdin: new TextEncoder().encode("not json") });
-    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("ask");
+  test.each(["", "not json", "[]", '{"tool_name":"Bash","tool_input":{"nothing":1}}', '{"tool_name":"Bash","tool_input":{"command":"echo it\'s"}}'])(
+    "fails closed to ask on %p",
+    (input) => {
+      const proc = Bun.spawnSync([resolve(repo, hook)], { stdin: new TextEncoder().encode(input) });
+      expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("ask");
+    },
+  );
+
+  test("fails closed with valid JSON when python3 is not on PATH", () => {
+    const proc = Bun.spawnSync(["/bin/bash", resolve(repo, hook), "deny"], {
+      stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"ls"}}'),
+      env: { PATH: "/nonexistent" },
+    });
+    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
   test("settings register the hook for Bash and keep the literal ask rule", () => {
@@ -121,13 +162,21 @@ describe("Command Code gate guard hook", () => {
   const run = (command: string) => {
     const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
-      env: { ...process.env, GATE_MANAGED: "1" },
+      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py") },
     });
     expect(proc.exitCode).toBe(0);
     return proc.stdout.toString().includes('"permissionDecision":"deny"');
   };
 
-  test.each(pushCommands)("denies %s", (command) => {
+  test("falls back to a coarse deny when the shared helper is missing", () => {
+    const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git push>/dev/null" } })),
+      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
+    });
+    expect(proc.stdout.toString()).toContain('"permissionDecision":"deny"');
+  });
+
+  test.each([...pushCommands, ...deepPushCommands, "git push>/dev/null"])("denies %s", (command) => {
     expect(run(command)).toBe(true);
   });
 
@@ -188,7 +237,7 @@ describe("OpenCode push guard permissions", () => {
 });
 
 describe("Amp push guard", () => {
-  test.each(pushCommands)("blocks %s", (command) => {
+  test.each([...pushCommands, "bash --rcfile -lc -c 'git push'", "bash -o pipefail -c 'git push'"])("blocks %s", (command) => {
     expect(blockedCommandReason(command)).not.toBeNull();
   });
 
@@ -208,11 +257,11 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : null;
   };
 
-  test.each(pushCommands)("denies string command %s", (command) => {
+  test.each([...pushCommands, ...deepPushCommands])("denies string command %s", (command) => {
     expect(run({ command })).toBe("deny");
   });
 
-  test.each(pushCommands)("denies cmd field %s", (command) => {
+  test.each([...pushCommands, ...deepPushCommands])("denies cmd field %s", (command) => {
     expect(run({ cmd: command })).toBe("deny");
   });
 
@@ -221,6 +270,9 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     [["git", "-C", "/tmp/r", "push", "origin"]],
     [["/usr/bin/git", "--no-pager", "push"]],
     [["bash", "-lc", "git -C d push origin main"]],
+    [["bash", "--rcfile", "-lc", "-c", "git push"]],
+    [["env", "-i", "git", "-c", "k=v", "push"]],
+    [["sh", "-c", "eval 'git push'"]],
   ])("denies argv array %p", (argv) => {
     expect(run({ command: argv })).toBe("deny");
   });
@@ -234,8 +286,12 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(run({ command: ["bash", "-lc", "git status"] })).toBeNull();
   });
 
-  test("passes inputs without a command and fails closed to deny on malformed input", () => {
-    expect(run({ path: "x" })).toBeNull();
+  test("passes non-shell tools and fails closed to deny for shell payloads it cannot read", () => {
+    const other = Bun.spawnSync([hook, "deny"], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "apply_patch", tool_input: { input: "x" } })),
+    });
+    expect(other.stdout.toString().trim()).toBe("");
+    expect(run({ path: "x" })).toBe("deny");
     const bad = Bun.spawnSync([hook, "deny"], { stdin: new TextEncoder().encode("not json") });
     expect(JSON.parse(bad.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
