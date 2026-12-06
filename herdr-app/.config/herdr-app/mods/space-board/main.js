@@ -183,11 +183,16 @@ export default class SpaceBoard extends View {
     cx.notify();
   }
 
+  // Every key the board handles is consumed, and a held key repeats nothing: Enter focuses
+  // a terminal, so a repeat must never reach it (it could accept that terminal's prompt).
   key(e, cx) {
     const step = { up: -1, k: -1, down: 1, j: 1 }[e.key];
+    if (!step && !["enter", "escape"].includes(e.key)) return;
+    cx.stop_propagation();
+    if (e.is_held) return;
     if (step) return this.move(step, cx);
     if (e.key === "enter") return this.open(this.current()?.address);
-    if (e.key === "escape") this.hide();
+    this.hide();
   }
 
   hide() {
