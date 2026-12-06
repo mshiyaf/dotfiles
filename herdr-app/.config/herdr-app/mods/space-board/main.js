@@ -184,20 +184,56 @@ export function parseWorktrees(porcelain, mainPath) {
   return worktrees;
 }
 
+const QUOTA_LABELS = [
+  "Claude Work", "Claude Personal", "Codex Work", "Codex Personal",
+  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Cmd GOAT",
+];
+const AGY_QUOTA = { label: "agy", used: null, value: "not read" };
+
+function poolLabel({ agent, account, pool }) {
+  if (agent === "Amp") {
+    return { orbs: "Amp orbs", agent: "Amp agent", credits: "Amp credits", daily: "Amp Free", default: "Amp" }[pool ?? "default"];
+  }
+  if (agent === "CommandCode") return "Cmd GOAT";
+  if (agent === "Claude" || agent === "Codex") {
+    if (account === "work") return `${agent} Work`;
+    if (account === "personal") return `${agent} Personal`;
+    return agent;
+  }
+  return null;
+}
+
+function quotaUnits({ rows, agent, pool }) {
+  if (!Array.isArray(rows)) return null;
+  const notes = rows.map((row) => row?.note).filter((note) => typeof note === "string");
+  for (const note of notes) {
+    if (agent === "Amp" && pool === "orbs") {
+      const hours = note.match(/^(\d+(?:\.\d+)?)\s*h(?:\s+of\b|$)/)?.[1];
+      if (hours) return `${Number(hours)} h`;
+    } else if (agent === "Amp" || agent === "CommandCode") {
+      const credit = note.match(/(?:^|: )\$(\d+(?:\.\d+)?)(?:\s+(?:of|left|credits)\b|$)/)?.[1];
+      if (credit) return `$${Number(credit)}`;
+    }
+  }
+  return null;
+}
+
 function readPools(json) {
   const pools = parseJson(json);
   if (!Array.isArray(pools)) return null;
-  return pools
-    .filter((pool) => typeof pool?.agent === "string" && !/^(antigravity|agy)$/i.test(pool.agent))
-    .map(({ agent, account, pool = "default", left, status, nextResetAt = null }) => {
-      const used = Number.isFinite(left) ? 100 - left : null;
-      return { agent, account, pool, used, status, nextResetAt, tone: quotaTone(used) };
-    });
-}
-
-// Amp has several pools on one account (agent, orbs, credits), so name the pool unless it is the only one.
-export function poolLabel({ agent, account, pool }) {
-  return [agent, account, pool && pool !== "default" ? `· ${pool}` : ""].filter(Boolean).join(" ");
+  const rows = [];
+  for (const pool of pools) {
+    if (!pool || typeof pool.agent !== "string") continue;
+    // Amp's linked subscription names and account are private. Only show its own pools.
+    const label = poolLabel(pool);
+    if (typeof label !== "string") continue;
+    const left = Number.isFinite(pool.left) ? Math.max(0, Math.min(100, pool.left)) : null;
+    const used = left === null ? null : 100 - left;
+    const value = quotaUnits(pool) ?? (left === null ? "unavailable" : `${Math.round(left)}% left`);
+    rows.push({ label, used, value });
+  }
+  const order = (label) => QUOTA_LABELS.includes(label) ? QUOTA_LABELS.indexOf(label) : QUOTA_LABELS.length;
+  return rows.sort((a, b) => order(a.label) - order(b.label));
 }
 
 export function parsePools(json) {
@@ -378,7 +414,7 @@ export async function loadQuota({ exec }) {
   // Through zsh so ~/.zshenv sets PATH: Herdr finds ai-usage but passes the app's own PATH on,
   // and ai-usage's `#!/usr/bin/env bun` needs the mise shims.
   const output = await commandOutput(exec, errors, "zsh", ["-c", "ai-usage --json"], { timeout: QUOTA_TIMEOUT });
-  if (output === null) return { pools: [], errors };
+  if (output === null) return { pools: [], errors: ["ai-usage failed"] };
   const pools = readPools(output);
   if (pools === null) errors.push("ai-usage: invalid quota listing");
   return { pools: pools ?? [], errors };
@@ -411,14 +447,14 @@ export async function loadMachine({ exec }) {
 const SECTIONS = ["Brief", "Workers", "Merge queue"];
 
 // ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
-// Module scope: the last good answer outlives a hide and restore (and a reopened board).
+// Module scope: the last attempt outlives a hide and restore (and a reopened board).
 const QUOTA_TTL = 300000;
 let quotaCache = null; // { at, result }
 let quotaLoad = null;
 function cachedQuota() {
   if (quotaCache && Date.now() - quotaCache.at < QUOTA_TTL) return Promise.resolve(quotaCache.result);
   quotaLoad ??= loadQuota({ exec }).then((result) => {
-    if (!result.errors?.length) quotaCache = { at: Date.now(), result };
+    quotaCache = { at: Date.now(), result };
     return result;
   }).finally(() => { quotaLoad = null; });
   return quotaLoad;
@@ -780,13 +816,8 @@ export default class SpaceBoard extends View {
     return div().h(4).w_full().rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`));
   }
 
-  poolRow(t, p) {
-    const tone = quotaTone(p.used);
-    return v_flex().gap(3)
-      .child(h_flex().gap(6).justify_between()
-        .child(div().text_size(11).truncate().child(poolLabel(p)))
-        .child(div().text_size(11).text_color(t.muted).child(p.used == null ? "-" : `${Math.round(p.used)}%`)))
-      .child(this.bar(t, p.used ?? 0, tone));
+  poolRow(t, pool) {
+    return this.barRow(t, pool.label, pool.used ?? 0, pool.value, quotaTone(pool.used));
   }
 
   barRow(t, label, pct, value, tone = "grey") {
@@ -842,7 +873,8 @@ export default class SpaceBoard extends View {
       false, room == null ? null : `room for ${room} more`));
 
     const quotaNote = this.stateNote(t, this.quota, "No quota data");
-    kids.push(...this.section(t, "Quota", quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p))));
+    const quotaRows = quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p));
+    kids.push(...this.section(t, "Quota used", [...quotaRows, this.poolRow(t, AGY_QUOTA)], false, "ai-usage · 5 min"));
 
     return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)

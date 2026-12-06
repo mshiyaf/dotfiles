@@ -218,23 +218,38 @@ detached
     expect(data.parseWorktrees("", main)).toEqual([]);
   });
 
-  test("reads usage from the binding quota and drops Antigravity", () => {
-    const nextResetAt = 1796570000000;
+  test("shows binding percentages and unit-based quotas without account details from Amp", () => {
     const pools = [
-      { agent: "Codex", account: "personal", pool: "default", rows: [], left: 12, status: "usable", nextResetAt },
-      { agent: "Claude", account: "work", pool: "default", rows: [], left: null, status: "unknown", nextResetAt: null },
-      { agent: "Antigravity", account: "default", pool: "default", rows: [], left: null, status: "unknown", nextResetAt: null },
+      { agent: "Codex", account: "work", pool: "default", rows: [], left: 82 },
+      { agent: "Claude", account: "work", pool: "default", rows: [], left: 18 },
+      { agent: "Claude", account: "personal", pool: "default", rows: [], left: 61 },
+      { agent: "Amp", account: "me@example.com", pool: "chatgpt:plus", rows: [], left: 30 },
+      { agent: "Amp", account: "me@example.com", pool: "claude:max", rows: [], left: 20 },
+      { agent: "Amp", account: "me@example.com", pool: "orbs", rows: [{ note: "620h of 750h a1.small left" }], left: 83 },
+      { agent: "CommandCode", account: "fake-user", pool: "default", rows: [{ note: "$96.00 credits" }], left: 96 },
+      { agent: "Antigravity", account: "default", pool: "default", rows: [], left: null },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
-      { agent: "Codex", account: "personal", pool: "default", used: 88, status: "usable", nextResetAt, tone: "red" },
-      { agent: "Claude", account: "work", pool: "default", used: null, status: "unknown", nextResetAt: null, tone: "grey" },
+      { label: "Claude Work", used: 82, value: "18% left" },
+      { label: "Claude Personal", used: 39, value: "61% left" },
+      { label: "Codex Work", used: 18, value: "82% left" },
+      { label: "Amp orbs", used: 17, value: "620 h" },
+      { label: "Cmd GOAT", used: 4, value: "$96" },
     ]);
     expect(data.parsePools("invalid JSON")).toEqual([]);
   });
 
-  test("names a pool only when it is not the default one", () => {
-    expect(data.poolLabel({ agent: "Codex", account: "personal", pool: "default" })).toBe("Codex personal");
-    expect(data.poolLabel({ agent: "Amp", account: "me", pool: "orbs" })).toBe("Amp me · orbs");
+  test("keeps unknown usage and parses shareless credit and decimal hour notes", () => {
+    const pools = [
+      { agent: "Claude", account: "work", rows: [{ note: "not logged in" }], left: null },
+      { agent: "Amp", account: "private", pool: "credits", rows: [{ note: "$11.25 left" }], left: null },
+      { agent: "Amp", account: "private", pool: "orbs", rows: [{ note: "17.5h of 50h a1.small left" }], left: 35 },
+    ];
+    expect(data.parsePools(JSON.stringify(pools))).toEqual([
+      { label: "Claude Work", used: null, value: "unavailable" },
+      { label: "Amp orbs", used: 65, value: "17.5 h" },
+      { label: "Amp credits", used: null, value: "$11.25" },
+    ]);
   });
 });
 
@@ -394,7 +409,7 @@ describe("space board loaders", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     expect(await data.loadQuota({ exec })).toEqual({
-      pools: [{ agent: "Claude", account: "work", pool: "default", used: 53, status: "usable", nextResetAt: null, tone: "amber" }], errors: [],
+      pools: [{ label: "Claude Work", used: 53, value: "47% left" }], errors: [],
     });
     expect(await data.loadMachine({ exec })).toEqual({
       machine: { totalMb: 4000, availableMb: 2000, load1: 1.11, cpus: null }, errors: [expect.stringContaining("could not run nproc")],
