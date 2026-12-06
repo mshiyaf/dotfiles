@@ -211,6 +211,10 @@ Oh My Pi (`omp`) stays out of the pilot and worker rotation.
 - [x] Fix `make agents-sync` (2026-12-05: AWS folders replaced with links; backups in `~/.local/share/agents-skills-backup-2026-12-05`).
 - [x] Point the Noctalia agents plugin at `hc`.
 - [x] Track `hc` worker templates in the `herdr-core` stow package.
+- [x] Retire tools the coordinator replaced (2026-12-07): `gate` and its skills, `git-wt`/`wt`, `ai-branch-name`, `codex-account-login`, `tmux-agents`.
+- [x] Harness-neutral layout (2026-12-07): shared skills in `agents/skills/`, role prompts in `agents/roles/`, `GATE_MANAGED` renamed to `AGENT_WORKER`.
+- [x] Move the `commit` alias and lazygit's AI commit from OpenCode to `ai-commit` (Pi, DeepSeek V4.1 Flash on OpenCode Go).
+- [ ] Uninstall OpenCode 1.x and 2.x and drop the `opencode` package once nothing uses it.
 
 ## Open questions
 
