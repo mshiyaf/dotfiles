@@ -1,0 +1,150 @@
+"""Herdr Core session reader and focus contract with disposable CLIs."""
+
+import importlib.util
+import json
+import os
+import sys
+import tempfile
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+ROOT = Path(__file__).resolve().parents[1]
+HELPER = ROOT / "noctalia/.config/noctalia/local-plugins/agents/usage.py"
+SPEC = importlib.util.spec_from_file_location("noctalia_agents_usage", HELPER)
+USAGE = importlib.util.module_from_spec(SPEC)
+with patch.dict(os.environ):
+    SPEC.loader.exec_module(USAGE)
+
+TRANSPORT = """import json, os, sys
+from pathlib import Path
+
+root = Path(__file__).parent
+args = sys.argv[1:]
+command = Path(__file__).name
+with (root / 'calls').open('a') as log:
+    log.write(json.dumps([command, *args]) + '\\n')
+responses = json.loads((root / 'responses').read_text())
+key = ' '.join([command, *args])
+if key not in responses:
+    sys.exit(1)
+response = responses[key]
+if isinstance(response, str):
+    print(response)
+else:
+    print(json.dumps(response))
+"""
+
+
+class NoctaliaAgentSessionsTests(unittest.TestCase):
+    def setUp(self):
+        temporary = self.enterContext(tempfile.TemporaryDirectory())
+        self.bin = Path(temporary)
+        self.enterContext(patch.dict(os.environ, {"PATH": temporary}))
+
+    def stub(self, responses, commands=("hc",)):
+        (self.bin / "responses").write_text(json.dumps(responses))
+        for command in commands:
+            executable = self.bin / command
+            executable.write_text(f"#!{sys.executable}\n{TRANSPORT}")
+            executable.chmod(0o755)
+
+    def calls(self):
+        return [json.loads(line) for line in (self.bin / "calls").read_text().splitlines()]
+
+    def test_reads_only_live_agents_and_prioritizes_blocked_sessions(self):
+        def terminal(address, agent, status=None, state="live"):
+            row = {"address": address, "agent": agent, "state": state, "cwd": "/work/demo"}
+            if status is not None:
+                row["status"] = status
+            return row
+
+        terminals = [
+            terminal("t1", "claude-code", "working"),
+            terminal("t2", "codex", "blocked"),
+            terminal("t3", "amp", "done"),
+            terminal("t4", "cmd"),
+            terminal("remote/t5", "agy", "error"),
+            terminal("t6", "opencode", "idle"),
+            terminal("t7", "zsh"),
+            terminal("t8", "codex", "done", state="finished"),
+            terminal("t9", "make"),
+            terminal("t10", "new-agent", "working"),
+        ]
+        cwd = USAGE.HOME / "work/named-project"
+        self.stub({
+            "hc ls --json": {"hidden_finished": 1, "terminals": terminals},
+            "hc get t2": {
+                "state": "live", "foreground": {"cwd": str(cwd)}, "title": "Fix sessions",
+                "labels": {"brief": "noctalia-hc-sessions", "pool": "Personal", "where": "dotfiles / 1"},
+            },
+            "herdr-app status": {"agent": "t2", "focused_pane": "p2"},
+            "herdr-app ls": {"spaces": [{"tabs": [{"terminals": [{"terminal": "t2", "pane": "p2"}]}]}]},
+        }, commands=("hc", "herdr-app"))
+
+        sessions = USAGE.hc_sessions()
+
+        self.assertEqual([(s["address"], s["agent"], s["status"]) for s in sessions], [
+            ("t2", "codex", "blocked"),
+            ("remote/t5", "agy", "waiting"),
+            ("t1", "claude", "working"),
+            ("t10", "new-agent", "working"),
+            ("t4", "commandcode", "idle"),
+            ("t6", "opencode", "idle"),
+            ("t3", "amp", "done"),
+        ])
+        self.assertEqual(sessions[0], {
+            "address": "t2", "agent": "codex", "status": "blocked", "paneId": "p2", "focused": True,
+            "project": "named-project", "cwd": "~/work/named-project", "title": "Fix sessions",
+            "brief": "noctalia-hc-sessions", "pool": "Personal",
+        })
+        self.assertNotIn("brief", sessions[1])
+        self.assertNotIn("pool", sessions[1])
+        for address in ("t7", "t8", "t9"):
+            self.assertNotIn(["hc", "get", address], self.calls())
+
+    def test_missing_hc_is_empty(self):
+        self.assertEqual(USAGE.hc_sessions(), [])
+
+    def test_failed_hc_is_empty(self):
+        self.stub({})
+        self.assertEqual(USAGE.hc_sessions(), [])
+
+    def test_invalid_json_or_structure_is_empty(self):
+        for response in ("not json", {"terminals": [None, "bad row", {"state": "live"}]}):
+            with self.subTest(response=response):
+                self.stub({"hc ls --json": response})
+                self.assertEqual(USAGE.hc_sessions(), [])
+
+    def test_focus_uses_the_address_then_raises_the_app(self):
+        self.stub({
+            "herdr-app do agent.focus --terminal remote/t5": {},
+            "niri msg -j windows": [{"app_id": "other-app", "id": 9}, {"app_id": "herdr-app", "id": 17}],
+            "niri msg action focus-window --id 17": {},
+        }, commands=("herdr-app", "niri"))
+
+        with patch.object(sys, "argv", [str(HELPER), "focus", "remote/t5"]):
+            self.assertEqual(USAGE.main(), 0)
+
+        self.assertEqual(self.calls(), [
+            ["herdr-app", "do", "agent.focus", "--terminal", "remote/t5"],
+            ["niri", "msg", "-j", "windows"],
+            ["niri", "msg", "action", "focus-window", "--id", "17"],
+        ])
+
+    def test_focus_peeks_at_a_terminal_outside_the_layout(self):
+        self.stub({
+            "herdr-app do terminal.peek --terminal t6": {},
+        }, commands=("herdr-app",))
+
+        self.assertEqual(USAGE.focus("t6"), 0)
+
+        self.assertEqual(self.calls(), [
+            ["herdr-app", "do", "agent.focus", "--terminal", "t6"],
+            ["herdr-app", "do", "pane.focus", "--terminal", "t6"],
+            ["herdr-app", "do", "terminal.peek", "--terminal", "t6"],
+        ])
+
+
+if __name__ == "__main__":
+    unittest.main()

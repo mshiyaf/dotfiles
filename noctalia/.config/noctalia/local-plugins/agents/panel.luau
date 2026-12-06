@@ -369,9 +369,9 @@ local function sessionsSection(sessions)
       muted(`{#sessions} open · {working} working`),
     }),
   }
-  for i, s in ipairs(sessions) do
+  for _, s in ipairs(sessions) do
     table.insert(rows, ui.row({
-      key = `session-{s.paneId ~= "" and s.paneId or tostring(i)}`,
+      key = `session-{s.address}`,
       gap = 10,
       padding = 8,
       radius = 8,
@@ -379,7 +379,7 @@ local function sessionsSection(sessions)
       fill = s.focused and "surface_variant/0.8" or "surface_variant/0.35",
       onClick = function()
         panel.close()
-        noctalia.runAsync({ python(), `{noctalia.pluginDir()}/usage.py`, "focus", s.paneId })
+        noctalia.runAsync({ python(), `{noctalia.pluginDir()}/usage.py`, "focus", s.address })
       end,
     }, {
       ui.box({ width = 8, height = 8, radius = 4, fill = STATUS_COLOR[s.status] or "on_surface_variant" }),
@@ -387,6 +387,7 @@ local function sessionsSection(sessions)
       ui.column({ gap = 1, flexGrow = 1 }, {
         ui.label({ text = s.project ~= "" and s.project or s.cwd, fontWeight = "semibold", maxLines = 1 }),
         muted(s.title ~= "" and s.title or s.cwd, { fontSize = 11, maxLines = 1 }),
+        s.brief and s.brief ~= "" and muted(s.brief, { fontSize = 11, maxLines = 1 }) or nil,
       }),
       muted(s.status, { fontSize = 11 }),
     }))

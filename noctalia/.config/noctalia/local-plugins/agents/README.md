@@ -15,7 +15,9 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - Amp plan budget and credits, and Command Code windows, credits, and renewal.
 - Amp model routing: each linked ChatGPT subscription with its Codex usage, and buttons to hand GPT models to Amp's own plan or back.
   With auto-failover on, a used-up link is deactivated and restored when its window resets; a manual choice pauses that until then.
-- Live sessions from herdr with their status; clicking one focuses the pane and raises its terminal window.
+- Live Herdr Core agent sessions with their status and brief label when set.
+  Blocked sessions appear first.
+  Clicking a session brings its terminal into view in Herdr and raises the app window in niri.
 - `+` opens the agent command in a terminal.
 - The panel floats near the bar icon, like the control center.
 
@@ -26,7 +28,8 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - Claude limits and limit resets from `api.anthropic.com/api/oauth/usage` (sent with Claude Code's User-Agent, since reset offers are gated on it); Codex limits and reset credits from `chatgpt.com/backend-api/wham/*`.
 - Amp from `amp usage`; Command Code from `api.commandcode.ai/alpha/billing/*`.
 - Tokens today from `~/.claude/projects` and `~/.codex/sessions`, with a per-file cache.
-- Sessions from `herdr agent list`.
+- Live agent terminals from `hc ls --json`, with titles and `brief` and `pool` labels from `hc get`.
+  `herdr-app` supplies pane and focus information and selects the terminal when clicked.
 
 The live login of each CLI is never refreshed or rewritten here.
 Inactive saved profiles are refreshed when expired, under the same lock `ai-account` takes, so a background refresh cannot race a switch.

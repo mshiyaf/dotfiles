@@ -2,7 +2,7 @@
 """Coding-agent usage, accounts, and live sessions as one JSON document.
 
   usage.py collect '<json config>'   print the snapshot
-  usage.py focus <herdr-pane-id>     focus an agent pane and raise its terminal window
+  usage.py focus <hc-address>        show an agent terminal and raise the Herdr app
 
 Config keys: cache_dir, force, api_min_age, codex_home, account_home.
 
@@ -716,59 +716,129 @@ def commandcode_usage(ctx) -> dict | None:
     return result
 
 
-# ── Live sessions (herdr) ────────────────────────────────────────────────────
+# ── Live sessions (Herdr Core) ────────────────────────────────────────────────
 
 
-def herdr_sessions() -> list:
-    if not shutil.which("herdr"):
-        return []
+HC_AGENT_ALIASES = {"claude-code": "claude", "cmd": "commandcode", "command-code": "commandcode"}
+# Some known agents do not send status reports (for example, Command Code).
+HC_AGENTS = {
+    "claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
+    "gemini", "gemini-cli", "kimi", "kimi-code",
+}
+HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "waiting"}
+SESSION_ORDER = {"blocked": 0, "waiting": 1, "working": 2, "idle": 3, "done": 4}
+
+
+def local_output(*args: str) -> str | None:
     try:
-        out = subprocess.run(["herdr", "agent", "list"], capture_output=True, text=True, timeout=5).stdout
-        agents = json.loads(out)["result"]["agents"]
-    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, TypeError):
+        return subprocess.run(args, capture_output=True, text=True, timeout=5, check=True).stdout
+    except (OSError, subprocess.SubprocessError, ValueError):
+        return None
+
+
+def local_json(*args: str):
+    output = local_output(*args)
+    if output is not None:
+        try:
+            return json.loads(output)
+        except (ValueError, RecursionError):
+            pass
+    return None
+
+
+def herdr_app_panes(layout) -> dict:
+    try:
+        return {
+            terminal["terminal"]: terminal["pane"]
+            for space in layout["spaces"]
+            for tab in space["tabs"]
+            for terminal in tab["terminals"]
+            if isinstance(terminal["terminal"], str) and isinstance(terminal["pane"], str)
+        }
+    except (KeyError, TypeError):
+        return {}
+
+
+def hc_sessions() -> list:
+    listing = local_json("hc", "ls", "--json")
+    if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):
         return []
+
+    agents = []
+    for row in listing["terminals"]:
+        if not isinstance(row, dict) or row.get("state") != "live":
+            continue
+        address, agent, status = row.get("address"), row.get("agent"), row.get("status")
+        if not isinstance(address, str) or not address or not isinstance(agent, str) or not agent:
+            continue
+        agent = HC_AGENT_ALIASES.get(agent, agent)
+        status = HC_STATUS.get(status) if isinstance(status, str) else None
+        # Status reports identify agents beyond the known CLI names.
+        if status or agent in HC_AGENTS:
+            agents.append((address, agent, status or "idle", row))
+
+    if not agents:
+        return []
+
+    # Query live agents in parallel for labels and titles omitted from the listing.
+    with ThreadPoolExecutor(max_workers=8) as pool:
+        layout = pool.submit(local_json, "herdr-app", "ls")
+        app_status = pool.submit(local_json, "herdr-app", "status")
+        details = [pool.submit(local_json, "hc", "get", address) for address, _, _, _ in agents]
+    panes = herdr_app_panes(layout.result())
+    current = app_status.result()
+    current = current if isinstance(current, dict) else {}
+
     sessions = []
-    for a in agents:
-        cwd = a.get("foreground_cwd") or a.get("cwd") or ""
-        sessions.append({
-            "agent": a.get("agent") or "",
-            "title": a.get("terminal_title_stripped") or "",
-            "project": Path(cwd).name if cwd else "",
-            "cwd": cwd.replace(str(HOME), "~", 1),
-            "status": a.get("agent_status") or "",
-            "paneId": a.get("pane_id") or "",
-            "focused": a.get("focused") is True,
-        })
-    order = {"working": 0, "blocked": 1, "waiting": 1, "idle": 2}
-    sessions.sort(key=lambda s: (order.get(s["status"], 3), s["project"]))
+    for (address, agent, status, row), future in zip(agents, details):
+        detail = future.result()
+        detail = detail if isinstance(detail, dict) else {}
+        if detail.get("state") == "finished":
+            continue
+        foreground = detail.get("foreground")
+        cwd = foreground.get("cwd") if isinstance(foreground, dict) else None
+        if not isinstance(cwd, str) or not cwd:
+            cwd = row.get("cwd")
+        cwd = cwd if isinstance(cwd, str) else ""
+        title = detail.get("title") or row.get("name")
+        pane_id = panes.get(address, "")
+        display_cwd = cwd
+        home = str(HOME)
+        if cwd == home or cwd.startswith(home + "/"):
+            display_cwd = "~" + cwd[len(home):]
+        session = {
+            "address": address,
+            "agent": agent,
+            "title": title if isinstance(title, str) else "",
+            "project": Path(cwd).name,
+            "cwd": display_cwd,
+            "status": status,
+            "paneId": pane_id,
+            "focused": current.get("agent") == address or bool(
+                not current.get("agent") and pane_id and current.get("focused_pane") == pane_id
+            ),
+        }
+        labels = detail.get("labels")
+        if isinstance(labels, dict):
+            for key in ("brief", "pool"):
+                if isinstance(labels.get(key), str):
+                    session[key] = labels[key]
+        sessions.append(session)
+    sessions.sort(key=lambda s: (SESSION_ORDER[s["status"]], s["project"]))
     return sessions
 
 
-def focus(pane_id: str) -> int:
-    subprocess.run(["herdr", "agent", "focus", pane_id], capture_output=True, timeout=5)
-    # Raise the terminal window that hosts a herdr client.
-    try:
-        windows = json.loads(subprocess.run(["niri", "msg", "-j", "windows"], capture_output=True, text=True, timeout=5).stdout)
-    except (OSError, subprocess.TimeoutExpired, ValueError):
-        return 0
-    by_pid = {w.get("pid"): w.get("id") for w in windows}
-    for proc in Path("/proc").iterdir():
-        if not proc.name.isdigit():
-            continue
-        try:
-            argv = (proc / "cmdline").read_bytes().split(b"\0")
-        except OSError:
-            continue
-        if not argv or Path(argv[0].decode(errors="replace")).name != "herdr" or b"server" in argv[1:2]:
-            continue
-        pid = int(proc.name)
-        for _ in range(8):  # walk up to the terminal emulator
-            if pid in by_pid:
-                subprocess.run(["niri", "msg", "action", "focus-window", "--id", str(by_pid[pid])], capture_output=True, timeout=5)
-                return 0
-            try:
-                pid = int((Path("/proc") / str(pid) / "stat").read_text().rsplit(")", 1)[1].split()[1])
-            except (OSError, IndexError, ValueError):
+def focus(address: str) -> int:
+    # Agents can live outside the app's layout or lack status reporting.
+    for command in ("agent.focus", "pane.focus", "terminal.peek"):
+        if local_output("herdr-app", "do", command, "--terminal", address) is not None:
+            break
+
+    windows = local_json("niri", "msg", "-j", "windows")
+    if isinstance(windows, list):
+        for window in windows:
+            if isinstance(window, dict) and window.get("app_id") == "herdr-app" and isinstance(window.get("id"), int):
+                local_output("niri", "msg", "action", "focus-window", "--id", str(window["id"]))
                 break
     return 0
 
@@ -806,7 +876,7 @@ def collect(cfg: dict) -> dict:
         codex_f = [pool.submit(codex_account, ctx, a, log_limits) for a in codex_accts] if ctx.codex_home.is_dir() else []
         amp_f = pool.submit(amp_usage, ctx)
         cc_f = pool.submit(commandcode_usage, ctx)
-        sessions_f = pool.submit(herdr_sessions)
+        sessions_f = pool.submit(hc_sessions)
         snapshot = {
             "generatedAt": now(),
             "tokensToday": {"total": claude_tokens + codex_tokens, "claude": claude_tokens, "codex": codex_tokens},

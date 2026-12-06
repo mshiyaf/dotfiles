@@ -204,7 +204,7 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 - [x] Retire `crew` and remove its CLI, integrations, and tests.
 - [x] Fix `make agents-sync` (2026-12-05: AWS folders replaced with links; backups in `~/.local/share/agents-skills-backup-2026-12-05`).
-- [ ] Point the Noctalia agents plugin at `hc`.
+- [x] Point the Noctalia agents plugin at `hc`.
 - [x] Track `hc` worker templates in the `herdr-core` stow package.
 
 ## Open questions

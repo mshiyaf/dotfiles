@@ -29,4 +29,4 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Never with a Claude login: an API key or the ChatGPT sign-in only.
 - [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
   Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
-- [ ] Update the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`) to read live sessions from `hc` instead of `herdr agent list`.
+- [x] Read live sessions from `hc` in the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`).
