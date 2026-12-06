@@ -1,0 +1,35 @@
+{
+  "hooks": {
+    "SessionStart": [
+      {
+        "hooks": [
+          {
+            "command": "if [ -n \"${HC_TERMINAL_ID:-}\" ]; then python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py hook codex; fi",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      },
+      {
+        "hooks": [
+          {
+            "command": "bash '/home/mshiyaf/.codex/herdr-agent-state.sh' session",
+            "timeout": 10,
+            "type": "command"
+          }
+        ]
+      }
+    ],
+    "PreToolUse": [
+      {
+        "hooks": [
+          {
+            "type": "command",
+            "command": "~/.claude/hooks/push-guard.sh deny",
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

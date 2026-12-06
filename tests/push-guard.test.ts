@@ -196,3 +196,57 @@ describe("Amp push guard", () => {
     expect(blockedCommandReason(command)).toBeNull();
   });
 });
+
+describe("Codex push guard hook (deny under --yolo)", () => {
+  const hook = resolve(repo, "agents/.claude/hooks/push-guard.sh");
+  const run = (toolInput: unknown) => {
+    const proc = Bun.spawnSync([hook, "deny"], {
+      stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", tool_input: toolInput })),
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString().trim();
+    return out ? JSON.parse(out).hookSpecificOutput.permissionDecision : null;
+  };
+
+  test.each(pushCommands)("denies string command %s", (command) => {
+    expect(run({ command })).toBe("deny");
+  });
+
+  test.each(pushCommands)("denies cmd field %s", (command) => {
+    expect(run({ cmd: command })).toBe("deny");
+  });
+
+  test.each([
+    [["git", "push"]],
+    [["git", "-C", "/tmp/r", "push", "origin"]],
+    [["/usr/bin/git", "--no-pager", "push"]],
+    [["bash", "-lc", "git -C d push origin main"]],
+  ])("denies argv array %p", (argv) => {
+    expect(run({ command: argv })).toBe("deny");
+  });
+
+  test.each([...safeCommands, ...quotedPushText])("passes %s", (command) => {
+    expect(run({ command })).toBeNull();
+  });
+
+  test("passes argv arrays that are not pushes", () => {
+    expect(run({ command: ["git", "stash", "push"] })).toBeNull();
+    expect(run({ command: ["bash", "-lc", "git status"] })).toBeNull();
+  });
+
+  test("passes inputs without a command and fails closed to deny on malformed input", () => {
+    expect(run({ path: "x" })).toBeNull();
+    const bad = Bun.spawnSync([hook, "deny"], { stdin: new TextEncoder().encode("not json") });
+    expect(JSON.parse(bad.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  test("hooks.json keeps both SessionStart entries and adds the deny hook", () => {
+    const live = JSON.parse(require("node:fs").readFileSync(resolve(repo, "agents/.codex/hooks.json"), "utf8"));
+    const cmds = live.hooks.SessionStart.flatMap((e: any) => e.hooks.map((h: any) => h.command));
+    expect(cmds).toEqual([
+      'if [ -n "${HC_TERMINAL_ID:-}" ]; then python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py hook codex; fi',
+      "bash '/home/mshiyaf/.codex/herdr-agent-state.sh' session",
+    ]);
+    expect(live.hooks.PreToolUse[0].hooks[0].command).toBe("~/.claude/hooks/push-guard.sh deny");
+  });
+});
