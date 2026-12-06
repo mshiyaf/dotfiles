@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, focused, props, closeOverlay, theme } from "herdr";
+import { exec, readTextFile, focused, props, closeOverlay, run, theme } from "herdr";
 import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
 
 const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
@@ -29,6 +29,7 @@ export default class SpaceBoard extends View {
     this.queue = fresh([]);
     this.machine = fresh(null);
     this.quota = fresh([]);
+    this.selected = null; // address of the worker row the keyboard is on
     this.handle = cx.focus_handle();
     this.handle.focus();
     this.loadAll(cx);
@@ -57,6 +58,32 @@ export default class SpaceBoard extends View {
 
   setSection(key, rows, errors) {
     this[key] = { loaded: true, rows, error: rows?.length || !errors?.length ? null : errors[0] };
+  }
+
+  // Opens the worker's terminal. It never types into it: a prompt is answered there, not here.
+  open(address) {
+    if (address) run("agent.focus", { terminal: address });
+  }
+
+  // The row the keyboard is on: the selected worker, else the first.
+  current() {
+    const rows = this.workers.rows;
+    return rows.find((w) => w.address === this.selected) ?? rows[0] ?? null;
+  }
+
+  move(step, cx) {
+    const rows = this.workers.rows;
+    if (!rows.length) return;
+    const i = Math.max(0, rows.findIndex((w) => w.address === this.current()?.address));
+    this.selected = rows[Math.min(rows.length - 1, Math.max(0, i + step))].address;
+    cx.notify();
+  }
+
+  key(e, cx) {
+    const step = { up: -1, k: -1, down: 1, j: 1 }[e.key];
+    if (step) return this.move(step, cx);
+    if (e.key === "enter") return this.open(this.current()?.address);
+    if (e.key === "escape") this.hide();
   }
 
   hide() {
@@ -106,17 +133,21 @@ export default class SpaceBoard extends View {
     return t.dim;
   }
 
-  workerRow(t, w) {
+  workerRow(t, w, selected) {
     const color = this.workerColor(t, w);
     const state = needsYou(w) ? "needs you" : isReviewer(w) && stateOf(w) === "working" ? "reviewing" : stateOf(w);
     return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).rounded(3)
-      .when(needsYou(w), (el) => el.bg(tint(t.blocked, "22")))
+      .on_click(() => this.open(w.address))
+      .when(selected && !needsYou(w), (el) => el.bg(t.selected))
+      .when(needsYou(w), (el) => el.bg(tint(t.blocked, selected ? "40" : "22")))
       .child(h_flex().gap(6).items_center()
         .child(div().text_size(11).text_color(t.muted).child(w.address))
         .child(div().text_size(12).flex_1().truncate().child(w.agent ?? ""))
         .child(div().text_size(11).text_color(t.dim).child(w.pool ?? ""))
         .child(div().text_size(11).text_color(color).child(state)))
-      .when(w.brief, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(w.brief)));
+      .when(w.brief, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(w.brief)))
+      .when(needsYou(w) && w.prompt, (el) => el.child(div().text_size(11).text_color(t.foreground).child(w.prompt)))
+      .when(needsYou(w), (el) => el.child(div().text_size(10).text_color(t.blocked).child("Enter to open")));
   }
 
   verdict(t, review) {
@@ -166,7 +197,7 @@ export default class SpaceBoard extends View {
     body.push(this.section(t, SECTIONS[0], briefNote ? [briefNote] : this.briefs.rows.map((b) => this.briefBlock(t, b))));
 
     const workerNote = this.stateNote(t, this.workers, "No workers in this repo");
-    body.push(this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w))));
+    body.push(this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address))));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
     body.push(this.section(t, SECTIONS[2], queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q))));
@@ -181,7 +212,7 @@ export default class SpaceBoard extends View {
     const spaced = body.flatMap((s, i) => (i ? [this.divider(t), s] : [s]));
     return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
-      .on_key_down((e, _cx) => { if (e.key === "escape") this.hide(); })
+      .on_key_down((e, cx) => this.key(e, cx))
       .child(div().id("space-board-scroll").flex_1().overflow_y_scrollbar().children(spaced));
   }
 }
