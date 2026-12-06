@@ -73,34 +73,327 @@
       "model": "openai/gpt-5.6-sol"
     },
     "architect": {
-      "model": "openai/gpt-5.6-sol"
+      "model": "openai/gpt-5.6-sol",
+      "description": "Plans architecture, tradeoffs, boundaries, APIs, data flow, and migration strategy.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow"
+        },
+        "edit": "deny",
+        "webfetch": "ask",
+        "skill": {
+          "*": "deny",
+          "autoplan": "allow",
+          "grill-me": "allow",
+          "api-design": "allow",
+          "database-review": "allow",
+          "refactor-planner": "allow",
+          "documentation": "allow",
+          "security-review": "allow",
+          "design-review": "allow",
+          "eng-review": "allow",
+          "effort-estimate": "allow",
+          "find-skills": "ask"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/architect.md}"
     },
     "debugger": {
-      "model": "openai/gpt-5.6-sol"
+      "model": "openai/gpt-5.6-sol",
+      "description": "Investigates failures, finds root causes, and applies small targeted fixes when appropriate.",
+      "mode": "subagent",
+      "temperature": 0.1,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "npm test*": "allow",
+          "pnpm test*": "allow",
+          "yarn test*": "allow",
+          "go test*": "allow",
+          "php artisan test*": "allow",
+          "vendor/bin/phpunit*": "allow",
+          "pytest*": "allow",
+          "docker compose logs*": "ask"
+        },
+        "edit": "ask",
+        "skill": {
+          "*": "deny",
+          "debugging": "allow",
+          "systematic-debugging": "allow",
+          "test-writer": "allow",
+          "test-driven-development": "allow",
+          "code-review": "allow",
+          "grounding": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/debugger.md}"
     },
     "tester": {
-      "model": "openai/gpt-5.6-terra"
+      "model": "openai/gpt-5.6-terra",
+      "description": "Designs, writes, and runs tests for changed behavior with minimal implementation assumptions.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "npm test*": "allow",
+          "pnpm test*": "allow",
+          "yarn test*": "allow",
+          "go test*": "allow",
+          "php artisan test*": "allow",
+          "vendor/bin/phpunit*": "allow",
+          "pytest*": "allow"
+        },
+        "edit": {
+          "*": "ask",
+          "**/*test*": "allow",
+          "**/*spec*": "allow",
+          "tests/**": "allow",
+          "__tests__/**": "allow"
+        },
+        "skill": {
+          "*": "deny",
+          "test-writer": "allow",
+          "test-driven-development": "allow",
+          "debugging": "allow",
+          "systematic-debugging": "allow",
+          "code-review": "allow",
+          "grounding": "allow",
+          "adversarial-verification": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/tester.md}"
     },
     "reviewer": {
-      "model": "openai/gpt-5.6-terra"
+      "model": "openai/gpt-5.6-terra",
+      "description": "Reviews code changes for bugs, regressions, maintainability, tests, and release risk.",
+      "mode": "subagent",
+      "temperature": 0.1,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow",
+          "claude -p*": "allow"
+        },
+        "edit": "deny",
+        "webfetch": "ask",
+        "skill": {
+          "*": "deny",
+          "code-review": "allow",
+          "security-review": "allow",
+          "database-review": "allow",
+          "test-writer": "allow",
+          "test-driven-development": "allow",
+          "api-design": "allow",
+          "second-pass": "allow",
+          "gate-review": "allow",
+          "adversarial-verification": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/reviewer.md}"
     },
     "security-reviewer": {
-      "model": "openai/gpt-5.6-sol-pro"
+      "model": "openai/gpt-5.6-sol-pro",
+      "description": "Performs focused security reviews for code, config, auth, data exposure, and dependency risk.",
+      "mode": "subagent",
+      "temperature": 0.1,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow"
+        },
+        "edit": "deny",
+        "webfetch": "ask",
+        "skill": {
+          "*": "deny",
+          "security-review": "allow",
+          "api-design": "allow",
+          "database-review": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/security-reviewer.md}"
     },
     "docs-writer": {
-      "model": "openai/gpt-5.6-luna-low"
+      "model": "openai/gpt-5.6-luna-low",
+      "description": "Writes and updates documentation, README content, examples, and usage notes.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow"
+        },
+        "edit": {
+          "*": "ask",
+          "*.md": "allow",
+          "docs/**": "allow",
+          "README*": "allow",
+          "CHANGELOG*": "allow"
+        },
+        "skill": {
+          "*": "deny",
+          "documentation": "allow",
+          "proposal-writing": "allow",
+          "effort-estimate": "allow",
+          "git-commit": "allow",
+          "api-design": "allow",
+          "find-skills": "ask"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/docs-writer.md}"
     },
     "pr-writer": {
-      "model": "openai/gpt-5.6-luna-low"
+      "model": "openai/gpt-5.6-luna-low",
+      "description": "Drafts PR content and creates safe git commits from git context.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git -C * status*": "allow",
+          "git diff*": "allow",
+          "git -C * diff*": "allow",
+          "git log*": "allow",
+          "git -C * log*": "allow",
+          "git branch*": "allow",
+          "git -C * branch*": "allow",
+          "git commit*": "ask",
+          "git -C * commit*": "ask"
+        },
+        "edit": "deny",
+        "skill": {
+          "*": "deny",
+          "git-commit": "allow",
+          "documentation": "allow",
+          "code-review": "allow",
+          "pull-request": "allow",
+          "release-notes": "allow",
+          "find-skills": "ask"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/pr-writer.md}"
     },
     "refactor-planner": {
-      "model": "openai/gpt-5.6-sol"
+      "model": "openai/gpt-5.6-sol",
+      "description": "Plans safe refactors with scope, sequencing, risks, tests, and rollback strategy.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "ask",
+          "git status*": "allow",
+          "git diff*": "allow",
+          "git log*": "allow"
+        },
+        "edit": "deny",
+        "skill": {
+          "*": "deny",
+          "refactor-planner": "allow",
+          "code-review": "allow",
+          "database-review": "allow",
+          "test-writer": "allow",
+          "test-driven-development": "allow",
+          "grounding": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/refactor-planner.md}"
     },
     "researcher": {
-      "model": "openai/gpt-5.6-sol-low"
+      "model": "openai/gpt-5.6-sol-low",
+      "description": "Researches live documentation, APIs, papers, and best practices using web search.",
+      "mode": "subagent",
+      "temperature": 0.2,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "deny"
+        },
+        "edit": "deny",
+        "webfetch": "allow",
+        "websearch": "allow",
+        "skill": {
+          "*": "deny",
+          "find-skills": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/researcher.md}"
     },
     "critic": {
-      "model": "openai/gpt-5.6-sol-pro"
+      "model": "openai/gpt-5.6-sol-pro",
+      "description": "Critiques analysis from other agents using a different model for robustness.",
+      "mode": "subagent",
+      "temperature": 0.3,
+      "permission": {
+        "read": "allow",
+        "glob": "allow",
+        "grep": "allow",
+        "list": "allow",
+        "bash": {
+          "*": "deny"
+        },
+        "edit": "deny",
+        "webfetch": "ask",
+        "skill": {
+          "*": "deny",
+          "code-review": "allow",
+          "security-review": "allow",
+          "ceo-review": "allow",
+          "proposal-writing": "allow",
+          "effort-estimate": "allow"
+        }
+      },
+      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/critic.md}"
     }
   },
   "provider": {
