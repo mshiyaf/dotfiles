@@ -11,7 +11,7 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Decided (2026-12-03): no main Claude above the spaces; the user talks to each space's coordinator directly and switches spaces to move between projects.
   Decided (2026-12-03): every implementer gets its own git worktree and branch; the coordinator reviews and merges each branch.
   Decided (2026-12-03): the coordinator is always Claude.
-  Phase 0 and Phase 1 done (gates passed 2026-12-06); Phase 2 next: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts (rollout in the plan doc).
+  Phase 0 and Phase 1 done (gates passed 2026-12-06); Phase 2 features all built (2026-12-07): resource gate, reviewer worker, space board, Noctalia alert, push guard; next the two-week gate (rollout in the plan doc).
   Workers can be Claude (2 accounts), Codex (2 accounts) or Amp, chosen by remaining quota (`ai-usage --json`); model and effort are chosen by task complexity.
   Decided (2026-12-03): `ai-account switch` sets one login per tool for the whole machine, so second accounts run as native workers through a login-folder launcher, not through Amp.
   Hard requirement: every session, from any account, resumes from any terminal with plain `claude --resume` / `codex resume`.

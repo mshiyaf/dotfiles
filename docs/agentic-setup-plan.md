@@ -151,7 +151,8 @@ Data:
 - Merge queue: worktrees and reviewer reports, every 10 s.
 - Quota and resources: `ai-usage --json` every 5 minutes (agy excluded), plus free memory and load.
 - Worker strip under the coordinator: worker tabs plus `hc read --lines 6` on the selected one; Tab cycles, Enter opens a split, Esc hides it.
-- Toggle with `Ctrl+Shift+B`; it pauses polling while the window is hidden.
+- Toggle the board with `Ctrl+Shift+A` (`Ctrl+B a`) and the strip with `Ctrl+Shift+U` (`Ctrl+B u`); both pause polling while hidden.
+  `Ctrl+Shift+B` stays the sidebar toggle.
   `Ctrl+Shift+D` stays the overview across spaces.
 
 ## Review and artifacts
@@ -222,6 +223,9 @@ Each phase starts only after the one before works in daily use.
    Gate passed 2026-12-06 on two real tasks (Noctalia sessions on `hc`, then its review follow-ups): workers resumed from briefs alone, a worker killed mid-task was replaced by a fresh one that continued from the brief's Progress lines, and a fix round ran from the brief alone.
    Lessons: briefs with numbered items, one commit per item and a Progress line after each make recovery reliable; `reviewer-codex` must not run tests in its read-only sandbox and reports in its final message if `hc send` fails.
 3. Phase 2, now: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts.
-   Gate: two weeks without lost approvals or overlapping writes.
+   Built 2026-12-06: resource gate, reviewer worker, space board (board column, worker strip, Claude pane header).
+   Built 2026-12-07: Noctalia "needs you" alert and a push guard every worker shares (a git-level block in the templates plus a PreToolUse hook), run as two workers on different pools at once.
+   All Phase 2 features are built.
+   Gate (a testing period after the features, not feature work): two weeks of daily use without lost approvals or overlapping writes.
 4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi.
    Adopt only what saves time; keep the rest as fallbacks.

@@ -161,5 +161,6 @@
       "**Trusted repo**: /home/mshiyaf/dev/github.com/sprdh-repo/zinvos and its origin remote (github.com:sprdh-repo/zinvos.git), private — confidential material is fine here but secrets are never cleared by visibility; the kasicon-mobile, mco-zinvos, and mes-mobile remotes are separate repos under different owners and not covered by this trust",
       "**Org-specific CLIs**: hc, herdr, ai-usage, agy, commandcode, mise (seen repeatedly in this project's usage but not documented — treat as routine tooling, not verified org infra)"
     ]
-  }
+  },
+  "theme": "auto"
 }
