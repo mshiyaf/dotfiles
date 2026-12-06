@@ -1,6 +1,6 @@
 import { div, View } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
-import { checking, exec, focused, layout, nextCommand, panes, run, settings, theme, window } from "herdr";
+import { checking, exec, focused, layout, nextCommand, panes, run, theme, window } from "herdr";
 
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
@@ -143,11 +143,6 @@ export async function loadPreview(exec, address) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(PREVIEW_LINES)]);
   return { lines: output === null ? [] : previewLines(output), error: errors.length > 0 };
-}
-
-function mono(el) {
-  const font = settings()?.font;
-  return el.font_family(typeof font === "string" ? font : "JetBrains Mono");
 }
 
 export function stripVisible(node, windowVisible) {
@@ -298,7 +293,7 @@ export default class WorkerStrip extends View {
     }
   }
 
-  renderTabs(t) {
+  renderTabs(t, monoFont) {
     const tabs = this.workers.map((worker, index) => {
       const selected = worker.address === this.selected;
       const name = worker.name || worker.address;
@@ -317,7 +312,7 @@ export default class WorkerStrip extends View {
           cx.notify();
         })
         .child(div().size(7).rounded(4).flex_none().bg(workerColor(t, state)))
-        .child(worker.name ? label : mono(label));
+        .child(worker.name ? label : label.font_family(monoFont));
     });
     return h_flex().gap(8).items_center().px(8).pt(5).flex_none()
       .child(h_flex().id("worker-tabs").role("tab_list").accessibility_label("Workers").flex_1().min_w(0).items_center().gap(2)
@@ -326,18 +321,21 @@ export default class WorkerStrip extends View {
         .child("Tab next · Enter split · Esc hide"));
   }
 
-  renderPreview(t, worker) {
+  renderPreview(t, monoFont, worker) {
     const header = previewHeader(worker);
     const previewNote = !this.preview ? "Loading…"
       : this.preview.error ? "Could not read worker preview"
       : this.preview.lines.length === 0 ? "No preview yet" : null;
     return v_flex().px(14).pt(4).min_h(0).overflow_hidden()
-      .when(header, (el) => el.child(div().h(17).text_size(11.5).text_color(t.dim).truncate().child(header)))
+      .child(h_flex().h(17).gap(8).justify_between().text_size(11.5)
+        .child(div().min_w(0).truncate().text_color(t.dim).child(header))
+        .when(this.workerError, (el) => el.child(div().max_w("50%").truncate().text_color(t.blocked)
+          .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      .children((this.preview?.lines ?? []).map((line) => mono(h_flex().h(16).flex_none().items_center()
+      .children((this.preview?.lines ?? []).map((line) => h_flex().h(16).flex_none().items_center().font_family(monoFont)
         .child(div().w(20).flex_none().text_color(t.dim).child(String(line.number)))
-        .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.muted).child(line.text)))));
+        .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.muted).child(line.text))));
   }
 
   render(cx) {
@@ -364,12 +362,14 @@ export default class WorkerStrip extends View {
       .on_key_down((event, cx) => this.keyDown(event, cx))
       .on_key_up((event, cx) => this.keyUp(event, cx))
       .child(div().h(1).w_full().flex_none().bg(this.handle.is_focused() ? t.accent : t.border));
-    const note = this.workerError ? "Could not load all worker details"
-      : !space || checking() || this.workers?.length === 0 ? "No workers in this space"
-      : this.workers === null ? "Loading…" : null;
     const worker = this.workers?.find((worker) => worker.address === this.selected);
-    return root.when(worker, (el) => el.child(this.renderTabs(t)).child(this.renderPreview(t, worker)))
-      .when(note, (el) => el.child(div().px(14).py(8).text_size(11)
-      .text_color(this.workerError ? t.blocked : t.dim).child(note)));
+    if (worker) {
+      const monoFont = cx.theme().typography.mono;
+      return root.child(this.renderTabs(t, monoFont)).child(this.renderPreview(t, monoFont, worker));
+    }
+    const note = this.workerError ? "Could not load worker details"
+      : space && !checking() && this.workers === null ? "Loading…" : "No workers in this space";
+    return root.child(div().px(14).py(8).text_size(11)
+      .text_color(this.workerError ? t.blocked : t.dim).child(note));
   }
 }

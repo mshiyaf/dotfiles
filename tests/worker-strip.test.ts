@@ -1,0 +1,169 @@
+import { describe, expect, mock, test } from "bun:test";
+import keys from "../herdr-app/.config/herdr-app/keys.json";
+import workspace from "../herdr-app/.config/herdr-app/layouts/workspace.json";
+import manifest from "../herdr-app/.config/herdr-app/mods/worker-strip/mod.json";
+
+// The mod runs inside Herdr, so stand in for the modules only Herdr provides.
+// Bun shares module mocks across test files, so keep these three lines the same in every mod test.
+mock.module("gpui-kit", () => ({ div: () => {}, PathBuilder: {}, View: class {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
+mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
+
+const strip = await import("../herdr-app/.config/herdr-app/mods/worker-strip/main.js");
+const ok = (stdout: string) => ({ code: 0, stdout, stderr: "" });
+
+test("toggles the hidden strip under the terminals and beside the board", () => {
+  expect(keys.global["ctrl-shift-u"]).toBe("layout.toggle:strip");
+  expect(keys.global["ctrl-b u"]).toBe("layout.toggle:strip");
+  expect(keys.terminal["ctrl-b u"]).toBe("layout.toggle:strip");
+  const work = workspace.children.find(({ id }) => id === "work");
+  const body = work?.children?.find(({ id }) => id === "work-body");
+  const sheet = body?.children?.find(({ id }) => id === "sheet");
+  const terminalArea = sheet?.children?.find(({ id }) => id === "terminal-area");
+  expect(terminalArea).toMatchObject({
+    type: "column",
+    children: [
+      { id: "main", content: { tab: "active" } },
+      { id: "strip", hidden: true, size: { px: 150 }, content: { mod: "worker-strip" } },
+    ],
+  });
+  expect(sheet?.children?.at(-1)?.id).toBe("board");
+  expect(manifest).toMatchObject({ place: "none", focusable: true });
+  expect(strip.stripVisible(workspace, true)).toBe(false);
+});
+
+test("polls only with the strip and window shown", async () => {
+  const shown = { id: "root", children: [{ id: "strip" }] };
+  expect(strip.stripVisible(shown, true)).toBe(true);
+  expect(strip.stripVisible(shown, false)).toBe(false);
+  expect(strip.stripVisible({ ...shown, hidden: true }, true)).toBe(false);
+  expect(strip.stripVisible({ id: "root", children: [{ id: "strip", hidden: true }] }, true)).toBe(false);
+
+  let visible = true;
+  const exec = mock(async () => {
+    visible = false; // The row was hidden while hc ls was in flight.
+    return ok(JSON.stringify({ terminals: [{ address: "t2", state: "live", agent: "codex" }] }));
+  });
+  expect(await strip.loadWorkers({ exec, space: "s1", isCurrent: () => visible }))
+    .toEqual({ workers: [], errors: [] });
+  expect(exec).toHaveBeenCalledTimes(1);
+});
+
+test("stopping cancels the timer and invalidates both requests", () => {
+  const view = new strip.default();
+  const cancel = mock(() => {});
+  Object.assign(view, { timer: { cancel }, workerRequest: {}, previewRequest: {} });
+  view.stop();
+  expect(cancel).toHaveBeenCalledTimes(1);
+  expect(view.timer).toBeNull();
+  expect(view.workerRequest).toBeNull();
+  expect(view.previewRequest).toBeNull();
+});
+
+describe("worker tabs", () => {
+  test("matches the board workers and order in the focused space", async () => {
+    const details = {
+      t1: { agent: "claude", brief: "coordinator" },
+      t2: { agent: "codex", parent: "t1", status: "working" },
+      t3: { agent: "claude-code", parent: "t1", status: "working", template: "reviewer-claude" },
+      t4: { agent: "cmd", brief: "docs", status: "done", name: "docs" },
+      t5: { agent: "agy", parent: "t1", status: "blocked" },
+      t6: { agent: "bash", parent: "t1", status: "working" },
+      t7: { agent: "codex", parent: "t1", status: "working", space: "s2" },
+      t8: { agent: "claude", status: "working" },
+      t9: { agent: "codex", parent: "t1", status: "error" },
+      t10: { agent: "codex", parent: "t1", state: "finished" },
+    };
+    const terminals = Object.entries(details).map(([address, row]) => ({
+      address, state: "state" in row ? row.state : "live", agent: row.agent,
+      status: "status" in row ? row.status : null,
+    }));
+    const exec = mock(async (_command: string, [subcommand, address]: string[]) => {
+      if (subcommand === "ls") return ok(JSON.stringify({ terminals }));
+      const row = details[address as keyof typeof details];
+      const labels = { "herdr.space": "space" in row ? row.space : "s1", brief: "brief" in row ? row.brief : null };
+      return ok(JSON.stringify({ ...row, address, labels, status: "status" in row ? { state: row.status } : null }));
+    });
+
+    const { workers, errors } = await strip.loadWorkers({ exec, space: "s1" });
+    expect(errors).toEqual([]);
+    expect(workers.map((worker) => worker.name || worker.address)).toEqual(["t5", "t9", "t2", "t3", "docs"]);
+    expect(workers.map(strip.workerDisplayState)).toEqual(["blocked", "error", "working", "reviewing", "done"]);
+    expect(exec.mock.calls.map(([, args]) => args).flat()).not.toContain("t6");
+    expect(exec.mock.calls.map(([, args]) => args).flat()).not.toContain("t10");
+  });
+
+  test("uses theme tones for worker states", () => {
+    const theme = { blocked: "red", working: "amber", ansi5: "lilac", done: "green", dim: "grey" };
+    const states = ["blocked", "error", "working", "reviewing", "done", "merged", "idle"];
+    expect(states.map((state) => strip.workerColor(theme, state)))
+      .toEqual(["red", "red", "amber", "lilac", "green", "green", "grey"]);
+  });
+});
+
+describe("worker preview", () => {
+  test("uses the pool, hc turn, and worktree folder in the header", () => {
+    const info = strip.parseHcGet(JSON.stringify({
+      address: "t2", labels: { pool: "codex-work" }, turn: 4,
+      foreground: { cwd: "/home/me/.herdr/worktrees/repo/launcher-core/subfolder" },
+    }));
+    expect(strip.previewHeader({ ...info, cwd: "/home/me/.herdr/worktrees/repo/launcher-core" }))
+      .toBe("codex work · turn 4 · wt/launcher-core");
+    expect(strip.previewHeader({ pool: "agy", turn: 0, cwd: "C:\\worktrees\\repo\\ui-check\\" }))
+      .toBe("agy · turn 0 · wt/ui-check");
+    expect(strip.previewHeader({ pool: null, turn: null, cwd: null })).toBe("");
+  });
+
+  test("strips control sequences and numbers the last six lines, keeping a prompt intact", async () => {
+    const text = "discarded\r\n\x1b[32mWorking\x1b[0m\r\n\r\n" +
+      "\x1b]8;;https://example.test\x1b\\Docs\x1b]8;;\x07\r\n" +
+      "\x1bPmetadata\x1b\\Do you trust the contents of this project?\r\n" +
+      "  \x9b33m❯ Yes, I trust this folder\x9b0m\r\n  No, exit\r\n\r\n";
+    const exec = mock(async () => ok(text));
+
+    expect(await strip.loadPreview(exec, "remote/t4")).toEqual({ error: false, lines: [
+      { number: 1, text: "Working" },
+      { number: 2, text: "" },
+      { number: 3, text: "Docs" },
+      { number: 4, text: "Do you trust the contents of this project?" },
+      { number: 5, text: "  ❯ Yes, I trust this folder" },
+      { number: 6, text: "  No, exit" },
+    ] });
+    expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "6"], { timeout: 2500 });
+  });
+
+  test("distinguishes an empty preview from a failed read", async () => {
+    expect(strip.previewLines("\x1b[0m\n  \n")).toEqual([]);
+    expect(await strip.loadPreview(async () => ({ code: 1, stderr: "gone", stdout: "" }), "t2"))
+      .toEqual({ error: true, lines: [] });
+  });
+});
+
+test("cycles tabs in both directions and opens only on Enter release", () => {
+  const view = new strip.default();
+  const open = mock(() => {});
+  const stop_propagation = mock(() => {});
+  const cx = { stop_propagation, notify() {} };
+  Object.assign(view, {
+    workers: [{ address: "t2" }, { address: "t3" }],
+    selected: "t2",
+    tabsScroll: { scroll_to_item() {} },
+    refreshPreview() {},
+    open,
+  });
+
+  view.keyDown({ key: "tab", keystroke: "shift-tab" }, cx);
+  expect(view.selected).toBe("t3");
+  view.keyDown({ key: "tab", keystroke: "tab", is_held: true }, cx);
+  expect(view.selected).toBe("t3");
+  view.keyDown({ key: "tab", keystroke: "tab" }, cx);
+  expect(view.selected).toBe("t2");
+  view.keyDown({ key: "enter", keystroke: "enter" }, cx);
+  view.keyDown({ key: "enter", keystroke: "enter", is_held: true }, cx);
+  expect(open).not.toHaveBeenCalled();
+  view.keyUp({ key: "enter", keystroke: "enter" }, cx);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledWith("t2");
+  view.keyDown({ key: "tab", keystroke: "ctrl-tab" }, cx);
+  expect(stop_propagation).toHaveBeenCalledTimes(6);
+});
