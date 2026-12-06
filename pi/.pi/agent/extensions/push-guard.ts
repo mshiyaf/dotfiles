@@ -1,9 +1,11 @@
 import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
-import { spawnSync } from "node:child_process";
+import { execFile } from "node:child_process";
 import { homedir } from "node:os";
 import { join } from "node:path";
+import { promisify } from "node:util";
 
 const guardError = { block: true, reason: "push guard: could not check this command" } as const;
+const execGuard = promisify(execFile);
 
 export default function registerPushGuard(pi: ExtensionAPI) {
   if (process.env.GATE_MANAGED !== "1" && process.env.HC_TERMINAL_ID === undefined) return;
@@ -17,22 +19,31 @@ export default function registerPushGuard(pi: ExtensionAPI) {
   }
 
   const hook = join(process.env.HOME || homedir(), ".claude", "hooks", "push-guard.sh");
-  pi.on("tool_call", (event) => {
+  pi.on("tool_call", async (event) => {
     if (event.toolName !== "bash" && event.toolName !== "powershell") return;
     const { command } = event.input;
     if (typeof command !== "string") return guardError;
 
     try {
-      const result = spawnSync(hook, ["deny"], {
+      const payload = JSON.stringify({ tool_name: event.toolName, tool_input: { command } });
+      const result = execGuard(hook, ["deny"], {
         encoding: "utf8",
-        input: JSON.stringify({ tool_name: event.toolName, tool_input: { command } }),
         timeout: 5_000,
         killSignal: "SIGKILL",
       });
-      if (result.error || result.status !== 0 || result.stderr) return guardError;
-      if (result.stdout === "") return;
+      const input = result.child.stdin;
+      let inputFailed = false;
+      input?.on("error", () => {
+        inputFailed = true;
+        result.child.kill("SIGKILL");
+      });
+      input?.end(payload);
 
-      const decision = JSON.parse(result.stdout)?.hookSpecificOutput;
+      const { stdout, stderr } = await result;
+      if (!input || inputFailed || stderr) return guardError;
+      if (stdout === "") return;
+
+      const decision = JSON.parse(stdout)?.hookSpecificOutput;
       if (decision?.permissionDecision !== "deny" || typeof decision.permissionDecisionReason !== "string") {
         return guardError;
       }
