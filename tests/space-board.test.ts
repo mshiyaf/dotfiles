@@ -40,14 +40,14 @@ describe("space board worker and resource parsers", () => {
 
   test("extracts labels, status, and the foreground program from hc get", () => {
     const detail = data.parseHcGet(JSON.stringify({
-      address: "t7", parent: "t2",
+      address: "t7", name: "check", parent: "t2", template: "reviewer-codex", status_ms: 1796570000000,
       labels: { brief: "space-board-data", pool: "codex-personal", "herdr.space": "sp123" },
       status: { state: "blocked", msg: "Approval required" },
       foreground: { name: "codex", cwd: "/home/dev/dotfiles" },
     }));
     expect(detail).toEqual({
-      address: "t7", parent: "t2", brief: "space-board-data", pool: "codex-personal",
-      space: "sp123", status: "blocked", msg: "Approval required", foreground: "codex",
+      address: "t7", name: "check", parent: "t2", template: "reviewer-codex", statusMs: 1796570000000,
+      brief: "space-board-data", pool: "codex-personal", space: "sp123", status: "blocked", msg: "Approval required", foreground: "codex",
     });
     expect(data.parseHcGet("invalid JSON")).toBeNull();
     expect(data.parseHcGet('{"address":"t7"}')).toMatchObject({
@@ -245,71 +245,68 @@ describe("space board loaders", () => {
     expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
   });
 
-  test("includes checkout and worktree subfolders and reads blocked prompts only", async () => {
-    const row = (address: string, agent: string, status: string, cwd: string) => ({
-      address, state: "live", agent, status, where: "dotfiles / 1", cwd,
+  test("scopes workers by space and counts working workers across spaces", async () => {
+    const terminal = (address: string, status: string, space: string, extra = {}) => ({
+      address, state: "live", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
     });
-    const listing = { terminals: [
-      row("t1", "claude-code", "working", `${repo.main}/herdr-app/mods`),
-      row("t2", "codex", "working", `${worktreeRoot}/active/src`),
-      row("t3", "codex", "blocked", `${repo.main}-fork/herdr-app/mods`),
-      row("t4", "mksh", "working", repo.main),
-      row("t5", "codex", "blocked", `${worktreeRoot}-fork/active`),
-      row("t6", "codex", "blocked", `/home/other/.herdr/worktrees/dotfiles/active`),
-      row("t7", "pi", "error", `${worktreeRoot}/review`),
-    ] };
-    const { exec, calls } = stubExec(({ command, args }) => {
-      if (command === "hc" && args[0] === "ls") return JSON.stringify(listing);
-      if (command === "hc" && args[0] === "get") {
-        const detail = {
-          t1: { foreground: { name: "claude" }, status: { state: "working" } },
-          t2: { parent: "t1", foreground: { name: "codex" }, status: { state: "blocked", msg: "Approval" }, labels: {
-            brief: "space-board-data", pool: "codex-personal", "herdr.space": "sp1",
-          } },
-          t7: { foreground: { name: "pi" }, status: { state: "error" } },
-        }[args[1]];
-        if (detail) return JSON.stringify({ address: args[1], ...detail });
-      }
-      if (command === "hc" && args.join(" ") === "read t2 --lines 6") return "\nAllow this command?\n  1. Approve\n";
-      throw new Error(`unexpected invocation: ${command} ${args.join(" ")}`);
+    const terminals = [
+      terminal("t1", "working", "sp1", { labels: { "herdr.space": "sp1", brief: "coordination" } }),
+      terminal("t2", "blocked", "sp1", { parent: "t1", status: { state: "blocked", msg: "Approval required" } }),
+      terminal("t3", "working", "sp2", { parent: "t5", cwd: "/another/repo" }),
+      terminal("t4", "working", "sp1", { parent: "t1", name: "check", template: "reviewer-codex" }),
+      terminal("t5", "done", "sp2"),
+      terminal("t6", "done", "sp1", { labels: { "herdr.space": "sp1", brief: "done", pool: "codex-work" } }),
+      terminal("t7", "working", "sp1"), // neither a child nor a brief worker
+    ];
+    const { exec, calls } = stubExec(({ args }) => {
+      if (args[0] === "ls") return JSON.stringify({ terminals });
+      if (args[0] === "get") return JSON.stringify(terminals.find(({ address }) => address === args[1]));
+      throw new Error(`unexpected invocation: ${args.join(" ")}`);
     });
-    const result = await data.loadWorkers({ exec, repo, home });
+    const result = await data.loadWorkers({ exec, space: "sp1" });
     expect(result.errors).toEqual([]);
-    expect(result.workers.map((worker) => [worker.address, worker.status])).toEqual([
-      ["t2", "blocked"], ["t7", "error"], ["t1", "working"],
+    expect(result.workers.map((worker) => [worker.address, data.workerDisplayState(worker)])).toEqual([
+      ["t2", "blocked"], ["t4", "reviewing"], ["t6", "done"],
     ]);
-    expect(result.workers[0]).toMatchObject({
-      brief: "space-board-data", pool: "codex-personal", space: "sp1", parent: "t1",
-      msg: "Approval", prompt: "Allow this command?\n  1. Approve",
-    });
-    expect(calls.filter(({ args }) => args[0] === "read").map(({ args }) => args)).toEqual([
-      ["read", "t2", "--lines", "6"],
-    ]);
+    expect(result.workers[0]).toMatchObject({ space: "sp1", parent: "t1", msg: "Approval required" });
+    expect(result.workers[1]).toMatchObject({ name: "check", template: "reviewer-codex" });
+    expect(result.counts).toEqual({ here: 3, workingHere: 1, total: 4, workingTotal: 2 });
+    expect(calls.some(({ args }) => args[0] === "read")).toBe(false);
+  });
+
+  test("formats labels and ages for worker rows", () => {
+    expect(data.workerPool("codex-work")).toBe("codex work");
+    expect(data.workerPool("claude-work")).toBe("claude work");
+    expect(data.workerDisplayState({ template: "implementer-codex", brief: "review-docs", status: "working" })).toBe("working");
+    expect(data.statusAge(1_000, 241_000)).toBe("4m");
+    expect(data.statusAge(1_000, 3_601_000)).toBe("1h");
+    expect(data.statusAge(null, 241_000)).toBe("–");
   });
 
   test("returns an empty worker list and an error when hc fails or returns malformed JSON", async () => {
     const failed = stubExec(() => ({ code: 1, stdout: "", stderr: "core unavailable" }));
-    expect(await data.loadWorkers({ exec: failed.exec, repo, home })).toEqual({
-      workers: [], errors: [expect.stringContaining("core unavailable")],
+    expect(await data.loadWorkers({ exec: failed.exec, space: "sp1" })).toEqual({
+      workers: [], counts: null, errors: [expect.stringContaining("core unavailable")],
     });
     const malformed = stubExec(() => "invalid JSON");
-    expect(await data.loadWorkers({ exec: malformed.exec, repo, home })).toEqual({
-      workers: [], errors: [expect.stringContaining("hc ls")],
+    expect(await data.loadWorkers({ exec: malformed.exec, space: "sp1" })).toEqual({
+      workers: [], counts: null, errors: [expect.stringContaining("hc ls")],
     });
   });
 
   test.each([
     { name: "failed", detail: { code: 1, stdout: "", stderr: "terminal unavailable" }, error: "terminal unavailable" },
     { name: "malformed", detail: "invalid JSON", error: "invalid terminal detail" },
-  ])("keeps every worker field after a $name hc get", async ({ detail, error }) => {
+  ])("reports a $name hc get without treating an unknown terminal as a worker", async ({ detail, error }) => {
     const summary = { address: "t7", agent: "codex", where: "dotfiles / 1", status: "working", cwd: repo.main };
     const { exec } = stubExec(({ args }) => {
       if (args[0] === "ls") return JSON.stringify({ terminals: [{ state: "live", ...summary }] });
       if (args.join(" ") === "get t7") return detail;
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
-    expect(await data.loadWorkers({ exec, repo, home })).toEqual({
-      workers: [{ ...summary, brief: null, pool: null, space: null, parent: null, msg: null, foreground: null, prompt: null }],
+    expect(await data.loadWorkers({ exec, space: "sp1" })).toEqual({
+      workers: [],
+      counts: null,
       errors: [expect.stringContaining(error)],
     });
   });

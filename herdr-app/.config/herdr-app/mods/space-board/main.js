@@ -6,7 +6,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import * as herdr from "herdr";
 
-const { exec, readTextFile, watchFolder, window, focused, home, checking, run, theme } = herdr;
+const { exec, readTextFile, watchFolder, window, focused, checking, run, theme } = herdr;
 
 // ---- Data: parsers and loaders (side effects are passed in, so tests run without Herdr) ----
 
@@ -43,7 +43,10 @@ export function parseHcGet(json) {
   if (typeof row?.address !== "string" || !row.address) return null;
   return {
     address: row.address,
+    name: row.name ?? null,
     parent: row.parent ?? null,
+    template: row.template ?? null,
+    statusMs: Number.isFinite(row.status_ms) ? row.status_ms : null,
     brief: row.labels?.brief ?? null,
     pool: row.labels?.pool ?? null,
     space: row.labels?.["herdr.space"] ?? null,
@@ -53,7 +56,7 @@ export function parseHcGet(json) {
   };
 }
 
-export const WORKER_ORDER = Object.freeze({ blocked: 0, error: 1, working: 2, idle: 3, done: 4 });
+export const WORKER_ORDER = Object.freeze({ blocked: 0, error: 1, working: 2, idle: 3, done: 4, merged: 5 });
 
 export function workerState(status) {
   return Object.hasOwn(WORKER_ORDER, status) ? status : "idle";
@@ -232,51 +235,57 @@ export async function loadRepo({ exec, cwd }) {
   return { main, name, errors };
 }
 
-// Keep the same agent names as the Noctalia hc session list. hc can retain a
-// status after an agent returns to its shell, so status alone is insufficient.
-const HC_AGENTS = new Set([
-  "claude", "claude-code", "codex", "amp", "cmd", "command-code", "commandcode",
-  "agy", "antigravity", "opencode", "pi", "gemini", "gemini-cli", "kimi", "kimi-code",
-]);
-const EMPTY_WORKER_DETAIL = {
-  brief: null, pool: null, space: null, parent: null, msg: null, foreground: null,
-};
+const isReviewer = (worker) => worker.template?.startsWith("reviewer") === true;
+const needsYou = (worker) => ["blocked", "error"].includes(worker.status);
 
-export async function loadWorkers({ exec, repo, home }) {
+export function workerDisplayState(worker) {
+  const state = workerState(worker.status);
+  return state === "working" && isReviewer(worker) ? "reviewing" : state;
+}
+
+export function workerPool(pool) {
+  return pool?.replaceAll("-", " ") ?? "";
+}
+
+export function statusAge(statusMs, now = Date.now()) {
+  if (!Number.isFinite(statusMs)) return "–";
+  const seconds = Math.max(0, Math.floor((now - statusMs) / 1000));
+  if (seconds < 60) return `${seconds}s`;
+  if (seconds < 3600) return `${Math.floor(seconds / 60)}m`;
+  if (seconds < 86400) return `${Math.floor(seconds / 3600)}h`;
+  return `${Math.floor(seconds / 86400)}d`;
+}
+
+export async function loadWorkers({ exec, space }) {
   const errors = [];
-  if (!repo?.main) return { workers: [], errors };
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
-  if (output === null) return { workers: [], errors };
+  if (output === null) return { workers: [], counts: null, errors };
   const listing = readHcListing(output);
-  if (listing === null) return { workers: [], errors: ["hc ls: invalid terminal listing"] };
+  if (listing === null) return { workers: [], counts: null, errors: ["hc ls: invalid terminal listing"] };
 
-  const agents = listing.filter(({ agent, cwd }) => HC_AGENTS.has(agent) && typeof cwd === "string");
-  const worktreeSuffix = repo.name ? `/.herdr/worktrees/${repo.name}/` : null;
-  const worktreeRoot = worktreeSuffix && typeof home === "string" && home.startsWith("/")
-    ? `${home.replace(/\/+$/, "")}${worktreeSuffix}` : null;
-  const mainPrefix = `${repo.main.replace(/\/+$/, "")}/`;
-  const inRepo = agents.filter(({ cwd }) => cwd === repo.main
-    || cwd.startsWith(mainPrefix)
-    || (worktreeRoot && cwd.startsWith(worktreeRoot))
-    || (worktreeSuffix && cwd.startsWith(`~${worktreeSuffix}`)));
-
-  const rows = await Promise.all(inRepo.map(async (worker) => {
-    const output = await commandOutput(exec, errors, "hc", ["get", worker.address]);
+  // The listing omits parent and labels, so every live terminal needs its detail for the total.
+  const rows = await Promise.all(listing.map(async (terminal) => {
+    const output = await commandOutput(exec, errors, "hc", ["get", terminal.address]);
     const detail = parseHcGet(output);
-    if (output !== null && !detail) errors.push(`hc get ${worker.address}: invalid terminal detail`);
-    if (detail?.foreground && !HC_AGENTS.has(detail.foreground)) return null;
-
-    const status = workerState(detail?.status ?? worker.status);
-    let prompt = null;
-    if (status === "blocked") {
-      const screen = await commandOutput(exec, errors, "hc", ["read", worker.address, "--lines", "6"]);
-      // A blocked terminal can return the whole visible screen instead of the requested tail.
-      prompt = screen?.trim().split(/\r?\n/).slice(-6).join("\n") || null;
+    if (!detail || detail.address !== terminal.address) {
+      if (output !== null) errors.push(`hc get ${terminal.address}: invalid terminal detail`);
+      return null;
     }
-    return { ...worker, ...(detail ?? EMPTY_WORKER_DETAIL), status, prompt };
+    return { ...terminal, ...detail, status: workerState(detail.status ?? terminal.status) };
   }));
-  const workers = rows.filter(Boolean).sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
-  return { workers, errors };
+  const known = rows.filter(Boolean);
+  const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
+  const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
+  const workers = all.filter((worker) => space && worker.space === space)
+    .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
+  const working = (worker) => worker.status === "working";
+  const counts = errors.length ? null : {
+    here: workers.length,
+    workingHere: workers.filter(working).length,
+    total: all.length,
+    workingTotal: all.filter(working).length,
+  };
+  return { workers, counts, errors };
 }
 
 export async function loadBriefs({ readText, repo, names = [] }) {
@@ -382,9 +391,6 @@ export function boardVisible(node, windowVisible) {
 
 // layout() includes saved visibility changes from layout.toggle. Hidden copies keep their timers.
 const visible = () => boardVisible(herdr.layout(), window()?.visible);
-const stateOf = (w) => w.state ?? workerState(w.status);
-const needsYou = (w) => ["blocked", "error"].includes(stateOf(w));
-const isReviewer = (w) => /review/i.test(`${w.brief ?? ""} ${w.pool ?? ""}`);
 // "#rrggbb" plus an alpha byte; anything else is returned as it came.
 const tint = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
 const gb = (mb) => `${(mb / 1024).toFixed(1)} GB`;
@@ -395,6 +401,8 @@ export default class SpaceBoard extends View {
     this.repo = null;
     this.repoLoad = null;
     this.workers = fresh([]);
+    this.workerCounts = null;
+    this.workerSpace = null;
     this.briefs = fresh([]);
     this.queue = fresh([]);
     this.machine = fresh(null);
@@ -466,6 +474,8 @@ export default class SpaceBoard extends View {
   // Rows belong to one repo: switching repos drops them, and an answer for the old repo is ignored.
   resetSections() {
     this.workers = fresh([]);
+    this.workerCounts = null;
+    this.workerSpace = null;
     this.briefs = fresh([]);
     this.queue = fresh([]);
     this.briefNames = null;
@@ -482,8 +492,19 @@ export default class SpaceBoard extends View {
       if (!this.polling(runId)) return;
       const repo = await this.ensureRepo(cx);
       if (!this.polling(runId) || repo !== this.repo) return;
-      const w = await loadWorkers({ exec, repo, home: home() });
-      if (!this.polling(runId) || repo !== this.repo) return;
+      const space = focused()?.space ?? null;
+      if (space !== this.workerSpace) {
+        this.workerSpace = space;
+        this.workers = fresh([]);
+        this.briefs = fresh([]);
+        this.briefNames = null;
+        this.workerCounts = null;
+        this.selected = null;
+        cx.notify();
+      }
+      const w = await loadWorkers({ exec, space });
+      if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
+      this.workerCounts = w.counts;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
       const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
@@ -653,8 +674,8 @@ export default class SpaceBoard extends View {
 
   // A section is its label and rows as direct children of the scroll area (so a row can be scrolled to),
   // with a divider before every section but the first.
-  section(t, name, body, first) {
-    return [...(first ? [] : [this.divider(t).mt(4)]), this.label(t, name), ...body];
+  section(t, name, body, first, detail) {
+    return [...(first ? [] : [this.divider(t).mt(4)]), this.label(t, name, detail), ...body];
   }
 
   briefBlock(t, b) {
@@ -666,28 +687,31 @@ export default class SpaceBoard extends View {
         .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text))));
   }
 
-  workerColor(t, w) {
-    if (needsYou(w)) return t.blocked;
-    if (stateOf(w) === "working") return isReviewer(w) ? t.ansi5 : t.working;
-    if (stateOf(w) === "done") return t.ansi2;
+  workerColor(t, state) {
+    if (state === "blocked" || state === "error") return t.blocked;
+    if (state === "working") return t.working;
+    if (state === "reviewing") return t.ansi5;
+    if (state === "done" || state === "merged") return t.ansi2;
     return t.dim;
   }
 
   workerRow(t, w, selected) {
-    const color = this.workerColor(t, w);
-    const state = needsYou(w) ? "needs you" : isReviewer(w) && stateOf(w) === "working" ? "reviewing" : stateOf(w);
+    const state = workerDisplayState(w);
+    const color = this.workerColor(t, state);
+    const pool = workerPool(w.pool);
     return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).rounded(3)
       .on_click(() => this.open(w.address))
       .when(selected && !needsYou(w), (el) => el.bg(t.selected))
       .when(needsYou(w), (el) => el.bg(tint(t.blocked, selected ? "40" : "22")))
-      .child(h_flex().gap(6).items_center()
-        .child(div().text_size(11).text_color(t.muted).child(w.address))
-        .child(div().text_size(12).flex_1().truncate().child(w.agent ?? ""))
-        .child(div().text_size(11).text_color(t.dim).child(w.pool ?? ""))
-        .child(div().text_size(11).text_color(color).child(state)))
-      .when(w.brief, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(w.brief)))
-      .when(needsYou(w) && w.prompt, (el) => el.child(div().text_size(11).text_color(t.foreground).child(w.prompt)))
-      .when(needsYou(w), (el) => el.child(div().text_size(10).text_color(t.blocked).child("Enter to open")));
+      .child(h_flex().gap(8).items_center()
+        .child(div().size(7).flex_none().rounded(4).bg(color))
+        .child(h_flex().gap(6).items_center().flex_1().min_w(0)
+          .child(div().truncate().child(w.name || w.address))
+          .when(pool, (el) => el.child(this.note(t, pool).truncate())))
+        .child(this.note(t, state, color).flex_none())
+        .child(this.note(t, statusAge(w.statusMs)).w(30).flex_none().text_right()))
+      .when(needsYou(w) && w.msg, (el) => el.child(this.note(t, w.msg, t.muted).pl(15)))
+      .when(needsYou(w), (el) => el.child(this.note(t, "Enter to open", t.blocked).pl(15)));
   }
 
   verdict(t, review) {
@@ -739,9 +763,12 @@ export default class SpaceBoard extends View {
     if (briefNote) kids.push(...this.section(t, SECTIONS[0], [briefNote], true));
     else kids.push(...this.briefs.rows.map((b) => this.briefBlock(t, b)));
 
-    const workerNote = this.stateNote(t, this.workers, "No workers in this repo");
+    const workerNote = this.stateNote(t, this.workers, "No workers in this space");
     const head = kids.length + 2; // the divider and label come before the first worker row
-    kids.push(...this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address))));
+    const counts = this.workerCounts;
+    const workerSummary = counts && `${counts.workingHere} of ${counts.here} here · ${counts.workingTotal} of ${counts.total} total`;
+    const workerRows = workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address));
+    kids.push(...this.section(t, SECTIONS[1], workerRows, false, workerSummary));
     this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
