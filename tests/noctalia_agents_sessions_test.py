@@ -8,6 +8,7 @@ import sys
 import tempfile
 import threading
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
@@ -144,6 +145,35 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                     self.assertEqual(USAGE.main(), exit_code)
                 self.assertEqual(json.loads(output.getvalue()), {"sessions": []})
                 self.assertEqual(bool(error.getvalue()), bool(exit_code))
+
+    def test_sessions_command_shares_its_budget_with_queued_detail_calls(self):
+        clock = [0]
+        calls = []
+        output, error = io.StringIO(), io.StringIO()
+
+        def run(args, *, timeout, **kwargs):
+            calls.append((args, timeout))
+            if args == ("hc", "ls", "--json"):
+                clock[0] += 4
+                return USAGE.subprocess.CompletedProcess(args, 0, json.dumps({"terminals": [
+                    {"address": "t1", "agent": "codex", "state": "live", "status": "blocked"},
+                ]}))
+            if timeout > 2:
+                raise AssertionError(f"{args} exceeded the remaining poll budget: {timeout}")
+            clock[0] += timeout
+            raise USAGE.subprocess.TimeoutExpired(args, timeout)
+
+        # One worker makes it deterministic which calls are queued past the deadline.
+        with patch.object(USAGE, "ThreadPoolExecutor", lambda max_workers: ThreadPoolExecutor(max_workers=1)), \
+                patch.object(USAGE.time, "monotonic", side_effect=lambda: clock[0]), \
+                patch.object(USAGE.subprocess, "run", side_effect=run), \
+                patch.object(sys, "argv", [str(HELPER), "sessions"]), \
+                patch.object(sys, "stdout", output), patch.object(sys, "stderr", error):
+            self.assertEqual(USAGE.main(), 1)
+
+        self.assertEqual(calls, [(("hc", "ls", "--json"), 5), (("herdr-app", "ls"), 2)])
+        self.assertEqual(json.loads(output.getvalue()), {"sessions": []})
+        self.assertIn("timed out", error.getvalue())
 
     def test_shell_with_stale_status_is_not_an_agent(self):
         self.stub({

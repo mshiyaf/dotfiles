@@ -734,6 +734,7 @@ HC_AGENTS = {
 HC_SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "csh", "tcsh", "nu", "nushell", "elvish", "xonsh", "pwsh", "powershell"}
 HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "error"}
 SESSION_ORDER = {"blocked": 0, "error": 1, "working": 2, "idle": 3, "done": 4}
+SESSION_POLL_BUDGET = 6
 
 
 def local_output(*args: str, timeout: float = 5) -> str | None:
@@ -743,8 +744,13 @@ def local_output(*args: str, timeout: float = 5) -> str | None:
         return None
 
 
-def local_json(*args: str):
-    output = local_output(*args)
+def local_json(*args: str, deadline: float | None = None):
+    timeout = 5
+    if deadline is not None:
+        timeout = min(timeout, deadline - time.monotonic())
+        if timeout <= 0:
+            return None
+    output = local_output(*args, timeout=timeout)
     if output is not None:
         try:
             return json.loads(output)
@@ -766,8 +772,8 @@ def herdr_app_panes(layout) -> dict:
         return {}
 
 
-def hc_sessions(*, require_listing: bool = False) -> list:
-    listing = local_json("hc", "ls", "--json")
+def hc_sessions(*, require_listing: bool = False, deadline: float | None = None) -> list:
+    listing = local_json("hc", "ls", "--json", deadline=deadline)
     if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):
         if require_listing:
             raise RuntimeError("could not list Herdr terminals")
@@ -789,11 +795,11 @@ def hc_sessions(*, require_listing: bool = False) -> list:
     if not agents:
         return []
 
-    # Query live agents in parallel for labels and titles omitted from the listing.
+    # Queued lookups share the same deadline as the listing on the fast poll path.
     with ThreadPoolExecutor(max_workers=8) as pool:
-        layout = pool.submit(local_json, "herdr-app", "ls")
-        app_status = pool.submit(local_json, "herdr-app", "status")
-        details = [pool.submit(local_json, "hc", "get", address) for address, _, _, _ in agents]
+        layout = pool.submit(local_json, "herdr-app", "ls", deadline=deadline)
+        app_status = pool.submit(local_json, "herdr-app", "status", deadline=deadline)
+        details = [pool.submit(local_json, "hc", "get", address, deadline=deadline) for address, _, _, _ in agents]
     panes = herdr_app_panes(layout.result())
     current = app_status.result()
     current = current if isinstance(current, dict) else {}
@@ -1017,8 +1023,11 @@ def main() -> int:
     if command == "focus" and len(sys.argv) > 2:
         return focus(sys.argv[2])
     if command == "sessions":
+        deadline = time.monotonic() + SESSION_POLL_BUDGET
         try:
-            sessions = hc_sessions(require_listing=True)
+            sessions = hc_sessions(require_listing=True, deadline=deadline)
+            if time.monotonic() >= deadline:
+                raise RuntimeError("Herdr session poll timed out")
         except RuntimeError as exc:
             json.dump({"sessions": []}, sys.stdout)
             print(exc, file=sys.stderr)

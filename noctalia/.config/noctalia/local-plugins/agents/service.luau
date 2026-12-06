@@ -4,6 +4,7 @@
 local shared = require("./shared.luau")
 
 local SESSION_POLL_MS = 10000
+local SESSION_TIMEOUT_MS = 15000
 local QUOTA_TICK_MS = 60000
 local THRESHOLDS = { 75, 90, 100 }
 
@@ -203,11 +204,12 @@ local function refreshSessions()
   sessionsRunning = true
   local started = noctalia.runAsync({ python(), `{noctalia.pluginDir()}/usage.py`, "sessions" }, function(result)
     sessionsRunning = false
-    if not result or result.exitCode ~= 0 then
-      return
+    local data = nil
+    if result and not result.timedOut and result.exitCode == 0 then
+      data = noctalia.json.decode(result.stdout or "")
     end
-    local data = noctalia.json.decode(result.stdout or "")
     if type(data) ~= "table" or type(data.sessions) ~= "table" then
+      liveSessions = nil
       return
     end
     liveSessions = data.sessions
@@ -218,9 +220,10 @@ local function refreshSessions()
     if not ok then
       noctalia.log(`agents: session notifications failed: {err}`)
     end
-  end, SESSION_POLL_MS)
+  end, SESSION_TIMEOUT_MS)
   if not started then
     sessionsRunning = false
+    liveSessions = nil
   end
 end
 
