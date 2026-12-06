@@ -115,6 +115,28 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         }, commands=("hc", "herdr-app"))
         self.assertEqual([s["address"] for s in USAGE.hc_sessions()], [])
 
+    def test_skips_terminal_that_finished_after_listing(self):
+        self.stub({
+            "hc ls --json": {"terminals": [
+                {"address": "t1", "agent": "codex", "state": "live", "status": "working", "cwd": "/w/a"},
+                {"address": "t2", "agent": "codex", "state": "live", "status": "working", "cwd": "/w/b"},
+            ]},
+            "hc get t1": {"state": "finished"},
+            "hc get t2": {"state": "live"},
+        }, commands=("hc", "herdr-app"))
+        self.assertEqual([s["address"] for s in USAGE.hc_sessions()], ["t2"])
+
+    def test_falls_back_to_listing_cwd_and_name_when_details_are_missing(self):
+        self.stub({
+            "hc ls --json": {"terminals": [
+                {"address": "t1", "agent": "codex", "state": "live", "status": "idle",
+                 "cwd": "/work/listed", "name": "helper"},
+            ]},
+        }, commands=("hc", "herdr-app"))
+        [session] = USAGE.hc_sessions()
+        self.assertEqual((session["project"], session["cwd"], session["title"]), ("listed", "/work/listed", "helper"))
+        self.assertEqual((session["paneId"], session["focused"]), ("", False))
+
     def test_missing_hc_is_empty(self):
         self.assertEqual(USAGE.hc_sessions(), [])
 
