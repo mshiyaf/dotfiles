@@ -17,6 +17,7 @@ function fixture() {
   const home = path.join(root, "home");
   const parent = path.join(root, "checkout");
   const repo = path.join(parent, "repo");
+  const worktrees = path.join(parent, "repo.worktrees");
   fs.mkdirSync(home);
   fs.mkdirSync(repo, { recursive: true });
 
@@ -45,14 +46,16 @@ function fixture() {
     return git("branch", "--format=%(refname:short)").stdout.toString().trim().split("\n").filter(Boolean);
   }
 
-  function headBranch(directory: string) {
-    const result = spawn(["git", "rev-parse", "--abbrev-ref", "HEAD"], directory);
+  function head(directory: string) {
+    const result = spawn(["git", "rev-parse", "HEAD"], directory);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     return result.stdout.toString().trim();
   }
 
-  function pathFor(branch: string) {
-    return path.join(parent, "repo.worktrees", branch.replaceAll("/", "-"));
+  function headBranch(directory: string) {
+    const result = spawn(["git", "rev-parse", "--abbrev-ref", "HEAD"], directory);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    return result.stdout.toString().trim();
   }
 
   git("init", "--quiet", "-b", "main");
@@ -60,7 +63,7 @@ function fixture() {
   git("config", "user.email", "fixture@example.test");
   git("commit", "--quiet", "--allow-empty", "-m", "Initial commit");
 
-  return { root, home, parent, repo, spawn, git, run, branches, headBranch, pathFor };
+  return { root, home, parent, repo, worktrees, spawn, git, run, branches, head, headBranch };
 }
 
 afterEach(() => {
@@ -69,34 +72,69 @@ afterEach(() => {
 
 describe("git-wt", () => {
   test("new creates a sibling worktree and a new branch", () => {
-    const { parent, repo, run, branches, headBranch, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { repo, worktrees, run, branches, headBranch } = fixture();
+    const worktree = path.join(worktrees, "feature");
 
     const result = run("new", "feature");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(result.stdout.toString()).toContain(worktree);
 
-    expect(path.dirname(worktree)).toBe(path.join(parent, "repo.worktrees"));
+    expect(path.dirname(worktree)).toBe(worktrees);
     expect(fs.existsSync(worktree)).toBe(true);
     expect(branches()).toContain("feature");
     expect(headBranch(worktree)).toBe("feature");
     expect(headBranch(repo)).toBe("main");
   });
 
-  test("new on an existing branch reuses it", () => {
-    const { git, run, headBranch, pathFor } = fixture();
-    git("branch", "existing");
-    const worktree = pathFor("existing");
+  test("new on an existing branch reuses it at its own commit", () => {
+    const { repo, worktrees, git, run, head, headBranch } = fixture();
+    git("checkout", "-b", "existing");
+    git("commit", "--quiet", "--allow-empty", "-m", "Existing work");
+    const commit = head(repo);
+    git("checkout", "main");
+    const worktree = path.join(worktrees, "existing");
 
     const result = run("new", "existing");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(fs.existsSync(worktree)).toBe(true);
     expect(headBranch(worktree)).toBe("existing");
+    expect(head(worktree)).toBe(commit);
+  });
+
+  test("new <branch> <start-point> starts at that commit", () => {
+    const { repo, worktrees, git, run, head, headBranch } = fixture();
+    git("checkout", "-b", "start-point");
+    git("commit", "--quiet", "--allow-empty", "-m", "Start point");
+    const start = head(repo);
+    git("checkout", "main");
+    const worktree = path.join(worktrees, "child");
+
+    const result = run("new", "child", start);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(headBranch(worktree)).toBe("child");
+    expect(head(worktree)).toBe(start);
+  });
+
+  test("new sanitizes a slash branch into the worktree folder", () => {
+    const { worktrees, run } = fixture();
+    const worktree = path.join(worktrees, "feat-foo");
+
+    const created = run("new", "feat/foo");
+    expect(created.exitCode, created.stderr.toString()).toBe(0);
+    expect(fs.existsSync(worktree)).toBe(true);
+
+    const printed = run("path", "feat/foo");
+    expect(printed.exitCode, printed.stderr.toString()).toBe(0);
+    expect(printed.stdout.toString().trim()).toBe(worktree);
+
+    const removed = run("rm", "feat/foo");
+    expect(removed.exitCode, removed.stderr.toString()).toBe(0);
+    expect(fs.existsSync(worktree)).toBe(false);
   });
 
   test("list shows the worktree", () => {
-    const { run, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { worktrees, run } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
 
     const result = run("list");
@@ -106,8 +144,8 @@ describe("git-wt", () => {
   });
 
   test("path prints the worktree path", () => {
-    const { run, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { worktrees, run } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
 
     const result = run("path", "feature");
@@ -115,9 +153,15 @@ describe("git-wt", () => {
     expect(result.stdout.toString().trim()).toBe(worktree);
   });
 
+  test("path and rm on an unknown branch exit non-zero", () => {
+    const { run } = fixture();
+    expect(run("path", "missing").exitCode).not.toBe(0);
+    expect(run("rm", "missing").exitCode).not.toBe(0);
+  });
+
   test("rm removes the worktree and keeps the branch", () => {
-    const { run, branches, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { worktrees, run, branches } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
 
     const result = run("rm", "feature");
@@ -127,8 +171,8 @@ describe("git-wt", () => {
   });
 
   test("rm -D also deletes the branch", () => {
-    const { run, branches, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { worktrees, run, branches } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
 
     const result = run("rm", "feature", "-D");
@@ -138,8 +182,8 @@ describe("git-wt", () => {
   });
 
   test("rm refuses uncommitted work without --force", () => {
-    const { run, pathFor } = fixture();
-    const worktree = pathFor("feature");
+    const { worktrees, run } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
     fs.writeFileSync(path.join(worktree, "scratch.txt"), "private fixture\n");
 
@@ -152,12 +196,16 @@ describe("git-wt", () => {
     expect(fs.existsSync(worktree)).toBe(false);
   });
 
-  test("prune exits zero", () => {
-    const { run } = fixture();
+  test("prune drops a stale worktree from the list", () => {
+    const { worktrees, run } = fixture();
+    const worktree = path.join(worktrees, "feature");
     expect(run("new", "feature").exitCode).toBe(0);
+    fs.rmSync(worktree, { recursive: true, force: true });
+    expect(run("list").stdout.toString()).toContain(worktree);
 
     const result = run("prune");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(run("list").stdout.toString()).not.toContain(worktree);
   });
 
   test("help exits zero and prints usage", () => {
@@ -176,10 +224,10 @@ describe("git-wt", () => {
   });
 
   test("new runs an executable post-create hook inside the worktree", () => {
-    const { repo, run, pathFor } = fixture();
+    const { repo, worktrees, run } = fixture();
     fs.writeFileSync(path.join(repo, ".worktrees-setup"),
       '#!/usr/bin/env bash\nprintf "%s\\n%s\\n" "$1" "$GIT_WT_MAIN" > hook-ran.txt\n', { mode: 0o755 });
-    const worktree = pathFor("hooked");
+    const worktree = path.join(worktrees, "hooked");
 
     const result = run("new", "hooked");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
@@ -187,10 +235,10 @@ describe("git-wt", () => {
   });
 
   test("new --no-setup skips the post-create hook", () => {
-    const { repo, run, pathFor } = fixture();
+    const { repo, worktrees, run } = fixture();
     fs.writeFileSync(path.join(repo, ".worktrees-setup"),
       '#!/usr/bin/env bash\nprintf "%s\\n" "$1" > hook-ran.txt\n', { mode: 0o755 });
-    const worktree = pathFor("skipped");
+    const worktree = path.join(worktrees, "skipped");
 
     const result = run("new", "skipped", "--no-setup");
     expect(result.exitCode, result.stderr.toString()).toBe(0);
