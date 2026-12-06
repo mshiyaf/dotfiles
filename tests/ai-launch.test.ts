@@ -22,7 +22,7 @@ const tools = {
     instructions: "AGENTS.md",
     history: "sessions",
     credential: "auth.json",
-    shared: ["AGENTS.md", "config.toml", "hooks", "sessions", "skills"],
+    shared: ["AGENTS.md", "config.toml", "hooks", "hooks.json", "sessions", "skills"],
   },
 } as const;
 
@@ -55,6 +55,7 @@ function fixture(tool: Tool, account = "work") {
     const target = path.join(toolHome, name);
     if (name === defaults.config) fs.writeFileSync(target, defaults.configContents);
     else if (name === defaults.instructions) fs.writeFileSync(target, "# Test instructions");
+    else if (name === "hooks.json") fs.writeFileSync(target, "{}");
     else fs.mkdirSync(target);
   }
   fs.writeFileSync(path.join(toolHome, defaults.credential), "default fixture only", { mode: 0o600 });

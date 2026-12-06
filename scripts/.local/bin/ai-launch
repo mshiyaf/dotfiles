@@ -23,7 +23,7 @@ const tools = {
   codex: {
     credential: "auth.json",
     history: "sessions",
-    files: ["AGENTS.md", "config.toml"],
+    files: ["AGENTS.md", "config.toml", "hooks.json"],
     directories: ["skills", "hooks", "sessions"],
     authEnv: ["CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"],
   },
