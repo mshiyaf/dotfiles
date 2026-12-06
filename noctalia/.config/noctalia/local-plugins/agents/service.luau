@@ -173,6 +173,10 @@ local function checkSessionNotifications(sessions)
   local enabled = noctalia.getConfig("notify_sessions") ~= false
   local previous = type(notified.sessions) == "table" and notified.sessions or {}
   local alerts, remembered, changed = shared.sessionAlerts(sessions, previous, enabled)
+  if changed then
+    notified.sessions = remembered
+    saveNotified()
+  end
   for _, session in ipairs(alerts) do
     local agent = shared.AGENTS[session.agent]
     local title = `{agent and agent.name or session.agent} needs you`
@@ -183,11 +187,10 @@ local function checkSessionNotifications(sessions)
     local msg = session.msg
     local details = label ~= "" and msg ~= "" and `{label}: {msg}` or label .. msg
     local tip = "Open it from the board (Ctrl+Shift+A) or the Agents panel."
-    noctalia.notifyError(title, details ~= "" and `{details} {tip}` or tip)
-  end
-  if changed then
-    notified.sessions = remembered
-    saveNotified()
+    local ok, err = pcall(noctalia.notifyError, title, details ~= "" and `{details} {tip}` or tip)
+    if not ok then
+      noctalia.log(`agents: session notification failed: {err}`)
+    end
   end
 end
 
