@@ -478,6 +478,24 @@ describe("ai-launch", () => {
     expect(fs.lstatSync(workHooks).isDirectory()).toBe(true);
   });
 
+  test("refuses an author file that is a hard link to the credential file", () => {
+    const { toolHome, defaults, run } = fixture("codex");
+    fs.rmSync(path.join(toolHome, "hooks.json"));
+    fs.linkSync(path.join(toolHome, defaults.credential), path.join(toolHome, "hooks.json"));
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Refusing to share");
+    expect(result.stderr.toString()).toContain("hooks.json");
+  });
+
+  test("refuses an author file with more than one hard link", () => {
+    const { toolHome, home, run } = fixture("codex");
+    fs.linkSync(path.join(toolHome, "hooks.json"), path.join(home, "other-name"));
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("Refusing to share");
+  });
+
   test("prints a removal command for a dangling approved optional link", () => {
     const { profile, toolHome, login, run } = fixture("claude");
     expect(run().exitCode).toBe(1);

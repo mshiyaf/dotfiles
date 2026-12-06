@@ -261,6 +261,13 @@ function sharedSources(tool: Tool, defaultHome: string, accountRoot: string): Ma
     ) {
       throw new Error(`Unexpected shared source at ${source}`);
     }
+    if (!directory) {
+      // A hard link to the credential file would expose it under an author name.
+      const credential = fs.statSync(path.join(defaultHome, spec.credential), { throwIfNoEntry: false });
+      if (stat.nlink > 1 || (credential && credential.dev === stat.dev && credential.ino === stat.ino)) {
+        throw new Error(`Refusing to share ${source}: it is hard-linked (or is the credential file). Replace it with a regular single-link file.`);
+      }
+    }
     sources.set(name, source);
   }
   return sources;
