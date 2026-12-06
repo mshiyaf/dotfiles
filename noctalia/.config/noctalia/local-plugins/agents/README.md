@@ -19,24 +19,34 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
   Blocked and error sessions appear first, each with its own label.
   Clicking a session brings its terminal into view in Herdr and raises the app window in niri.
   If the Herdr app has no window, clicking starts it first (a bare `herdr-app`) and waits up to ten seconds for it to answer.
+- Desktop alerts when an agent session becomes blocked or reports an error.
+  The alert title shows the agent and, when known, its space (`agy needs you · dotfiles`).
+  Its body shows the brief or session title and any status message, followed by “Open it from the board (Ctrl+Shift+A) or the Agents panel.”
+  Each stretch of blocked or error status alerts once, even across Noctalia restarts.
+  The `notify_sessions` setting (Agent session alerts) is on by default.
 - `+` opens the agent command in a terminal.
 - The panel floats near the bar icon, like the control center.
 
 ## How it works
 
-`usage.py` (stdlib only, run with the system `python3`) prints one JSON snapshot:
+`usage.py collect` (stdlib only, run with the system `python3`) prints the full JSON snapshot on the configured refresh interval.
 
 - Claude limits and limit resets from `api.anthropic.com/api/oauth/usage` (sent with Claude Code's User-Agent, since reset offers are gated on it); Codex limits and reset credits from `chatgpt.com/backend-api/wham/*`.
 - Amp from `amp usage`; Command Code from `api.commandcode.ai/alpha/billing/*`.
 - Tokens today from `~/.claude/projects` and `~/.codex/sessions`, with a per-file cache.
-- Live agent terminals from `hc ls --json`, with titles and `brief` and `pool` labels from `hc get`.
-  `herdr-app` supplies pane and focus information and selects the terminal when clicked.
+
+`service.luau` also runs `usage.py sessions` every 10 seconds for the live session list and desktop alerts.
+This poll only reads Herdr state.
+`hc ls --json` supplies live terminals, statuses, and space names, and `hc get` supplies titles, `brief` and `pool` labels, and any status message.
+The poll converts each status message to one line and limits it to 120 characters.
+`herdr-app ls` and `herdr-app status` supply pane and focus information.
 
 The live login of each CLI is never refreshed or rewritten here.
 Inactive saved profiles are refreshed when expired, under the same lock `ai-account` takes, so a background refresh cannot race a switch.
 The active Codex profile is matched by account ID, so a switch made in the ChatGPT app is still recognised.
 
-`service.luau` runs the helper every few minutes, persists the last snapshot, and sends notifications; `widget.luau` and `panel.luau` only render.
+`service.luau` persists the last full snapshot and remembers alerted sessions in `notified.json` alongside quota alert state.
+`widget.luau` and `panel.luau` render the published data.
 
 ## Account switching
 
