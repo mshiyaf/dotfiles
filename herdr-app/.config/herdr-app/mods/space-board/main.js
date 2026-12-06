@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, watchFolder, window, focused, props, closeOverlay, run, theme } from "herdr";
+import { exec, readTextFile, watchFolder, window, focused, home, checking, props, closeOverlay, run, theme } from "herdr";
 import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
 
 const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
@@ -45,7 +45,7 @@ export default class SpaceBoard extends View {
   // Timers run only while the window is visible. They stop themselves when it is not,
   // and render starts them again as soon as it is drawn visible.
   start(cx) {
-    if (this.tasks.length) return;
+    if (this.tasks.length || checking()) return; // a check must not run the loaders (ai-usage reads logins)
     const tick = (ms, fn) => cx.timer.every(ms, (cx) => (visible() ? fn(cx) : this.stop()));
     this.tasks = [
       tick(3000, (cx) => { this.refreshWorkers(cx); this.refreshMachine(cx); }),
@@ -83,7 +83,7 @@ export default class SpaceBoard extends View {
   refreshWorkers(cx) {
     cx.spawn(async (cx) => {
       const repo = await this.ensureRepo(cx);
-      const w = await loadWorkers({ exec, repo });
+      const w = await loadWorkers({ exec, repo, home: home() });
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
       const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
@@ -263,7 +263,7 @@ export default class SpaceBoard extends View {
   queueRow(t, q) {
     return h_flex().gap(6).items_center()
       .child(div().text_size(12).flex_1().truncate().child(q.task))
-      .child(div().text_size(11).text_color(t.muted).child(`+${q.ahead}`))
+      .child(div().text_size(11).text_color(t.muted).child(q.ahead == null ? "-" : `+${q.ahead}`))
       .when(q.dirty, (el) => el.child(div().text_size(11).text_color(t.working).child("dirty")))
       .child(this.verdict(t, q.review));
   }
@@ -284,9 +284,9 @@ export default class SpaceBoard extends View {
 
   machineRows(t) {
     const m = this.machine.rows;
-    const avail = m.availableMb ?? m.mem?.availableMb;
-    const cpus = m.cpus ?? m.load?.cpus;
-    const perCpu = cpus ? m.load1 / cpus : null;
+    const avail = m.availableMb;
+    const cpus = m.cpus;
+    const perCpu = cpus && m.load1 != null ? m.load1 / cpus : null;
     return [
       h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Available memory")).child(div().text_size(11).child(avail == null ? "-" : gb(avail))),
       h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Load per CPU")).child(div().text_size(11).child(perCpu == null ? "-" : perCpu.toFixed(2))),
