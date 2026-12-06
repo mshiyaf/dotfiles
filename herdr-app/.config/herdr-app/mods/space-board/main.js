@@ -629,8 +629,10 @@ export default class SpaceBoard extends View {
     run("layout.hide", { id: "board" });
   }
 
-  label(t, text) {
-    return div().text_size(10).font_semibold().text_color(t.dim).child(text.toUpperCase());
+  label(t, text, detail) {
+    return h_flex().gap(8).items_center().justify_between()
+      .child(div().text_size(10).font_semibold().text_color(t.dim).min_w(0).truncate().child(text.toUpperCase()))
+      .when(detail, (el) => el.child(this.note(t, detail).flex_none()));
   }
 
   divider(t) {
@@ -656,13 +658,12 @@ export default class SpaceBoard extends View {
   }
 
   briefBlock(t, b) {
-    const done = b.items.filter((i) => i.done).length;
-    const open = b.items.filter((i) => !i.done);
-    return v_flex().gap(2)
-      .child(h_flex().gap(6).justify_between()
-        .child(div().text_size(12).truncate().child(b.name))
-        .child(div().text_size(11).text_color(done === b.items.length && b.items.length ? t.ansi2 : t.muted).child(`${done}/${b.items.length}`)))
-      .children(open.map((i) => div().text_size(11).text_color(t.muted).truncate().child(`- ${i.n ? `${i.n}. ` : ""}${i.text}`)));
+    const done = b.items.filter((item) => item.done).length;
+    return v_flex().gap(4)
+      .child(this.label(t, `Brief · ${b.name}`, `${done} of ${b.items.length}`))
+      .children(b.items.map((item) => h_flex().gap(4).items_start()
+        .child(div().w(12).flex_none().text_color(item.done ? t.ansi2 : t.dim).child(item.done ? "✓" : "○"))
+        .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text))));
   }
 
   workerColor(t, w) {
@@ -735,7 +736,8 @@ export default class SpaceBoard extends View {
     const kids = [];
 
     const briefNote = this.stateNote(t, this.briefs, "No live worker has a brief");
-    kids.push(...this.section(t, SECTIONS[0], briefNote ? [briefNote] : this.briefs.rows.map((b) => this.briefBlock(t, b)), true));
+    if (briefNote) kids.push(...this.section(t, SECTIONS[0], [briefNote], true));
+    else kids.push(...this.briefs.rows.map((b) => this.briefBlock(t, b)));
 
     const workerNote = this.stateNote(t, this.workers, "No workers in this repo");
     const head = kids.length + 2; // the divider and label come before the first worker row
