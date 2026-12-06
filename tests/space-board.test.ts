@@ -121,13 +121,22 @@ describe("space board worker and resource parsers", () => {
     expect(data.workerState("toString")).toBe("idle");
   });
 
-  test("reserves 2 GB of memory and stops admitting workers at CPU capacity", () => {
-    const machine = { availableMb: 5 * 1024, load1: 1.1, cpus: 16 };
-    expect(data.workerRoom(machine)).toBe(2);
-    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb - 1 })).toBe(1);
-    expect(data.workerRoom({ ...machine, availableMb: 1 * 1024 })).toBe(0);
-    expect(data.workerRoom({ ...machine, load1: 16 })).toBe(0);
-    expect(data.workerRoom({ ...machine, cpus: null })).toBeNull();
+  test("applies the herdr-core resource gate: 3 GB free, 1.5 GB each, load and worker caps", () => {
+    const machine = { availableMb: 6 * 1024, load1: 1.1, cpus: 16 };
+    const none = { here: 0, total: 0 };
+    expect(data.workerRoom(machine, none)).toBe(2);
+    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb - 1 }, none)).toBe(1);
+    expect(data.workerRoom({ ...machine, availableMb: 3 * 1024 }, none)).toBe(0);
+    expect(data.workerRoom({ ...machine, availableMb: 2 * 1024 }, none)).toBe(0);
+    expect(data.workerRoom({ ...machine, load1: 16 }, none)).toBe(0);
+    const roomy = { ...machine, availableMb: 64 * 1024 };
+    expect(data.workerRoom(roomy, none)).toBe(3);
+    expect(data.workerRoom(roomy, { here: 2, total: 2 })).toBe(1);
+    expect(data.workerRoom(roomy, { here: 3, total: 3 })).toBe(0);
+    expect(data.workerRoom(roomy, { here: 0, total: 5 })).toBe(1);
+    expect(data.workerRoom(roomy, { here: 1, total: 7 })).toBe(0);
+    expect(data.workerRoom({ ...machine, cpus: null }, none)).toBeNull();
+    expect(data.workerRoom(machine, null)).toBeNull();
   });
 
   test("queues only briefs awaiting a live worker, result, and merge", () => {

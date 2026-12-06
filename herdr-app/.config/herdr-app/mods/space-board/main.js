@@ -446,10 +446,19 @@ export async function loadQuota({ exec }) {
   return { pools: pools ?? [], errors };
 }
 
-export function workerRoom({ availableMb, load1, cpus }) {
+// The resource gate from the herdr-core skill ("Check resources before every local launch"):
+// at most 3 workers per space and 6 overall, MemAvailable kept above 3 GB with about 1.5 GB
+// per new worker, and the 1-minute load below the core count. Keep the two in step.
+export const WORKER_LIMITS = { perSpace: 3, total: 6, keepFreeMb: 3 * 1024, perWorkerMb: 1.5 * 1024 };
+
+// How many more workers may start in this space; null when a reading or the counts are unknown,
+// so the board never claims room it cannot vouch for.
+export function workerRoom({ availableMb, load1, cpus }, counts) {
   if (![availableMb, load1, cpus].every(Number.isFinite) || cpus <= 0) return null;
+  if (!counts || ![counts.here, counts.total].every(Number.isFinite)) return null;
   if (load1 >= cpus) return 0;
-  return Math.max(0, Math.floor((availableMb - 2 * 1024) / (1.5 * 1024)));
+  const memory = Math.floor((availableMb - WORKER_LIMITS.keepFreeMb) / WORKER_LIMITS.perWorkerMb);
+  return Math.max(0, Math.min(memory, WORKER_LIMITS.perSpace - counts.here, WORKER_LIMITS.total - counts.total));
 }
 
 export async function loadMachine({ exec }) {
@@ -926,7 +935,7 @@ export default class SpaceBoard extends View {
     if (queueNote) queueRows.push(queueNote);
     kids.push(...this.section(t, "Merge queue", queueRows, { detail: "asks you only if critical" }));
 
-    const room = this.machine.rows && workerRoom(this.machine.rows);
+    const room = this.machine.rows && workerRoom(this.machine.rows, this.workerCounts);
     const machineNote = this.stateNote(t, this.machine, "No machine data", "Some machine readings are unavailable");
     const machineRows = this.machineRows(t);
     if (machineNote) machineRows.push(machineNote);
