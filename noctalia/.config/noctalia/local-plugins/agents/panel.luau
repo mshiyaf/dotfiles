@@ -353,7 +353,7 @@ end
 
 -- ── Sessions ─────────────────────────────────────────────────────────────────
 
-local STATUS_COLOR = { working = "primary", blocked = "error", waiting = "error", idle = "on_surface_variant" }
+local STATUS_COLOR = { working = "primary", blocked = "error", error = "error", idle = "on_surface_variant" }
 
 local function sessionsSection(sessions)
   local working = 0

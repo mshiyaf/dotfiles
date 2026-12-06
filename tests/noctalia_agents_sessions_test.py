@@ -86,7 +86,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
 
         self.assertEqual([(s["address"], s["agent"], s["status"]) for s in sessions], [
             ("t2", "codex", "blocked"),
-            ("remote/t5", "agy", "waiting"),
+            ("remote/t5", "agy", "error"),
             ("t1", "claude", "working"),
             ("t10", "new-agent", "working"),
             ("t4", "commandcode", "idle"),

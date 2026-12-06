@@ -725,8 +725,8 @@ HC_AGENTS = {
     "claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
     "gemini", "gemini-cli", "kimi", "kimi-code",
 }
-HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "waiting"}
-SESSION_ORDER = {"blocked": 0, "waiting": 1, "working": 2, "idle": 3, "done": 4}
+HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "error"}
+SESSION_ORDER = {"blocked": 0, "error": 1, "working": 2, "idle": 3, "done": 4}
 
 
 def local_output(*args: str) -> str | None:

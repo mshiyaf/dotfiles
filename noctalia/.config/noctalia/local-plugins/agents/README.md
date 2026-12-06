@@ -16,7 +16,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - Amp model routing: each linked ChatGPT subscription with its Codex usage, and buttons to hand GPT models to Amp's own plan or back.
   With auto-failover on, a used-up link is deactivated and restored when its window resets; a manual choice pauses that until then.
 - Live Herdr Core agent sessions with their status and brief label when set.
-  Blocked sessions appear first.
+  Blocked and error sessions appear first, each with its own label.
   Clicking a session brings its terminal into view in Herdr and raises the app window in niri.
 - `+` opens the agent command in a terminal.
 - The panel floats near the bar icon, like the control center.
