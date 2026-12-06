@@ -116,6 +116,35 @@ describe("space board brief parsers", () => {
     expect(data.parseBrief("## Result\n\n## Result (review round 1)\nAll checks passed.\n", "reviewed").hasResult).toBe(true);
   });
 
+  test("ignores nested tasks and Markdown examples inside fences", () => {
+    const brief = [
+      "## Acceptance",
+      "- [ ] 1. Top-level task",
+      "  - [x] Nested task",
+      "````markdown",
+      "- [x] 2. Example task",
+      "```",
+      "## Merged",
+      "## Result",
+      "Example result",
+      "````",
+      "- [x] 2. Real second task",
+      "~~~markdown",
+      "## Progress",
+      "- Item 1: example commit",
+      "~~~",
+      "## Review round 1: MERGE",
+      "- [ ] 3. Review task",
+    ].join("\n");
+    expect(data.parseBrief(brief, "examples")).toEqual({
+      name: "examples", items: [
+        { n: 1, text: "Top-level task", done: false },
+        { n: 2, text: "Real second task", done: true },
+        { n: 3, text: "Review task", done: false },
+      ], progress: [], merged: false, hasResult: false,
+    });
+  });
+
   test("reads the last verdict from a report or review headings", () => {
     expect(data.reviewVerdict("Verdict FIX FIRST, 0 BLOCKING.")).toBe("FIX FIRST");
     expect(data.reviewVerdict("## Review round 1: MERGE")).toBe("MERGE");
@@ -279,7 +308,7 @@ describe("space board loaders", () => {
       "merged.md": "## Merged\nFast-forwarded into main.",
       "review-file.md": "## Review round 1: MERGE",
       "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
-      "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE",
+      "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE\n```md\n## Review round 3: FIX FIRST\n```",
       "unreviewed.md": "## Next\nReport a verdict of MERGE or FIX FIRST.",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;

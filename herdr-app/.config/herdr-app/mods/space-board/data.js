@@ -63,6 +63,23 @@ export function parseLoadavg(text, cpus) {
 }
 
 const REVIEW_ROUND = /^Review round\b/i;
+const BRIEF_HEADING = /^ {0,3}(#{1,2})[\t ]+(.+?)(?:[\t ]+#+)?\s*$/;
+
+function* briefLines(markdown) {
+  let openFence = null;
+  for (const line of markdown.split(/\r?\n/)) {
+    const fence = line.match(/^ {0,3}(`{3,}|~{3,})(.*)$/);
+    if (openFence) {
+      if (fence && fence[1][0] === openFence[0] && fence[1].length >= openFence.length && !fence[2].trim()) {
+        openFence = null;
+      }
+    } else if (fence && (fence[1][0] === "~" || !fence[2].includes("`"))) {
+      openFence = fence[1];
+    } else {
+      yield line;
+    }
+  }
+}
 
 export function parseBrief(markdown, name) {
   const items = [];
@@ -72,8 +89,8 @@ export function parseBrief(markdown, name) {
   let merged = false;
   let hasResult = false;
 
-  for (const line of markdown.split(/\r?\n/)) {
-    const heading = line.match(/^ {0,3}(#{1,2})[\t ]+(.+?)(?:[\t ]+#+)?\s*$/);
+  for (const line of briefLines(markdown)) {
+    const heading = line.match(BRIEF_HEADING);
     if (heading) {
       section = heading[1] === "##" ? heading[2] : "";
       if (section === "Merged") merged = true;
@@ -88,7 +105,7 @@ export function parseBrief(markdown, name) {
       if (item) completed.add(Number(item[1]));
     }
     if (section === "Acceptance" || REVIEW_ROUND.test(section)) {
-      const item = line.match(/^\s*-\s+\[([ xX])\]\s+(?:(\d+)[.)]?\s+)?(.+?)\s*$/);
+      const item = line.match(/^-\s+\[([ xX])\]\s+(?:(\d+)[.)]?\s+)?(.+?)\s*$/);
       if (item) items.push({ n: item[2] ? Number(item[2]) : null, text: item[3], done: item[1] !== " " });
     }
   }
@@ -111,6 +128,15 @@ export function parseBrief(markdown, name) {
 export function reviewVerdict(text) {
   const verdict = text.match(/\b(?:FIX\s+FIRST|MERGE)\b/g)?.at(-1);
   return verdict?.replace(/\s+/, " ") ?? null;
+}
+
+function briefReviewVerdict(markdown) {
+  let latest = null;
+  for (const line of briefLines(markdown)) {
+    const heading = line.match(BRIEF_HEADING);
+    if (heading?.[1] === "##" && REVIEW_ROUND.test(heading[2])) latest = reviewVerdict(heading[2]);
+  }
+  return latest;
 }
 
 export function parseWorktrees(porcelain, mainPath) {
@@ -272,10 +298,7 @@ export async function loadQueue({ exec, readText, repo }) {
     const ahead = nonnegativeInteger(counts?.trim());
     if (counts !== null && ahead === null) errors.push(`git rev-list (${path}): invalid commit count`);
     const dirty = status === null ? null : status.length > 0;
-    const heading = (brief ?? "").split(/\r?\n/)
-      .map((line) => line.match(/^ {0,3}##[\t ]+(.+)$/)?.[1] ?? "")
-      .filter((heading) => REVIEW_ROUND.test(heading)).at(-1);
-    const review = reviewVerdict(report ?? "") ?? reviewVerdict(heading ?? "");
+    const review = reviewVerdict(report ?? "") ?? briefReviewVerdict(brief ?? "");
     return { ...worktree, ahead, dirty, review };
   }));
 
