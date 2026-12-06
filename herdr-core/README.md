@@ -22,6 +22,23 @@ The reviewer uses the normal Claude login through `ai-launch claude default`.
 Both Claude templates use Git's common directory to locate the main checkout and add its `.agents/briefs` directory to the session when present.
 Stow the `commandcode` package to install the Command Code mod that reports worker status to `hc`.
 
+## Start Pi on another OpenCode Go model
+
+The `implementer-pi` template fixes the model at `glm-5.3`.
+To select another model, launch Pi directly with the same worker environment.
+
+```sh
+hc run --bg --name pi-go --cwd /path/to/worktree -- env \
+  GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= \
+  GATE_MANAGED=1 pi --provider opencode-go --model glm-5.4 --thinking medium
+```
+
+When `hc get pi-go` reports `idle`, send the brief and coordinator address.
+
+```sh
+hc send pi-go 'Read /path/to/brief.md on branch feat/example. Work within the brief. Never push, merge, or start other agents. Report to t1wt.'
+```
+
 ## Worker exits with status 127
 
 The `zshenv` Stow package puts `~/.local/bin` and the mise shims first on the login shell's PATH.
