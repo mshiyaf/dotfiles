@@ -1,6 +1,8 @@
 import { View, div, svg, image } from "gpui-kit";
 import { h_flex } from "gpui-base";
 import { panes, props, run, theme, home } from "herdr";
+// Local: Claude status cache host calls.
+import { checking, exec, readTextFile, window } from "herdr";
 
 function icon(p, size, color) {
   if (!p?.icon) return null;
@@ -33,8 +35,128 @@ function programInk(theme, background) {
   };
 }
 
+// Local: Claude terminal selection and status cache parsing.
+const CACHE_INTERVAL = 5_000;
+const SESSION_INTERVAL = 60_000;
+const MAX_AGE = 10 * 60_000;
+
+function parseJson(text) {
+  if (typeof text !== "string") return null;
+  try {
+    return JSON.parse(text);
+  } catch {
+    return null;
+  }
+}
+
+export function claudeTerminal(pane) {
+  return pane?.program?.key === "claude" ? pane.terminal ?? null : null;
+}
+
+export function sessionFromDetail(text) {
+  const label = parseJson(text)?.labels?.["agent-resume"];
+  const session = parseJson(label)?.session;
+  return typeof session === "string" && /^[a-zA-Z0-9_-]{1,128}$/.test(session) ? session : null;
+}
+
+export function formatClaudeDetails(status, now = Date.now()) {
+  if (!Number.isFinite(status?.at) || status.at > now || now - status.at >= MAX_AGE) return "";
+  const text = (value) => typeof value === "string" ? value.trim() : "";
+  const percent = (label, value) => Number.isFinite(value) ? label + " " + Math.round(value) + "%" : "";
+  return [
+    text(status.model),
+    text(status.account),
+    percent("5h", status.fiveHour),
+    percent("7d", status.sevenDay),
+    percent("ctx", status.context),
+  ].filter(Boolean).join(" · ");
+}
+
+function readClaudeStatus(terminal, session) {
+  const path = ".cache/claude-statusline/" + session + ".json";
+  const slash = terminal.lastIndexOf("/");
+  return slash < 0 ? readTextFile(home() + "/" + path)
+    : readTextFile(path, { on: terminal.slice(0, slash) });
+}
+
 export default class Pane extends View {
-  init() { this.hovered = false; }
+  // Local: track polling separately for each pane header.
+  init() {
+    this.hovered = false;
+    this.claude = null;
+    this.claudeTimer = null;
+  }
+
+  stopClaudeTimer() {
+    this.claudeTimer?.cancel();
+    this.claudeTimer = null;
+  }
+
+  close() {
+    this.stopClaudeTimer();
+    this.claude = null;
+  }
+
+  claudeDetails(pane, cx) {
+    const terminal = claudeTerminal(pane);
+    if (terminal !== (this.claude?.terminal ?? null)) {
+      this.stopClaudeTimer();
+      this.claude = terminal ? {
+        terminal, session: null, snapshot: null, details: "",
+        nextSession: 0, nextRead: 0, pending: false,
+      } : null;
+    }
+    if (!terminal || checking() || !window()?.visible) {
+      this.stopClaudeTimer();
+      return "";
+    }
+    if (!this.claudeTimer) {
+      this.claudeTimer = cx.timer.every(CACHE_INTERVAL, (cx) => {
+        if (window()?.visible) this.pollClaude(cx);
+        else this.stopClaudeTimer();
+      });
+      this.pollClaude(cx);
+    }
+    this.claude.details = formatClaudeDetails(this.claude.snapshot);
+    return this.claude.details;
+  }
+
+  pollClaude(cx) {
+    const state = this.claude;
+    if (!state || state.pending) return;
+    const current = () => this.claude === state && window()?.visible;
+    state.pending = true;
+    cx.spawn(async (cx) => {
+      try {
+        if (!current()) return;
+        if (Date.now() >= state.nextSession) {
+          state.nextSession = Date.now() + SESSION_INTERVAL;
+          const result = await exec("hc", ["get", state.terminal], { timeout: 2_500 }).catch(() => null);
+          if (!current()) return;
+          if (result?.code === 0) {
+            const session = sessionFromDetail(result.stdout);
+            if (session !== state.session) {
+              state.session = session;
+              state.snapshot = null;
+            }
+          }
+        }
+        if (state.session && Date.now() >= state.nextRead) {
+          state.nextRead = Date.now() + CACHE_INTERVAL;
+          const content = await readClaudeStatus(state.terminal, state.session).catch(() => null);
+          if (!current()) return;
+          state.snapshot = parseJson(content);
+        }
+        const details = formatClaudeDetails(state.snapshot);
+        if (details !== state.details) {
+          state.details = details;
+          cx.notify();
+        }
+      } finally {
+        state.pending = false;
+      }
+    });
+  }
 
   button(t, id, icon, command, args) {
     return div()
@@ -50,10 +172,11 @@ export default class Pane extends View {
       .child(svg(`mods/pane/${icon}.svg`).size(14));
   }
 
-  render() {
+  render(cx) { // Local: use the current render context for polling and the mono font.
     const pane = props()?.pane;
     const all = panes();
     const p = all.find(p => p.pane === pane);
+    const details = this.claudeDetails(p, cx); // Local: only Claude panes get details.
     if (!p) return div();
     const base = theme();
     const background = p.program_background;
@@ -82,6 +205,9 @@ export default class Pane extends View {
         .child(svg("mods/pane/unzoom.svg").size(12))
         .child(`Zoomed · ${all.filter(o => o.tab === p.tab).length} panes`)))
       .child(div().flex_1().truncate().text_color(t.dim).child(p.branch ? `${folder(p.cwd)} · ${p.branch}` : folder(p.cwd)))
+      // Local: add Claude details between the path and the pane controls.
+      .when(details, el => el.child(div().flex_none().max_w("60%").truncate().text_size(11.5)
+        .font_family(cx.theme().typography.mono).text_color(t.dim).child(details)))
       .when(st === "working", el => el.child(svg("mods/workspace-chrome/spinner.svg").size(12).flex_none().text_color(t.working).spin(900)))
       .when(st === "blocked", el => el.child(div().flex_none().px(6).h(18).flex().items_center().rounded(5).bg(t.blocked + "26").text_size(10.5).font_semibold().text_color(t.blocked).child("Needs you")))
       .when(st === "done", el => el.child(div().size(7).flex_none().rounded(4).bg(t.done)))
