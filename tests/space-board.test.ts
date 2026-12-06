@@ -385,13 +385,20 @@ describe("space board loaders", () => {
     expect(calls.some(({ args }) => args[0] === "read")).toBe(false);
   });
 
-  test("formats labels and ages for worker rows", () => {
+  test("formats worker pool labels and identifies reviewers by template", () => {
     expect(data.workerPool("codex-work")).toBe("codex work");
     expect(data.workerPool("claude-work")).toBe("claude work");
     expect(data.workerDisplayState({ template: "implementer-codex", brief: "review-docs", status: "working" })).toBe("working");
-    expect(data.statusAge(1_000, 241_000)).toBe("4m");
-    expect(data.statusAge(1_000, 3_601_000)).toBe("1h");
-    expect(data.statusAge(null, 241_000)).toBe("–");
+  });
+
+  test("subtracts the hc status_ms epoch timestamp from now to find worker age", () => {
+    const now = Date.parse("2026-12-06T16:00:00Z");
+    const changed = data.parseHcGet(JSON.stringify({
+      address: "t7", status_ms: Date.parse("2026-12-06T15:55:59Z"), status: { state: "working" },
+    }));
+    expect(data.statusAge(changed?.statusMs, now)).toBe("4m");
+    expect(data.statusAge(changed?.statusMs, now + 3_600_000)).toBe("1h");
+    expect(data.statusAge(null, now)).toBe("–");
   });
 
   test("returns an empty worker list and an error when hc fails or returns malformed JSON", async () => {
