@@ -34,6 +34,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - Claude limits and limit resets from `api.anthropic.com/api/oauth/usage` (sent with Claude Code's User-Agent, since reset offers are gated on it); Codex limits and reset credits from `chatgpt.com/backend-api/wham/*`.
 - Amp from `amp usage`; Command Code from `api.commandcode.ai/alpha/billing/*`.
 - Tokens today from `~/.claude/projects` and `~/.codex/sessions`, with a per-file cache.
+- Live sessions from `hc ls --json` and `hc get`, with pane and focus details from `herdr-app`.
 
 `service.luau` also runs `usage.py sessions` every 10 seconds for the live session list and desktop alerts.
 This poll only reads Herdr state.
