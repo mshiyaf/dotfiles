@@ -217,6 +217,14 @@ describe("ai-launch", () => {
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
   });
 
+  test("Claude default drops an inherited CLAUDE_CONFIG_DIR", () => {
+    const { toolHome, extraEnv, run } = fixture("claude", "default");
+    extraEnv.CLAUDE_CONFIG_DIR = path.join(toolHome, "other-account");
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString()).claudeHome).toBeUndefined();
+  });
+
   test("Codex work ignores AI_LAUNCH_WORKER even with briefs present", () => {
     const { home, profile, toolHome, extraEnv, login, run, spawn } = fixture("codex");
     const { worktree, briefs } = worktreeFixture(home, spawn);

@@ -457,7 +457,10 @@ async function main() {
   if (claudeDefault) {
     const launchArgs = claudeWorker ? claudeWorkerArgs(home, account, args) : args;
     if (!executable) throw new Error("Cannot find claude on PATH");
-    process.execve(executable, [executable, ...launchArgs], process.env);
+    // "default" always means the normal home, even when started from an account worker's shell.
+    const env = { ...process.env };
+    delete env.CLAUDE_CONFIG_DIR;
+    process.execve(executable, [executable, ...launchArgs], env);
     return;
   }
 
