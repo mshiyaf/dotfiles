@@ -5,6 +5,8 @@ type State = "idle" | "working" | "done" | "error";
 type LifecycleEvent =
   | { type: "session_start" }
   | { type: "run_start" }
+  | { type: "compaction_start" }
+  | { type: "compaction_done" }
   | { type: "interaction_requested"; kind: PromptKind }
   | { type: "interaction_resolved"; kind: PromptKind }
   | { type: "run_end"; result: { stopReason: string } };
@@ -16,6 +18,8 @@ type ModApi = {
 const events = [
   "session_start",
   "run_start",
+  "compaction_start",
+  "compaction_done",
   "interaction_requested",
   "interaction_resolved",
   "run_end",
@@ -23,6 +27,7 @@ const events = [
 
 export function createStatusReporter() {
   let state: State = "idle";
+  let compacting = 0;
   let pending = { permission: 0, question: 0 };
   let previous: string | undefined;
 
@@ -30,10 +35,17 @@ export function createStatusReporter() {
     switch (event.type) {
       case "session_start":
         state = "idle";
+        compacting = 0;
         pending = { permission: 0, question: 0 };
         break;
       case "run_start":
         state = "working";
+        break;
+      case "compaction_start":
+        compacting += 1;
+        break;
+      case "compaction_done":
+        compacting = Math.max(0, compacting - 1);
         break;
       case "interaction_requested":
         pending[event.kind] += 1;
@@ -42,6 +54,8 @@ export function createStatusReporter() {
         pending[event.kind] = Math.max(0, pending[event.kind] - 1);
         break;
       case "run_end":
+        // Automatic compaction can end without a compaction_done event.
+        compacting = 0;
         pending = { permission: 0, question: 0 };
         switch (event.result.stopReason) {
           case "run_error":
@@ -59,7 +73,7 @@ export function createStatusReporter() {
         break;
     }
 
-    let status: string = state;
+    let status: string = compacting > 0 ? "working" : state;
     if (pending.permission) status = "blocked:kind=permission";
     else if (pending.question) status = "blocked:kind=question";
     if (status === previous) return;
