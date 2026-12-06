@@ -84,13 +84,26 @@ This package owns `~/.claude/settings.json`.
 It merges the live settings with permission parity and the statusline command:
 
 - allow `git status`, `git diff`, `git log`, and common test runners without prompting
-- deny `git push`
+- ask before `git push`, including spellings with git global options (see Push guard)
 - run `~/.local/bin/claude-statusline` for the status line
 
 Write-through the symlink is desired dotfiles behavior: Claude `/config` edits should land in this repo and show in `git diff`.
 If Claude Code ever writes via atomic rename, it may replace the symlink with a real file.
 After a `/config` change, check `test -L ~/.claude/settings.json`.
 If it is no longer a symlink, diff the real file, merge wanted changes into `agents/.claude/settings.json`, remove the real file, and run `make restow-agents`.
+
+## Push guard
+
+Workers never push, so every agent's guard asks or denies every spelling of `git push`, such as `git -C <dir> push`, `git -c k=v push` and `git --no-pager push`.
+`git stash push`, `git log --grep push` and `git commit -m "push later"` stay allowed.
+
+- Claude Code: `agents/.claude/hooks/push-guard.sh` (PreToolUse on Bash) asks for global options, a path-qualified git, wrappers, `&&`, `;`, `|` and `bash -c '...'`; the `Bash(git push*)` ask rule stays.
+- Codex: `default.rules` prompts for `git push` and for value-less global options such as `--no-pager`.
+  Prefix rules cannot match an option value, so `git -C <dir> push`, `git -c k=v push`, `--git-dir` and `--work-tree` are a known limit.
+  The `--yolo` flag skips confirmation prompts, so these prompt rules cannot be relied on for yolo workers.
+- Command Code: `gate-guard.sh` denies the same spellings, but only when `GATE_MANAGED=1` (Gate fixes); interactive sessions are not guarded.
+- OpenCode: the build agent asks for `git push` plus patterns for `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--no-pager`, `-P`, `--paginate` and a path-qualified git; `bash -c` falls to the catch-all ask.
+- Amp: `gitSubcommand` in the workflow guardrails plugin parses global options and blocks `bash -c` and `bash -lc` wrappers.
 
 ## Codex Config
 
@@ -112,7 +125,7 @@ Do not copy `[projects."..."]` `trust_level` entries, TUI NUX state, credentials
 Codex recreates trust entries when you explicitly trust each project.
 
 The package includes `agents/.codex/rules/default.rules` using Codex `prefix_rule()` syntax.
-It allows git status/diff/log and common test runners, forbids `git push`, and leaves everything else to the approval policy.
+It allows git status/diff/log and common test runners, prompts for `git push`, and leaves everything else to the approval policy.
 Codex discovers user skills from `~/.agents/skills`.
 Keep that path as a real directory so `agents-sync` can link the shared skills alongside third-party skills without replacing them.
 The legacy `~/.codex/skills` path is not managed by this package.
