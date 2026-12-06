@@ -5,7 +5,7 @@ import path from "node:path";
 
 const script = path.resolve(import.meta.dir, "../scripts/.local/bin/ai-branch-name");
 const temporaryDirectories: string[] = [];
-const systemTools = ["bash", "tr", "sed", "cut", "awk", "timeout", "jq", "sleep"];
+const systemTools = ["bash", "tr", "sed", "cut", "awk", "timeout", "sleep"];
 
 function executable(name: string) {
   const location = Bun.which(name);
@@ -14,6 +14,7 @@ function executable(name: string) {
 }
 
 const bash = executable("bash");
+const jq = Bun.which("jq");
 const toolPaths = Object.fromEntries(systemTools.map((name) => [name, executable(name)]));
 
 function shellQuote(value: string) {
@@ -48,7 +49,7 @@ function expectBranch(result: RunResult, expected: string) {
   expect(result.stderr.toString()).toBe("");
 }
 
-function fixture() {
+function fixture({ includeJq = true }: { includeJq?: boolean } = {}) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-branch-name-test-"));
   temporaryDirectories.push(root);
   const home = path.join(root, "home");
@@ -57,7 +58,8 @@ function fixture() {
   fs.mkdirSync(home);
   fs.mkdirSync(bin);
   fs.mkdirSync(system);
-  for (const [name, target] of Object.entries(toolPaths)) {
+  const availableTools = includeJq && jq ? { ...toolPaths, jq } : toolPaths;
+  for (const [name, target] of Object.entries(availableTools)) {
     fs.symlinkSync(target, path.join(system, name));
   }
 
@@ -138,20 +140,29 @@ describe("ai-branch-name", () => {
 
   test("--engine takes precedence over WT_AI_ENGINE", () => {
     const { extraEnv, run, stub } = fixture();
-    const selectedArguments = stub("opencode", { reply: "feat/flag-wins\n" });
+    const selectedArguments = stub("codex", { reply: "feat/flag-wins\n" });
     const otherArguments = stub("claude", { reply: "feat/environment-loses\n" });
     extraEnv.WT_AI_ENGINE = "claude";
-    expectBranch(run("--engine", "opencode", "Flag Priority"), "feat/flag-wins");
+    expectBranch(run("--engine", "codex", "Flag Priority"), "feat/flag-wins");
     expect(fs.existsSync(selectedArguments)).toBe(true);
     expect(fs.existsSync(otherArguments)).toBe(false);
   });
 
-  test("cleans the last non-empty reply line and preserves a conventional prefix", () => {
+  test.each([
+    { scenario: "the last non-empty line after a preamble", reply: "ignored preamble\n\nfinal-branch\n\n", expected: "final-branch" },
+    { scenario: "a lowercase branch: prefix", reply: "branch: feature-name\n", expected: "feature-name" },
+    { scenario: "a lowercase branch= prefix", reply: "branch=feature-name\n", expected: "feature-name" },
+    { scenario: "backticks", reply: "`feature-name`\n", expected: "feature-name" },
+    { scenario: "double quotes", reply: '"feature-name"\n', expected: "feature-name" },
+    { scenario: "single quotes", reply: "'feature-name'\n", expected: "feature-name" },
+    { scenario: "uppercase", reply: "FEATURE-NAME\n", expected: "feature-name" },
+    { scenario: "spaces", reply: "feature name here\n", expected: "feature-name-here" },
+    { scenario: "underscores", reply: "feature_name_here\n", expected: "feature-name-here" },
+    { scenario: "a feat/ prefix", reply: "feat/feature-name\n", expected: "feat/feature-name" },
+  ])("cleans $scenario in an engine reply", ({ reply, expected }) => {
     const { run, stub } = fixture();
-    stub("opencode", {
-      reply: "A preamble that must be ignored\n\nBranch: `\"'FEAT/Fix_USER Login'\"`\n\n",
-    });
-    expectBranch(run("Clean Reply"), "feat/fix-user-login");
+    stub("opencode", { reply });
+    expectBranch(run("Clean Reply"), expected);
   });
 
   test("cuts a cleaned engine reply to 50 characters", () => {
@@ -198,7 +209,7 @@ describe("ai-branch-name", () => {
     expect(fs.existsSync(defaultArguments)).toBe(false);
   });
 
-  test("opencode receives the configured small_model and full prompt", () => {
+  test.skipIf(!jq)("opencode receives the configured small_model and full prompt", () => {
     const { home, run, stub } = fixture();
     const config = path.join(home, ".config/opencode/opencode.json");
     fs.mkdirSync(path.dirname(config), { recursive: true });
@@ -216,6 +227,30 @@ describe("ai-branch-name", () => {
     const task = "Default Model";
 
     expectBranch(run(task), "feat/default-model");
+    expectArguments(argumentsFile, ["run", prompt(task), "--model", "openai/gpt-5.4-nano"]);
+  });
+
+  test.skipIf(!jq)("opencode defaults to the documented model when config omits small_model", () => {
+    const { home, run, stub } = fixture();
+    const config = path.join(home, ".config/opencode/opencode.json");
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ other_model: "fixture/other-model" }));
+    const argumentsFile = stub("opencode", { reply: "feat/default-without-small-model\n" });
+    const task = "Config Without Small Model";
+
+    expectBranch(run(task), "feat/default-without-small-model");
+    expectArguments(argumentsFile, ["run", prompt(task), "--model", "openai/gpt-5.4-nano"]);
+  });
+
+  test("opencode defaults to the documented model when jq is missing from PATH", () => {
+    const { home, run, stub } = fixture({ includeJq: false });
+    const config = path.join(home, ".config/opencode/opencode.json");
+    fs.mkdirSync(path.dirname(config), { recursive: true });
+    fs.writeFileSync(config, JSON.stringify({ small_model: "fixture/must-not-be-read" }));
+    const argumentsFile = stub("opencode", { reply: "feat/default-without-jq\n" });
+    const task = "Missing Jq";
+
+    expectBranch(run(task), "feat/default-without-jq");
     expectArguments(argumentsFile, ["run", prompt(task), "--model", "openai/gpt-5.4-nano"]);
   });
 
