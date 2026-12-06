@@ -221,6 +221,9 @@ const HC_AGENTS = new Set([
   "claude", "claude-code", "codex", "amp", "cmd", "command-code", "commandcode",
   "agy", "antigravity", "opencode", "pi", "gemini", "gemini-cli", "kimi", "kimi-code",
 ]);
+const EMPTY_WORKER_DETAIL = {
+  brief: null, pool: null, space: null, parent: null, msg: null, foreground: null,
+};
 
 export async function loadWorkers({ exec, repo, home }) {
   const errors = [];
@@ -253,7 +256,7 @@ export async function loadWorkers({ exec, repo, home }) {
       // A blocked terminal can return the whole visible screen instead of the requested tail.
       prompt = screen?.trim().split(/\r?\n/).slice(-6).join("\n") || null;
     }
-    return { ...worker, ...detail, status, prompt };
+    return { ...worker, ...(detail ?? EMPTY_WORKER_DETAIL), status, prompt };
   }));
   const workers = rows.filter(Boolean).sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   return { workers, errors };

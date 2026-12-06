@@ -278,6 +278,22 @@ describe("space board loaders", () => {
     });
   });
 
+  test.each([
+    { name: "failed", detail: { code: 1, stdout: "", stderr: "terminal unavailable" }, error: "terminal unavailable" },
+    { name: "malformed", detail: "invalid JSON", error: "invalid terminal detail" },
+  ])("keeps every worker field after a $name hc get", async ({ detail, error }) => {
+    const summary = { address: "t7", agent: "codex", where: "dotfiles / 1", status: "working", cwd: repo.main };
+    const { exec } = stubExec(({ args }) => {
+      if (args[0] === "ls") return JSON.stringify({ terminals: [{ state: "live", ...summary }] });
+      if (args.join(" ") === "get t7") return detail;
+      throw new Error(`unexpected argument list: ${args.join(" ")}`);
+    });
+    expect(await data.loadWorkers({ exec, repo, home })).toEqual({
+      workers: [{ ...summary, brief: null, pool: null, space: null, parent: null, msg: null, foreground: null, prompt: null }],
+      errors: [expect.stringContaining(error)],
+    });
+  });
+
   test("returns available briefs and reports missing or rejected reads", async () => {
     const briefDir = `${repo.main}/.agents/briefs`;
     const readText = async (path: string) => {
