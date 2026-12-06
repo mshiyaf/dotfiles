@@ -6,7 +6,7 @@ import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import * as herdr from "herdr";
 
-const { exec, readTextFile, watchFolder, window, focused, checking, run, theme } = herdr;
+const { exec, readTextFile, watchFolder, window, focused, checking, run, settings, theme } = herdr;
 
 // ---- Data: parsers and loaders (side effects are passed in, so tests run without Herdr) ----
 
@@ -444,17 +444,18 @@ export async function loadMachine({ exec }) {
 
 // ---- View ----
 
-const SECTIONS = ["Brief", "Workers", "Merge queue"];
-
 // ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
 // Module scope: the last attempt outlives a hide and restore (and a reopened board).
 const QUOTA_TTL = 300000;
 let quotaCache = null; // { at, result }
 let quotaLoad = null;
+const quotaDue = () => !quotaCache || Date.now() - quotaCache.at >= QUOTA_TTL;
+
 function cachedQuota() {
-  if (quotaCache && Date.now() - quotaCache.at < QUOTA_TTL) return Promise.resolve(quotaCache.result);
+  if (!quotaDue()) return Promise.resolve(quotaCache.result);
+  const at = Date.now();
   quotaLoad ??= loadQuota({ exec }).then((result) => {
-    quotaCache = { at: Date.now(), result };
+    quotaCache = { at, result };
     return result;
   }).finally(() => { quotaLoad = null; });
   return quotaLoad;
@@ -494,12 +495,18 @@ export default class SpaceBoard extends View {
     this.selected = null; // address of the worker row the keyboard is on
     this.tasks = [];
     this.watch = null;
-    this.watching = false;
     this.watchGen = 0;
     this.runId = 0; // bumped by stop(): what started before it is stale
     this.briefNames = null;
     this.handle = cx.focus_handle();
-    if (!checking()) this.handle.focus();
+    if (checking()) return;
+    this.handle.focus();
+    cx.spawn(async () => {
+      for (;;) {
+        const command = await herdr.nextCommand();
+        if (command === "focus") this.handle.focus();
+      }
+    });
   }
 
   // The next timer tick cancels all timers and the watcher if the board was hidden.
@@ -508,9 +515,16 @@ export default class SpaceBoard extends View {
     if (this.tasks.length || checking()) return; // a check must not run the loaders (ai-usage reads logins)
     const tick = (ms, fn) => cx.timer.every(ms, (cx) => (visible() ? fn(cx) : this.stop()));
     this.tasks = [
-      tick(3000, (cx) => { this.refreshWorkers(cx); this.refreshMachine(cx); }),
-      tick(10000, (cx) => { this.refreshQueue(cx); if (!this.watching) this.refreshBriefs(cx); }),
-      tick(300000, (cx) => this.refreshQuota(cx)),
+      tick(3000, (cx) => {
+        this.refreshWorkers(cx);
+        this.refreshMachine(cx);
+        if (!quotaLoad && quotaDue()) this.refreshQuota(cx);
+      }),
+      tick(10000, (cx) => {
+        this.refreshQueue(cx);
+        this.refreshBriefs(cx); // also covers changes the folder watcher misses
+        if (!this.watch) this.startWatch(cx);
+      }),
     ];
     this.briefNames = null;
     this.refreshWorkers(cx);
@@ -546,7 +560,8 @@ export default class SpaceBoard extends View {
       }
       this.repo = repo ?? null;
       if (!repo?.main) this.repoLoad = null; // a failed or timed-out lookup is asked again next tick
-      if (!this.watching) this.startWatch(cx);
+      if (!this.watch) this.startWatch(cx);
+      if (!this.repo?.main) this.setSection("briefs", [], repo?.errors);
       return this.repo;
     });
     return this.repoLoad;
@@ -600,13 +615,15 @@ export default class SpaceBoard extends View {
     if (!this.polling()) return;
     const runId = this.runId;
     const names = [...new Set(this.workers.rows.map((x) => x.brief).filter(Boolean))].sort();
-    this.briefNames = names.join("\n");
+    const key = names.join("\n");
+    this.briefNames = key;
+    const space = this.workerSpace;
     const repo = this.repo;
     cx.spawn(async (cx) => {
       if (!this.polling(runId)) return;
       const b = await loadBriefs({ readText: readTextFile, repo, names });
-      if (!this.polling(runId) || repo !== this.repo) return;
-      this.setSection("briefs", b.briefs, b.errors);
+      if (!this.polling(runId) || repo !== this.repo || space !== this.workerSpace || key !== this.briefNames) return;
+      this.setSection("briefs", b.briefs, [...(repo?.errors ?? []), ...b.errors]);
       cx.notify();
     });
   }
@@ -619,8 +636,9 @@ export default class SpaceBoard extends View {
       if (!this.polling(runId) || repo !== this.repo) return;
       const q = await loadQueue({ exec, readText: readTextFile, repo });
       if (!this.polling(runId) || repo !== this.repo) return;
-      this.queueData = q;
-      this.setSection("queue", q.queue, q.errors);
+      const errors = [...(repo?.errors ?? []), ...q.errors];
+      this.queueData = { ...q, errors };
+      this.setSection("queue", q.queue, errors);
       cx.notify();
     });
   }
@@ -656,18 +674,17 @@ export default class SpaceBoard extends View {
     const gen = ++this.watchGen;
     const dir = `${this.repo.main}/.agents/briefs`;
     cx.spawn(async (cx) => {
-      while (gen === this.watchGen && this.polling()) {
-        const p = watchFolder(dir);
-        this.watch = p;
-        this.watching = true;
-        try {
-          await p;
-        } catch {
-          if (gen === this.watchGen) this.watching = false; // the queue timer reloads briefs instead
-          return;
+      try {
+        while (gen === this.watchGen && this.polling()) {
+          this.watch = watchFolder(dir);
+          await this.watch;
+          if (gen !== this.watchGen) return;
+          this.refreshBriefs(cx);
         }
-        if (gen !== this.watchGen) return;
-        this.refreshBriefs(cx);
+      } catch {
+        // A missing or unwatched folder still refreshes on the queue timer.
+      } finally {
+        if (gen === this.watchGen) this.watch = null;
       }
     });
   }
@@ -676,7 +693,6 @@ export default class SpaceBoard extends View {
     this.watchGen++;
     this.watch?.cancel?.();
     this.watch = null;
-    this.watching = false;
   }
 
   async close() {
@@ -684,8 +700,7 @@ export default class SpaceBoard extends View {
   }
 
   setSection(key, rows, errors) {
-    const has = Array.isArray(rows) ? rows.length > 0 : rows != null;
-    this[key] = { loaded: true, rows, error: has || !errors?.length ? null : errors[0] };
+    this[key] = { loaded: true, rows, error: errors?.[0] ?? null };
   }
 
   // Opens the worker's terminal. It never types into it: a prompt is answered there, not here.
@@ -736,8 +751,8 @@ export default class SpaceBoard extends View {
   }
 
   label(t, text, detail) {
-    return h_flex().gap(8).items_center().justify_between()
-      .child(div().text_size(10).font_semibold().text_color(t.dim).min_w(0).truncate().child(text.toUpperCase()))
+    return h_flex().gap(8).items_center().justify_between().px(14).pt(9).pb(5)
+      .child(div().text_size(10.5).font_semibold().text_color(t.dim).min_w(0).truncate().child(text.toUpperCase()))
       .when(detail, (el) => el.child(this.note(t, detail).flex_none()));
   }
 
@@ -745,31 +760,40 @@ export default class SpaceBoard extends View {
     return div().h(1).w_full().bg(t.border).flex_none();
   }
 
-  note(t, text, color) {
-    return div().text_size(11).text_color(color ?? t.dim).child(text);
+  note(t, text, color = t.dim) {
+    return div().text_size(11).text_color(color).child(text);
   }
 
-  // Loading, error or empty note for a section, or null when it has rows to draw.
-  stateNote(t, s, empty) {
-    if (!s.loaded) return this.note(t, "Loading...");
-    if (s.error) return this.note(t, `Could not load: ${s.error}`, t.blocked);
-    if (!s.rows || (Array.isArray(s.rows) && !s.rows.length)) return this.note(t, empty);
+  mono(el) {
+    const font = settings()?.font;
+    return el.font_family(typeof font === "string" ? font : "JetBrains Mono");
+  }
+
+  stateNote(t, state, empty, errorLabel) {
+    if (!state.loaded) return this.note(t, "Loading…");
+    if (state.error) return this.note(t, errorLabel, t.blocked);
+    if (!state.rows || (Array.isArray(state.rows) && !state.rows.length)) return this.note(t, empty);
     return null;
   }
 
-  // A section is its label and rows as direct children of the scroll area (so a row can be scrolled to),
-  // with a divider before every section but the first.
-  section(t, name, body, first, detail) {
-    return [...(first ? [] : [this.divider(t).mt(4)]), this.label(t, name, detail), ...body];
+  // Keep worker rows as direct scroll children so keyboard selection can reveal one.
+  section(t, name, body, { first = false, detail = null } = {}) {
+    return [
+      ...(first ? [] : [this.divider(t)]),
+      this.label(t, name, detail),
+      ...body.map((row) => v_flex().px(14).child(row)),
+      div().h(10).flex_none(),
+    ];
   }
 
-  briefBlock(t, b) {
-    const done = b.items.filter((item) => item.done).length;
-    return v_flex().gap(4)
-      .child(this.label(t, `Brief · ${b.name}`, `${done} of ${b.items.length}`))
-      .children(b.items.map((item) => h_flex().gap(4).items_start()
-        .child(div().w(12).flex_none().text_color(item.done ? t.ansi2 : t.dim).child(item.done ? "✓" : "○"))
-        .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text))));
+  briefBlock(t, brief, first, warning) {
+    const done = brief.items.filter((item) => item.done).length;
+    const rows = brief.items.map((item) => h_flex().gap(4).items_start().py(2)
+      .child(div().w(12).flex_none().text_color(item.done ? t.ansi2 : t.dim).child(item.done ? "✓" : "○"))
+      .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text)));
+    if (!rows.length) rows.push(this.note(t, "No checklist items"));
+    if (warning) rows.push(warning);
+    return this.section(t, `Brief · ${brief.name}`, rows, { first, detail: `${done} of ${brief.items.length}` });
   }
 
   workerColor(t, state) {
@@ -785,19 +809,22 @@ export default class SpaceBoard extends View {
     const state = merged ? "merged" : workerDisplayState(w);
     const color = this.workerColor(t, state);
     const pool = workerPool(w.pool);
-    return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).rounded(3)
+    const name = div().min_w(0).truncate().child(w.name || w.address);
+    if (!w.name) this.mono(name);
+    return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).mx(-6).rounded(6)
       .on_click(() => this.open(w.address))
       .when(selected && !needsYou(w), (el) => el.bg(t.selected))
       .when(needsYou(w), (el) => el.bg(tint(t.blocked, selected ? "40" : "22")))
       .child(h_flex().gap(8).items_center()
         .child(div().size(7).flex_none().rounded(4).bg(color))
         .child(h_flex().gap(6).items_center().flex_1().min_w(0)
-          .child(div().truncate().child(w.name || w.address))
-          .when(pool, (el) => el.child(this.note(t, pool).truncate())))
+          .child(name)
+          .when(pool, (el) => el.child(this.note(t, pool).min_w(0).truncate())))
         .child(this.note(t, state, color).flex_none())
-        .child(this.note(t, statusAge(w.statusMs)).w(30).flex_none().text_right()))
-      .when(needsYou(w) && w.msg, (el) => el.child(this.note(t, w.msg, t.muted).pl(15)))
-      .when(needsYou(w), (el) => el.child(this.note(t, "Enter to open", t.blocked).pl(15)));
+        .child(this.mono(this.note(t, statusAge(w.statusMs))).w(30).flex_none().text_right()))
+      .when(needsYou(w), (el) => el.child(h_flex().gap(6).pl(15).items_start().justify_between()
+        .when(w.msg, (row) => row.child(this.note(t, w.msg, t.muted).min_w(0)))
+        .child(this.note(t, "↵ open", t.foreground).px(4).rounded(3).bg(t.raised).flex_none())));
   }
 
   queueRow(t, q) {
@@ -807,12 +834,14 @@ export default class SpaceBoard extends View {
     return h_flex().gap(6).items_center().py(2)
       .child(h_flex().w(14).flex_none().items_center()
         .child(q.merged ? div().text_color(color).child("✓") : div().size(7).rounded(4).bg(color)))
-      .child(div().flex_1().truncate().child(`wt/${q.task}`))
-      .child(this.note(t, state).flex_none());
+      .child(this.mono(div()).flex_1().min_w(0).truncate().child(`wt/${q.task}`))
+      .child(h_flex().gap(3).items_center().flex_none()
+        .child(this.note(t, q.mergedSha ? "merged ·" : state, t.muted))
+        .when(q.mergedSha, (el) => el.child(this.mono(this.note(t, q.mergedSha, t.muted)))));
   }
 
   bar(t, pct, tone) {
-    const color = tone === "red" ? t.blocked : tone === "amber" ? t.working : t.dim;
+    const color = tone === "red" ? t.blocked : tone === "amber" ? t.working : t.muted;
     return div().h(4).w_full().rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`));
   }
 
@@ -821,10 +850,12 @@ export default class SpaceBoard extends View {
   }
 
   barRow(t, label, pct, value, tone = "grey") {
-    return h_flex().gap(10).items_center().py(2)
-      .child(div().w(94).flex_none().truncate().child(label))
+    const amount = this.note(t, value, t.muted);
+    if (/^[\d$]/.test(value)) this.mono(amount);
+    return h_flex().gap(10).items_center().py(2.5)
+      .child(div().w(96).flex_none().truncate().child(label))
       .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
-      .child(this.note(t, value, t.muted).w(80).flex_none().text_right());
+      .child(amount.w(80).flex_none().text_right());
   }
 
   machineRows(t) {
@@ -851,40 +882,49 @@ export default class SpaceBoard extends View {
     const t = theme();
     const kids = [];
 
-    const briefNote = this.stateNote(t, this.briefs, "No live worker has a brief");
-    if (briefNote) kids.push(...this.section(t, SECTIONS[0], [briefNote], true));
-    else kids.push(...this.briefs.rows.map((b) => this.briefBlock(t, b)));
+    const briefNote = this.stateNote(t, this.briefs, "No live worker has a brief", "Could not load one or more briefs");
+    if (!this.briefs.rows.length) {
+      kids.push(...this.section(t, "Brief", [briefNote], { first: true }));
+    } else {
+      const last = this.briefs.rows.length - 1;
+      this.briefs.rows.forEach((brief, i) => kids.push(...this.briefBlock(t, brief, i === 0, i === last ? briefNote : null)));
+    }
 
-    const workerNote = this.stateNote(t, this.workers, "No workers in this space");
-    const head = kids.length + 2; // the divider and label come before the first worker row
     const counts = this.workerCounts;
     const workerSummary = counts && `${counts.workingHere} of ${counts.here} here · ${counts.workingTotal} of ${counts.total} total`;
-    const workerRows = workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address));
-    kids.push(...this.section(t, SECTIONS[1], workerRows, false, workerSummary));
+    const workerNote = this.stateNote(t, this.workers, "No workers in this space", "Could not load all worker details");
+    const head = kids.length + 2; // the divider and label come before the first worker row
+    const selected = this.current()?.address;
+    const workerRows = this.workers.rows.map((w) => this.workerRow(t, w, w.address === selected));
+    if (workerNote) workerRows.push(workerNote);
+    kids.push(...this.section(t, "Workers", workerRows, { detail: workerSummary }));
     this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
-    const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
-    const queueRows = queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q));
-    kids.push(...this.section(t, SECTIONS[2], queueRows, false, "asks you only if critical"));
+    const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge", "Could not load the full merge queue");
+    const queueRows = this.queue.rows.map((q) => this.queueRow(t, q));
+    if (queueNote) queueRows.push(queueNote);
+    kids.push(...this.section(t, "Merge queue", queueRows, { detail: "asks you only if critical" }));
 
-    const machineNote = this.stateNote(t, this.machine, "No machine data");
     const room = this.machine.rows && workerRoom(this.machine.rows);
-    kids.push(...this.section(t, "Machine", [...(machineNote ? [machineNote] : []), ...this.machineRows(t)],
-      false, room == null ? null : `room for ${room} more`));
+    const machineNote = this.stateNote(t, this.machine, "No machine data", "Some machine readings are unavailable");
+    const machineRows = this.machineRows(t);
+    if (machineNote) machineRows.push(machineNote);
+    kids.push(...this.section(t, "Machine", machineRows, { detail: room == null ? null : `room for ${room} more` }));
 
-    const quotaNote = this.stateNote(t, this.quota, "No quota data");
-    const quotaRows = quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p));
-    kids.push(...this.section(t, "Quota used", [...quotaRows, this.poolRow(t, AGY_QUOTA)], false, "ai-usage · 5 min"));
+    const quotaNote = this.stateNote(t, this.quota, "No quota data", "Could not load quota from ai-usage");
+    const quotaRows = this.quota.rows.map((pool) => this.poolRow(t, pool));
+    if (quotaNote) quotaRows.push(quotaNote);
+    kids.push(...this.section(t, "Quota used", [...quotaRows, this.poolRow(t, AGY_QUOTA)], { detail: "ai-usage · 5 min" }));
 
-    return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
+    return v_flex().id("space-board").size_full().min_h(0).bg(t.background).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_key_up((e, cx) => this.keyUp(e, cx))
-      .child(h_flex().id("space-board-header").h(30).flex_none().items_center().justify_between()
+      .child(h_flex().id("space-board-header").h(30).px(14).flex_none().items_center().justify_between()
         .on_click(() => this.handle.focus())
         .child(div().font_semibold().child("Board"))
         .child(this.note(t, "⌃⇧A")))
       .child(this.divider(t))
-      .child(v_flex().id("space-board-scroll").flex_1().gap(6).py(8).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
+      .child(v_flex().id("space-board-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
   }
 }
