@@ -88,7 +88,7 @@ function directCommandReason(tokens: string[], policy: CommandPolicy): string | 
   if (program === "sudo" && !policy.allowSandboxElevation) return "runs with elevated privileges";
 
   if (["bash", "sh", "zsh"].includes(program)) {
-    const commandIndex = args.findIndex((arg) => arg === "-c" || arg === "--command");
+    const commandIndex = args.findIndex((arg) => arg === "--command" || (/^-[a-zA-Z]+$/.test(arg) && arg.includes("c")));
     if (commandIndex >= 0 && args[commandIndex + 1]) return blockedCommandReason(args[commandIndex + 1], policy);
   }
 
