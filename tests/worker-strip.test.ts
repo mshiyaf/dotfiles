@@ -112,6 +112,11 @@ describe("worker preview", () => {
     expect(strip.previewHeader({ pool: "agy", turn: 0, cwd: "C:\\worktrees\\repo\\ui-check\\" }))
       .toBe("agy · turn 0 · wt/ui-check");
     expect(strip.previewHeader({ pool: null, turn: null, cwd: null })).toBe("");
+    // The main checkout is not a worktree, and a subfolder still names its worktree.
+    expect(strip.previewHeader({ pool: "codex-personal", turn: 3, cwd: "/home/me/dev/dotfiles" }))
+      .toBe("codex personal · turn 3 · dotfiles");
+    expect(strip.workerPlace("/home/me/.herdr/worktrees/repo/launcher-core/src/lib")).toBe("wt/launcher-core");
+    expect(strip.workerPlace("/home/me/.herdr/worktrees/repo")).toBe("repo");
   });
 
   test("strips control sequences and numbers the last six lines, keeping a prompt intact", async () => {
@@ -122,14 +127,15 @@ describe("worker preview", () => {
     const exec = mock(async () => ok(text));
 
     expect(await strip.loadPreview(exec, "remote/t4")).toEqual({ error: false, lines: [
-      { number: 1, text: "Working" },
-      { number: 2, text: "" },
+      { number: 1, text: "discarded" },
+      { number: 2, text: "Working" },
       { number: 3, text: "Docs" },
       { number: 4, text: "Do you trust the contents of this project?" },
       { number: 5, text: "  ❯ Yes, I trust this folder" },
       { number: 6, text: "  No, exit" },
     ] });
-    expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "6"], { timeout: 2500 });
+    // Twelve lines are read so that six remain after blank ones are dropped.
+    expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "12"], { timeout: 2500 });
   });
 
   test("keeps the last progress update and strips stray terminal controls", () => {

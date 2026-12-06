@@ -5,6 +5,8 @@ import { checking, exec, focused, layout, nextCommand, panes, run, theme, window
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
 const PREVIEW_LINES = 6;
+// Read more than we show, so blank screen lines can be dropped and six real ones remain.
+const READ_LINES = PREVIEW_LINES * 2;
 
 // The hc parsers, command helper, worker selection, status order and visibility
 // guard come from space-board. Stowed mods cannot import from sibling folders.
@@ -115,13 +117,22 @@ export function workerPool(pool) {
   return pool?.replaceAll("-", " ") ?? "";
 }
 
+// Where the worker runs: `wt/<task>` inside a worktree (`.../worktrees/<repo>/<task>/...`,
+// subfolders included), else just the folder name, since the main checkout is not a worktree.
+export function workerPlace(cwd) {
+  const parts = String(cwd ?? "").split(/[/\\]+/).filter(Boolean);
+  const at = parts.lastIndexOf("worktrees");
+  if (at >= 0 && parts.length > at + 2) return "wt/" + parts[at + 2];
+  return parts.at(-1) ?? null;
+}
+
 export function previewHeader(worker) {
   // The launch directory stays at the worktree root if the agent changes folders.
-  const task = (worker.cwd ?? worker.foregroundCwd)?.split(/[/\\]+/).filter(Boolean).at(-1);
+  const place = workerPlace(worker.cwd ?? worker.foregroundCwd);
   return [
     workerPool(worker.pool),
     worker.turn == null ? null : "turn " + worker.turn,
-    task ? "wt/" + task : null,
+    place,
   ].filter(Boolean).join(" · ");
 }
 
@@ -139,13 +150,14 @@ export function stripAnsi(text) {
 
 export function previewLines(text) {
   const output = stripAnsi(text).trimEnd();
-  return output ? output.split("\n").slice(-PREVIEW_LINES)
+  // Blank screen lines carry nothing, so only lines with text are shown and numbered.
+  return output ? output.split("\n").filter((line) => line.trim()).slice(-PREVIEW_LINES)
     .map((line, index) => ({ number: index + 1, text: line })) : [];
 }
 
 export async function loadPreview(exec, address) {
   const errors = [];
-  const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(PREVIEW_LINES)]);
+  const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(READ_LINES)]);
   return { lines: output === null ? [] : previewLines(output), error: errors.length > 0 };
 }
 

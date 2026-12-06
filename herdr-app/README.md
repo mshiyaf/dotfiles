@@ -43,7 +43,7 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 - Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to show the worker, and `Esc` to hide the strip.
   Enter focuses an existing pane or opens a peek over the tab.
   Closing the peek leaves the worker running.
-  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for the worker tabs and `hc read <terminal> --lines 6` for the selected worker's preview.
+  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for the worker tabs and `hc read <terminal> --lines 12` for the selected worker's preview, which shows its last six lines with text.
 - `agent-resume` learns sessions from hooks.
   Claude's hook is in `agents/.claude/settings.json`.
   Codex and Antigravity keep theirs in machine-local files, so add them with `python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py install-hooks`.
