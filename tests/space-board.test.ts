@@ -33,7 +33,7 @@ test("both board shortcuts toggle the hidden column beside the terminals", () =>
   const board = sheet?.children?.at(-1);
   expect(sheet?.type).toBe("row");
   expect(sheet?.children?.[0]?.content).toMatchObject({ tab: "active" });
-  expect(sheet?.divider).toMatchObject({ width: 1, color: "border" });
+  expect(sheet?.divider).toEqual({ width: 1, color: "border", hover: "accent", active: "accent" });
   expect(board).toMatchObject({
     id: "board", type: "column", hidden: true, size: { px: 340 },
     children: [{ content: { mod: "space-board" } }],

@@ -798,7 +798,7 @@ export default class SpaceBoard extends View {
   briefBlock(t, brief, first, warning) {
     const done = brief.items.filter((item) => item.done).length;
     const rows = brief.items.map((item) => h_flex().gap(4).items_start().py(2)
-      .child(div().w(12).flex_none().text_color(item.done ? t.ansi2 : t.dim).child(item.done ? "✓" : "○"))
+      .child(div().w(12).flex_none().text_color(item.done ? t.done : t.dim).child(item.done ? "✓" : "○"))
       .child(div().min_w(0).text_color(item.done ? t.foreground : t.muted).child(item.text)));
     if (!rows.length) rows.push(this.note(t, "No checklist items"));
     if (warning) rows.push(warning);
@@ -809,7 +809,7 @@ export default class SpaceBoard extends View {
     if (state === "blocked" || state === "error") return t.blocked;
     if (state === "working") return t.working;
     if (state === "reviewing") return t.ansi5;
-    if (state === "done" || state === "merged") return t.ansi2;
+    if (state === "done" || state === "merged") return t.done;
     return t.dim;
   }
 
@@ -830,7 +830,7 @@ export default class SpaceBoard extends View {
           .child(name)
           .when(pool, (el) => el.child(this.note(t, pool).min_w(0).truncate())))
         .child(this.note(t, state, color).flex_none())
-        .child(this.mono(this.note(t, statusAge(w.statusMs))).w(30).flex_none().text_right()))
+        .child(this.note(t, statusAge(w.statusMs)).w(30).flex_none().text_right()))
       .when(needsYou(w), (el) => el.child(h_flex().gap(6).pl(15).items_start().justify_between()
         .when(w.msg, (row) => row.child(this.note(t, w.msg, t.muted).min_w(0)))
         .child(this.note(t, "↵ open", t.foreground).px(4).rounded(3).bg(t.raised).flex_none())));
@@ -838,15 +838,13 @@ export default class SpaceBoard extends View {
 
   queueRow(t, q) {
     const state = mergeQueueState(q, this.allWorkers);
-    const color = q.merged || state === "ready" ? t.ansi2
+    const color = q.merged || state === "ready" ? t.done
       : state === "review: FIX FIRST" ? t.blocked : state === "working" ? t.working : t.dim;
     return h_flex().gap(6).items_center().py(2)
       .child(h_flex().w(14).flex_none().items_center()
         .child(q.merged ? div().text_color(color).child("✓") : div().size(7).rounded(4).bg(color)))
       .child(this.mono(div()).flex_1().min_w(0).truncate().child(`wt/${q.task}`))
-      .child(h_flex().gap(3).items_center().flex_none()
-        .child(this.note(t, q.mergedSha ? "merged ·" : state, t.muted))
-        .when(q.mergedSha, (el) => el.child(this.mono(this.note(t, q.mergedSha, t.muted)))));
+      .child(this.note(t, state, t.muted).flex_none());
   }
 
   bar(t, pct, tone) {
@@ -859,12 +857,10 @@ export default class SpaceBoard extends View {
   }
 
   barRow(t, label, pct, value, tone = "grey") {
-    const amount = this.note(t, value, t.muted);
-    if (/^[\d$]/.test(value)) this.mono(amount);
     return h_flex().gap(10).items_center().py(2.5)
       .child(div().w(96).flex_none().truncate().child(label))
       .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
-      .child(amount.w(80).flex_none().text_right());
+      .child(this.note(t, value, t.muted).w(80).flex_none().text_right());
   }
 
   machineRows(t) {
@@ -932,7 +928,7 @@ export default class SpaceBoard extends View {
       .child(h_flex().id("space-board-header").h(30).px(14).flex_none().items_center().justify_between()
         .on_click(() => this.handle.focus())
         .child(div().font_semibold().child("Board"))
-        .child(this.note(t, "⌃⇧A")))
+        .child(this.mono(this.note(t, "⌃⇧A", t.muted))))
       .child(this.divider(t))
       .child(v_flex().id("space-board-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
   }
