@@ -248,6 +248,25 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 patch.object(USAGE, "Path", side_effect=lambda p: fake / str(p)[6:]):
             self.assertTrue(USAGE.herdr_app_running())
 
+    def test_app_is_launched_fully_detached(self):
+        with patch.object(USAGE.shutil, "which", return_value="/usr/bin/setsid"), \
+                patch.object(USAGE.subprocess, "run") as run, patch.object(USAGE.subprocess, "Popen") as popen:
+            USAGE.launch_herdr_app()
+        self.assertEqual(run.call_args.args[0], ["/usr/bin/setsid", "-f", "herdr-app"])
+        popen.assert_not_called()
+
+    def test_app_launch_without_setsid_double_forks(self):
+        forks = iter([0, 0])
+        calls = []
+        with patch.object(USAGE.shutil, "which", return_value=None), \
+                patch.object(USAGE.os, "fork", side_effect=lambda: next(forks)), \
+                patch.object(USAGE.os, "setsid", side_effect=lambda: calls.append("setsid")), \
+                patch.object(USAGE.os, "open", return_value=9), patch.object(USAGE.os, "dup2"), patch.object(USAGE.os, "wait"), \
+                patch.object(USAGE.os, "execvp", side_effect=lambda *a: calls.append(a)), \
+                patch.object(USAGE.os, "_exit", side_effect=lambda code: calls.append("exit")):
+            USAGE.launch_herdr_app()
+        self.assertEqual(calls[:2], ["setsid", ("herdr-app", ["herdr-app"])])
+
     def fake_clock(self):
         now = [0.0]
 

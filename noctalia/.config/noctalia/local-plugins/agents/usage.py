@@ -838,11 +838,26 @@ def hc_sessions() -> list:
 
 
 def launch_herdr_app() -> None:
-    # A bare `herdr-app` opens (or raises) the window.
-    subprocess.Popen(
-        ["herdr-app"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL, start_new_session=True,
-    )
+    """Start a bare `herdr-app` fully detached, keeping no child handle."""
+    setsid = shutil.which("setsid")
+    if setsid:
+        # `setsid -f` forks and returns at once, so the app is never our child.
+        subprocess.run(
+            [setsid, "-f", "herdr-app"], stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL, check=True, timeout=5,
+        )
+        return
+    if os.fork() == 0:
+        try:
+            os.setsid()
+            if os.fork() == 0:
+                null = os.open(os.devnull, os.O_RDWR)
+                for fd in (0, 1, 2):
+                    os.dup2(null, fd)
+                os.execvp("herdr-app", ["herdr-app"])
+        finally:
+            os._exit(0)
+    os.wait()
 
 
 def herdr_app_running() -> bool:
@@ -911,7 +926,7 @@ def ensure_herdr_app(wait: float = 10.0) -> bool:
         if not herdr_app_running():
             try:
                 launch_herdr_app()
-            except OSError:
+            except (OSError, subprocess.SubprocessError):
                 return False
         while time.monotonic() < deadline:
             if app_up(deadline):
