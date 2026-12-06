@@ -111,10 +111,11 @@ describe("space board brief parsers", () => {
     });
   });
 
-  test("reads verdicts in reports and review headings with FIX FIRST taking priority", () => {
+  test("reads the last verdict from a report or review headings", () => {
     expect(data.reviewVerdict("Verdict FIX FIRST, 0 BLOCKING.")).toBe("FIX FIRST");
     expect(data.reviewVerdict("## Review round 1: MERGE")).toBe("MERGE");
     expect(data.reviewVerdict("## Review round 1: MERGE\n## Review round 2: FIX FIRST")).toBe("FIX FIRST");
+    expect(data.reviewVerdict('The previous verdict was "FIX FIRST".\n\nMERGE')).toBe("MERGE");
     expect(data.reviewVerdict("## Result\nFast-forwarded after review.")).toBeNull();
   });
 });
@@ -272,7 +273,7 @@ describe("space board loaders", () => {
       "merged.md": "## Merged\nFast-forwarded into main.",
       "review-file.md": "## Review round 1: MERGE",
       "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
-      "brief-review.md": "## Review round 1: MERGE",
+      "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE",
       "unreviewed.md": "## Next\nReport a verdict of MERGE or FIX FIRST.",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;

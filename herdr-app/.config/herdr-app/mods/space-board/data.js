@@ -109,9 +109,8 @@ export function parseBrief(markdown, name) {
 }
 
 export function reviewVerdict(text) {
-  if (/\bFIX\s+FIRST\b/.test(text)) return "FIX FIRST";
-  if (/\bMERGE\b/.test(text)) return "MERGE";
-  return null;
+  const verdict = text.match(/\b(?:FIX\s+FIRST|MERGE)\b/g)?.at(-1);
+  return verdict?.replace(/\s+/, " ") ?? null;
 }
 
 export function parseWorktrees(porcelain, mainPath) {
@@ -267,10 +266,10 @@ export async function loadQueue({ exec, readText, repo }) {
     const ahead = nonnegativeInteger(counts?.trim());
     if (counts !== null && ahead === null) errors.push(`git rev-list (${path}): invalid commit count`);
     const dirty = status === null ? null : status.length > 0;
-    const headings = (brief ?? "").split(/\r?\n/)
+    const heading = (brief ?? "").split(/\r?\n/)
       .map((line) => line.match(/^ {0,3}##[\t ]+(.+)$/)?.[1] ?? "")
-      .filter((heading) => REVIEW_ROUND.test(heading));
-    const review = reviewVerdict(report ?? "") ?? reviewVerdict(headings.join("\n"));
+      .filter((heading) => REVIEW_ROUND.test(heading)).at(-1);
+    const review = reviewVerdict(report ?? "") ?? reviewVerdict(heading ?? "");
     return { ...worktree, ahead, dirty, review };
   }));
 
