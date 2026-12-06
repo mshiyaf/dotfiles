@@ -264,7 +264,7 @@ export default class WorkerStrip extends View {
     if (!address || !this.workers?.some((worker) => worker.address === address)) return;
     const pane = panes().find((pane) => pane.terminal === address);
     if (pane) run("pane.focus", { pane: pane.pane });
-    else run("terminal.keep", { terminal: address, place: "right" });
+    else run("terminal.peek", { terminal: address });
   }
 
   keyDown(event, cx) {
@@ -318,7 +318,7 @@ export default class WorkerStrip extends View {
       .child(h_flex().id("worker-tabs").role("tab_list").accessibility_label("Workers").flex_1().min_w(0).items_center().gap(2)
         .overflow_x_scroll().track_scroll(this.tabsScroll).children(tabs))
       .child(div().text_size(11).text_color(t.dim).max_w("50%").truncate()
-        .child("Tab next · Enter split · Esc hide"));
+        .child("Tab next · Enter open · Esc hide"));
   }
 
   renderPreview(t, monoFont, worker) {

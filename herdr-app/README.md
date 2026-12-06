@@ -40,7 +40,9 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
   The first press in a new pair of panes only remembers where you are.
 - `float-space` opens with the keyboard in its header: `c` new terminal, `n`/`p` switch, `x` end, `z` size, `m` notes, `Esc` hide.
   Click a terminal to type in it, because commands can't focus a terminal in an overlay.
-- Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to open the worker in a split or focus its existing pane, and `Esc` to hide the strip.
+- Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to show the worker, and `Esc` to hide the strip.
+  Enter focuses an existing pane or opens a peek over the tab.
+  Closing the peek leaves the worker running.
   Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for the worker tabs and `hc read <terminal> --lines 6` for the selected worker's preview.
 - `agent-resume` learns sessions from hooks.
   Claude's hook is in `agents/.claude/settings.json`.

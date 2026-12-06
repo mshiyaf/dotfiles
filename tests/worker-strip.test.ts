@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import keys from "../herdr-app/.config/herdr-app/keys.json";
 import workspace from "../herdr-app/.config/herdr-app/layouts/workspace.json";
 import manifest from "../herdr-app/.config/herdr-app/mods/worker-strip/mod.json";
@@ -137,6 +137,27 @@ describe("worker preview", () => {
     expect(await strip.loadPreview(async () => ({ code: 1, stderr: "gone", stdout: "" }), "t2"))
       .toEqual({ error: true, lines: [] });
   });
+});
+
+test("focuses an existing worker pane or opens a temporary peek", async () => {
+  const herdr = await import("herdr");
+  const panes = spyOn(herdr, "panes").mockReturnValue([{ pane: "p2", terminal: "t2" }]);
+  const run = spyOn(herdr, "run");
+  try {
+    const view = new strip.default();
+    Object.assign(view, { workers: [{ address: "t2" }, { address: "t3" }] });
+
+    view.open("t2");
+    view.open("t3");
+
+    expect(run.mock.calls).toEqual([
+      ["pane.focus", { pane: "p2" }],
+      ["terminal.peek", { terminal: "t3" }],
+    ]);
+  } finally {
+    panes.mockRestore();
+    run.mockRestore();
+  }
 });
 
 test("cycles tabs in both directions and opens only on Enter release", () => {
