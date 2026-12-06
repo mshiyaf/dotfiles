@@ -158,3 +158,151 @@ detached
     expect(data.parsePools("invalid JSON")).toEqual([]);
   });
 });
+
+const repo = { main: "/home/dev/repos/dotfiles", name: "dotfiles" };
+const worktreeRoot = "/home/dev/.herdr/worktrees/dotfiles";
+type Command = { command: string; args: string[]; cwd?: string; timeout: number };
+type CommandResult = { code: number; stdout: string; stderr: string };
+
+function stubExec(reply: (call: Command) => string | CommandResult) {
+  const calls: Command[] = [];
+  const exec = async (command: string, args: string[], options: { cwd?: string; timeout: number }) => {
+    const call = { command, args, ...options };
+    calls.push(call);
+    expect(call.timeout).toBeGreaterThan(0);
+    const result = reply(call);
+    return typeof result === "string" ? { code: 0, stdout: result, stderr: "" } : result;
+  };
+  return { exec, calls };
+}
+
+describe("space board loaders", () => {
+  test("resolves the main checkout even when launched in a worktree", async () => {
+    const cwd = `${worktreeRoot}/active/nested`;
+    const { exec, calls } = stubExec(() => `${repo.main}/.git\n`);
+    expect(await data.loadRepo({ exec, cwd })).toEqual({ ...repo, errors: [] });
+    expect(calls).toEqual([{
+      command: "git", args: ["rev-parse", "--path-format=absolute", "--git-common-dir"], cwd,
+      timeout: expect.any(Number),
+    }]);
+    const bare = stubExec(() => "/home/dev/repos/dotfiles.git\n");
+    expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
+  });
+
+  test("filters by repository and agent, enriches worker labels, and reads blocked prompts only", async () => {
+    const row = (address: string, agent: string, status: string, cwd: string) => ({
+      address, state: "live", agent, status, where: "dotfiles / 1", cwd,
+    });
+    const listing = { terminals: [
+      row("t1", "claude-code", "working", repo.main),
+      row("t2", "codex", "working", `${worktreeRoot}/active/src`),
+      row("t3", "codex", "blocked", `${repo.main}-fork`),
+      row("t4", "mksh", "working", repo.main),
+      row("t5", "codex", "blocked", `${worktreeRoot}-fork/active`),
+      row("t6", "codex", "blocked", `/home/other/.herdr/worktrees/dotfiles/active`),
+      row("t7", "pi", "error", `${worktreeRoot}/review`),
+    ] };
+    const { exec, calls } = stubExec(({ command, args }) => {
+      if (command === "printenv" && args[0] === "HOME") return "/home/dev\n";
+      if (command === "hc" && args[0] === "ls") return JSON.stringify(listing);
+      if (command === "hc" && args[0] === "get") {
+        const detail = {
+          t1: { foreground: { name: "claude" }, status: { state: "working" } },
+          t2: { parent: "t1", foreground: { name: "codex" }, status: { state: "blocked", msg: "Approval" }, labels: {
+            brief: "space-board-data", pool: "codex-personal", "herdr.space": "sp1",
+          } },
+          t7: { foreground: { name: "pi" }, status: { state: "error" } },
+        }[args[1]];
+        if (detail) return JSON.stringify({ address: args[1], ...detail });
+      }
+      if (command === "hc" && args.join(" ") === "read t2 --lines 6") return "\nAllow this command?\n  1. Approve\n";
+      throw new Error(`unexpected invocation: ${command} ${args.join(" ")}`);
+    });
+    const result = await data.loadWorkers({ exec, repo });
+    expect(result.errors).toEqual([]);
+    expect(result.workers.map((worker) => [worker.address, worker.status])).toEqual([
+      ["t2", "blocked"], ["t7", "error"], ["t1", "working"],
+    ]);
+    expect(result.workers[0]).toMatchObject({
+      brief: "space-board-data", pool: "codex-personal", space: "sp1", parent: "t1",
+      msg: "Approval", prompt: "Allow this command?\n  1. Approve",
+    });
+    expect(calls.filter(({ args }) => args[0] === "read").map(({ args }) => args)).toEqual([
+      ["read", "t2", "--lines", "6"],
+    ]);
+  });
+
+  test("returns an empty worker list and an error when hc fails or returns malformed JSON", async () => {
+    const failed = stubExec(() => ({ code: 1, stdout: "", stderr: "core unavailable" }));
+    expect(await data.loadWorkers({ exec: failed.exec, repo })).toEqual({
+      workers: [], errors: [expect.stringContaining("core unavailable")],
+    });
+    const malformed = stubExec(() => "invalid JSON");
+    expect(await data.loadWorkers({ exec: malformed.exec, repo })).toEqual({
+      workers: [], errors: [expect.stringContaining("hc ls")],
+    });
+  });
+
+  test("returns available briefs and reports missing or rejected reads", async () => {
+    const briefDir = `${repo.main}/.agents/briefs`;
+    const readText = async (path: string) => {
+      if (path === `${briefDir}/noctalia-hc-followups.md`) return followups;
+      if (path === `${briefDir}/missing.md`) return null;
+      throw new Error("read denied");
+    };
+    const result = await data.loadBriefs({ readText, repo, names: ["noctalia-hc-followups", "missing", "denied"] });
+    expect(result.briefs).toEqual([data.parseBrief(followups, "noctalia-hc-followups")]);
+    expect(result.errors).toEqual([expect.stringContaining("missing.md"), expect.stringContaining("read denied")]);
+  });
+
+  test("skips merged worktrees and uses the review report or brief heading", async () => {
+    const tasks = ["merged", "review-file", "brief-review", "unreviewed"];
+    const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
+      `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
+    ))].join("\n\n");
+    const { exec, calls } = stubExec(({ command, args, cwd }) => {
+      if (command !== "git") throw new Error(`unexpected command: ${command}`);
+      if (args.join(" ") === "worktree list --porcelain -z" && cwd === repo.main) return worktrees.replaceAll("\n", "\0") + "\0\0";
+      if (cwd === `${worktreeRoot}/merged`) throw new Error("merged worktree was queried");
+      if (args.join(" ") === "rev-list --count main..HEAD") return "2\n";
+      if (args.includes("status")) return cwd?.endsWith("/review-file") ? "?? untracked.txt\n" : "";
+      throw new Error(`unexpected argument list: ${args.join(" ")}`);
+    });
+    const files = {
+      "merged.md": "## Merged\nFast-forwarded into main.",
+      "review-file.md": "## Review round 1: MERGE",
+      "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
+      "brief-review.md": "## Review round 1: MERGE",
+      "unreviewed.md": "## Next\nReport a verdict of MERGE or FIX FIRST.",
+    };
+    const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;
+
+    expect(await data.loadQueue({ exec, readText, repo })).toEqual({
+      queue: [
+        { task: "review-file", branch: "feat/review-file", path: `${worktreeRoot}/review-file`, ahead: 2, dirty: true, review: "FIX FIRST" },
+        { task: "brief-review", branch: "feat/brief-review", path: `${worktreeRoot}/brief-review`, ahead: 2, dirty: false, review: "MERGE" },
+        { task: "unreviewed", branch: "feat/unreviewed", path: `${worktreeRoot}/unreviewed`, ahead: 2, dirty: false, review: null },
+      ],
+      errors: [],
+    });
+    expect(calls.some(({ cwd }) => cwd === `${worktreeRoot}/merged`)).toBe(false);
+  });
+
+  test("returns quota and preserves machine readings when one command rejects", async () => {
+    const { exec } = stubExec(({ command, args }) => {
+      if (command === "ai-usage" && args[0] === "--json") return JSON.stringify([
+        { agent: "Claude", account: "work", left: 47, status: "usable", nextResetAt: null },
+      ]);
+      if (command === "cat" && args[0] === "/proc/meminfo") return "MemTotal: 4096000 kB\nMemAvailable: 2048000 kB\n";
+      if (command === "cat" && args[0] === "/proc/loadavg") return "1.11 1.23 1.17 1/241 12\n";
+      if (command === "nproc") throw new Error("could not run nproc");
+      throw new Error(`unexpected command: ${command}`);
+    });
+    expect(await data.loadQuota({ exec })).toEqual({
+      pools: [{ agent: "Claude", account: "work", used: 53, status: "usable", nextResetAt: null, tone: "amber" }], errors: [],
+    });
+    expect(await data.loadMachine({ exec })).toEqual({
+      machine: { totalMb: 4000, availableMb: 2000, load1: 1.11, cpus: null }, errors: [expect.stringContaining("could not run nproc")],
+    });
+  });
+});

@@ -12,14 +12,18 @@ export function quotaTone(usedPercent) {
   return "grey";
 }
 
-export function parseHcLs(json) {
+function readHcListing(json) {
   const listing = parseJson(json);
-  if (!Array.isArray(listing?.terminals)) return [];
+  if (!Array.isArray(listing?.terminals)) return null;
   return listing.terminals
     .filter((row) => row?.state === "live" && typeof row.address === "string" && row.address)
     .map(({ address, agent = null, status = null, where = null, cwd = null }) => (
       { address, agent, status, where, cwd }
     ));
+}
+
+export function parseHcLs(json) {
+  return readHcListing(json) ?? [];
 }
 
 export function parseHcGet(json) {
@@ -128,13 +132,172 @@ export function parseWorktrees(porcelain, mainPath) {
   return worktrees;
 }
 
-export function parsePools(json) {
+function readPools(json) {
   const pools = parseJson(json);
-  if (!Array.isArray(pools)) return [];
+  if (!Array.isArray(pools)) return null;
   return pools
     .filter((pool) => typeof pool?.agent === "string" && !/^(antigravity|agy)$/i.test(pool.agent))
     .map(({ agent, account, left, status, nextResetAt = null }) => {
       const used = Number.isFinite(left) ? 100 - left : null;
       return { agent, account, used, status, nextResetAt, tone: quotaTone(used) };
     });
+}
+
+export function parsePools(json) {
+  return readPools(json) ?? [];
+}
+
+const COMMAND_TIMEOUT = 2500;
+const QUOTA_TIMEOUT = 30_000;
+
+async function commandOutput(exec, errors, command, args, options = {}) {
+  const label = [command, ...args].join(" ");
+  const context = options.cwd ? ` (${options.cwd})` : "";
+  try {
+    const result = await exec(command, args, { timeout: COMMAND_TIMEOUT, ...options });
+    if (result.code === 0 && typeof result.stdout === "string") return result.stdout;
+    errors.push(`${label}${context}: ${result.stderr?.trim() || `exit ${result.code}`}`);
+  } catch (error) {
+    errors.push(`${label}${context}: ${error?.message ?? String(error)}`);
+  }
+  return null;
+}
+
+async function briefText(readText, errors, main, file, required = false) {
+  const path = `${main}/.agents/briefs/${file}`;
+  try {
+    const text = await readText(path);
+    if (typeof text === "string") return text;
+    if (required) errors.push(`${path}: file not found`);
+  } catch (error) {
+    errors.push(`${path}: ${error?.message ?? String(error)}`);
+  }
+  return null;
+}
+
+function nonnegativeInteger(text) {
+  if (!/^\d+$/.test(text ?? "")) return null;
+  const number = Number(text);
+  return Number.isSafeInteger(number) ? number : null;
+}
+
+export async function loadRepo({ exec, cwd }) {
+  const errors = [];
+  const output = cwd ? await commandOutput(exec, errors, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd }) : null;
+  const commonDir = output?.trimEnd();
+  const main = commonDir?.endsWith("/.git") ? commonDir.slice(0, -5) || "/" : null;
+  const name = main?.split("/").at(-1) || null;
+  return { main, name, errors };
+}
+
+// Keep the same agent names as the Noctalia hc session list. hc can retain a
+// status after an agent returns to its shell, so status alone is insufficient.
+const HC_AGENTS = new Set([
+  "claude", "claude-code", "codex", "amp", "cmd", "command-code", "commandcode",
+  "agy", "antigravity", "opencode", "pi", "gemini", "gemini-cli", "kimi", "kimi-code",
+]);
+
+export async function loadWorkers({ exec, repo }) {
+  const errors = [];
+  if (!repo?.main) return { workers: [], errors };
+  const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
+  if (output === null) return { workers: [], errors };
+  const listing = readHcListing(output);
+  if (listing === null) return { workers: [], errors: ["hc ls: invalid terminal listing"] };
+
+  const agents = listing.filter(({ agent, cwd }) => HC_AGENTS.has(agent) && typeof cwd === "string");
+  const worktreeSuffix = repo.name ? `/.herdr/worktrees/${repo.name}/` : null;
+  const needsHome = worktreeSuffix && agents.some(({ cwd }) => cwd.startsWith("/") && cwd.includes(worktreeSuffix));
+  const home = needsHome ? (await commandOutput(exec, errors, "printenv", ["HOME"]))?.trimEnd() : null;
+  const worktreeRoot = home?.startsWith("/") ? `${home.replace(/\/$/, "")}${worktreeSuffix}` : null;
+  const inRepo = agents.filter(({ cwd }) => cwd === repo.main
+    || (worktreeRoot && cwd.startsWith(worktreeRoot))
+    || (worktreeSuffix && cwd.startsWith(`~${worktreeSuffix}`)));
+
+  const rows = await Promise.all(inRepo.map(async (worker) => {
+    const output = await commandOutput(exec, errors, "hc", ["get", worker.address]);
+    const detail = parseHcGet(output);
+    if (output !== null && !detail) errors.push(`hc get ${worker.address}: invalid terminal detail`);
+    if (detail?.foreground && !HC_AGENTS.has(detail.foreground)) return null;
+
+    const status = workerState(detail?.status ?? worker.status);
+    let prompt = null;
+    if (status === "blocked") {
+      const screen = await commandOutput(exec, errors, "hc", ["read", worker.address, "--lines", "6"]);
+      // A blocked terminal can return the whole visible screen instead of the requested tail.
+      prompt = screen?.trim().split(/\r?\n/).slice(-6).join("\n") || null;
+    }
+    return { ...worker, ...detail, status, prompt };
+  }));
+  const workers = rows.filter(Boolean).sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
+  return { workers, errors };
+}
+
+export async function loadBriefs({ readText, repo, names = [] }) {
+  const briefs = [];
+  const errors = [];
+  if (!repo?.main) return { briefs, errors };
+  for (const name of new Set(names)) {
+    if (typeof name !== "string" || !name || /[/\0]/.test(name)) {
+      errors.push(`Invalid brief name: ${String(name)}`);
+      continue;
+    }
+    const text = await briefText(readText, errors, repo.main, `${name}.md`, true);
+    if (text !== null) briefs.push(parseBrief(text, name));
+  }
+  return { briefs, errors };
+}
+
+export async function loadQueue({ exec, readText, repo }) {
+  const errors = [];
+  if (!repo?.main) return { queue: [], errors };
+  const output = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo.main });
+  if (output === null) return { queue: [], errors };
+
+  const rows = await Promise.all(parseWorktrees(output, repo.main).map(async (worktree) => {
+    const { task, path } = worktree;
+    const brief = await briefText(readText, errors, repo.main, `${task}.md`);
+    if (brief !== null && parseBrief(brief, task).merged) return null;
+
+    const [counts, status, report] = await Promise.all([
+      commandOutput(exec, errors, "git", ["rev-list", "--count", "main..HEAD"], { cwd: path }),
+      commandOutput(exec, errors, "git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], { cwd: path }),
+      briefText(readText, errors, repo.main, `${task}.review.md`),
+    ]);
+    const ahead = nonnegativeInteger(counts?.trim());
+    if (counts !== null && ahead === null) errors.push(`git rev-list (${path}): invalid commit count`);
+    const dirty = status === null ? null : status.length > 0;
+    const headings = (brief ?? "").split(/\r?\n/)
+      .map((line) => line.match(/^ {0,3}##[\t ]+(.+)$/)?.[1] ?? "")
+      .filter((heading) => REVIEW_ROUND.test(heading));
+    const review = reviewVerdict(report ?? "") ?? reviewVerdict(headings.join("\n"));
+    return { ...worktree, ahead, dirty, review };
+  }));
+
+  return { queue: rows.filter(Boolean), errors };
+}
+
+export async function loadQuota({ exec }) {
+  const errors = [];
+  const output = await commandOutput(exec, errors, "ai-usage", ["--json"], { timeout: QUOTA_TIMEOUT });
+  if (output === null) return { pools: [], errors };
+  const pools = readPools(output);
+  if (pools === null) errors.push("ai-usage: invalid quota listing");
+  return { pools: pools ?? [], errors };
+}
+
+export async function loadMachine({ exec }) {
+  const errors = [];
+  const [meminfo, loadavg, coreCount] = await Promise.all([
+    commandOutput(exec, errors, "cat", ["/proc/meminfo"]),
+    commandOutput(exec, errors, "cat", ["/proc/loadavg"]),
+    commandOutput(exec, errors, "nproc", []),
+  ]);
+  const cpus = nonnegativeInteger(coreCount?.trim()) || null;
+  const memory = parseMeminfo(meminfo ?? "");
+  const load = parseLoadavg(loadavg ?? "", cpus);
+  if (meminfo !== null && (memory.totalMb === null || memory.availableMb === null)) errors.push("/proc/meminfo: missing memory data");
+  if (loadavg !== null && load.load1 === null) errors.push("/proc/loadavg: invalid load average");
+  if (coreCount !== null && cpus === null) errors.push("nproc: invalid CPU count");
+  return { machine: { ...memory, ...load }, errors };
 }
