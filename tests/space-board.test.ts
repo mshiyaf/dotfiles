@@ -269,8 +269,9 @@ describe("space board loaders", () => {
     const { exec, calls } = stubExec(({ command, args, cwd }) => {
       if (command !== "git") throw new Error(`unexpected command: ${command}`);
       if (args.join(" ") === "worktree list --porcelain -z" && cwd === repo.main) return worktrees.replaceAll("\n", "\0") + "\0\0";
+      if (args[0] === "for-each-ref" && cwd === repo.main) return "refs/heads/master\nrefs/heads/main\n";
       if (cwd === `${worktreeRoot}/merged`) throw new Error("merged worktree was queried");
-      if (args.join(" ") === "rev-list --count main..HEAD") return "2\n";
+      if (args.join(" ") === "rev-list --count refs/heads/main..HEAD") return "2\n";
       if (args.includes("status")) return cwd?.endsWith("/review-file") ? "?? untracked.txt\n" : "";
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
@@ -292,6 +293,24 @@ describe("space board loaders", () => {
       errors: [],
     });
     expect(calls.some(({ cwd }) => cwd === `${worktreeRoot}/merged`)).toBe(false);
+  });
+
+  test.each([
+    { name: "master", refs: "refs/heads/master\n", ahead: 3 },
+    { name: "neither branch", refs: "refs/heads/main/experimental\n", ahead: null },
+  ])("counts ahead with $name available", async ({ refs, ahead }) => {
+    const path = `${worktreeRoot}/feature`;
+    const { exec, calls } = stubExec(({ args }) => {
+      if (args[0] === "worktree") return `worktree ${path}\nbranch refs/heads/feat/feature\n`;
+      if (args[0] === "for-each-ref") return refs;
+      if (args.join(" ") === "rev-list --count refs/heads/master..HEAD") return "3\n";
+      if (args.includes("status")) return "";
+      throw new Error(`unexpected argument list: ${args.join(" ")}`);
+    });
+    expect(await data.loadQueue({ exec, readText: async () => null, repo })).toEqual({
+      queue: [{ task: "feature", branch: "feat/feature", path, ahead, dirty: false, review: null }], errors: [],
+    });
+    expect(calls.filter(({ args }) => args[0] === "rev-list")).toHaveLength(ahead === null ? 0 : 1);
   });
 
   test("returns quota and preserves machine readings when one command rejects", async () => {

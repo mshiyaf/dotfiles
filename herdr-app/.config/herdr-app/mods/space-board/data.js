@@ -251,14 +251,21 @@ export async function loadQueue({ exec, readText, repo }) {
   if (!repo?.main) return { queue: [], errors };
   const output = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo.main });
   if (output === null) return { queue: [], errors };
+  const worktrees = parseWorktrees(output, repo.main);
+  if (!worktrees.length) return { queue: [], errors };
 
-  const rows = await Promise.all(parseWorktrees(output, repo.main).map(async (worktree) => {
+  const baseRefs = ["refs/heads/main", "refs/heads/master"];
+  const refs = await commandOutput(exec, errors, "git", ["for-each-ref", "--format=%(refname)", ...baseRefs], { cwd: repo.main });
+  const availableRefs = (refs ?? "").split(/\r?\n/);
+  const baseRef = baseRefs.find((ref) => availableRefs.includes(ref));
+
+  const rows = await Promise.all(worktrees.map(async (worktree) => {
     const { task, path } = worktree;
     const brief = await briefText(readText, errors, repo.main, `${task}.md`);
     if (brief !== null && parseBrief(brief, task).merged) return null;
 
     const [counts, status, report] = await Promise.all([
-      commandOutput(exec, errors, "git", ["rev-list", "--count", "main..HEAD"], { cwd: path }),
+      baseRef ? commandOutput(exec, errors, "git", ["rev-list", "--count", `${baseRef}..HEAD`], { cwd: path }) : null,
       commandOutput(exec, errors, "git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], { cwd: path }),
       briefText(readText, errors, repo.main, `${task}.review.md`),
     ]);
