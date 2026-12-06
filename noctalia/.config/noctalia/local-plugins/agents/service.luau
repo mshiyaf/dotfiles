@@ -61,11 +61,9 @@ local function loadLastSnapshot()
   local decoded = raw and noctalia.json.decode(raw)
   if type(decoded) == "table" and type(decoded.data) == "table" then
     snapshot.data = decoded.data
-    -- Older snapshots contain pane IDs without Herdr Core addresses.
-    local firstSession = (snapshot.data.sessions or {})[1]
-    if firstSession and not firstSession.address then
-      snapshot.data.sessions = {}
-    end
+    -- Sessions are live state (older snapshots lack addresses or show error as waiting),
+    -- so the first refresh is authoritative.
+    snapshot.data.sessions = {}
     snapshot.updatedAt = tonumber(decoded.updatedAt) or 0
     snapshot.loading = false
   end
