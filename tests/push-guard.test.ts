@@ -361,13 +361,20 @@ describe("worker git-level push backstop", () => {
 
   test("push fails and fetch works under the backstop environment (local bare remote only)", () => {
     const dir = fs.mkdtempSync(resolve(require("node:os").tmpdir(), "push-backstop-"));
-    const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "" };
+    const setupEnv = {
+      ...Object.fromEntries(Object.entries(process.env).filter(([name]) =>
+        !/^GIT_CONFIG_(?:COUNT$|PARAMETERS$|KEY_|VALUE_)/.test(name)
+      )),
+      GIT_CONFIG_GLOBAL: "/dev/null",
+      GIT_CONFIG_SYSTEM: "/dev/null",
+    };
+    const env = { ...setupEnv, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "" };
     const git = (cwd: string, ...args: string[]) =>
       Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env });
     const plain = (cwd: string, ...args: string[]) =>
       Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
         cwd,
-        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+        env: setupEnv,
       });
     try {
       const bare = resolve(dir, "remote.git");
