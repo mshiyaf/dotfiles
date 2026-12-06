@@ -58,3 +58,63 @@ describe("space board worker and resource parsers", () => {
     expect(data.parseLoadavg("", 8)).toEqual({ load1: null, cpus: 8 });
   });
 });
+
+// Trimmed from the noctalia-hc-followups brief.
+const followups = `# Brief: noctalia-hc-followups
+
+## Acceptance
+- [ ] 1. Show hc error as its own state.
+- [ ] 2. Ignore shells with stale status.
+- [x] One semantic line per sentence in Markdown.
+
+## Progress
+- Item 2: fc0ceed, unittest passes.
+- Item 6: 6154e17, unittest passes.
+
+## Result
+- Checks all pass.
+
+## Review round 1 (Codex GPT-6.2 Sol, reviewer-codex): FIX FIRST
+- [ ] 6. Serialise the launch with a lock file.
+- [ ] 7. Make the ten-second wait a hard bound.
+- [ ] Rerun the checks from item 5.
+
+## Result (review round 1)
+- [ ] This is outside the checklist sections.
+
+## Merged
+Fast-forwarded into main at 25ecfd1.
+`;
+
+describe("space board brief parsers", () => {
+  test("reads acceptance and review checklists, progress, and terminal sections", () => {
+    expect(data.parseBrief(followups, "noctalia-hc-followups")).toEqual({
+      name: "noctalia-hc-followups",
+      items: [
+        { n: 1, text: "Show hc error as its own state.", done: false },
+        { n: 2, text: "Ignore shells with stale status.", done: true },
+        { n: 3, text: "One semantic line per sentence in Markdown.", done: true },
+        { n: 6, text: "Serialise the launch with a lock file.", done: true },
+        { n: 7, text: "Make the ten-second wait a hard bound.", done: false },
+        { n: 8, text: "Rerun the checks from item 5.", done: false },
+      ],
+      progress: ["Item 2: fc0ceed, unittest passes.", "Item 6: 6154e17, unittest passes."],
+      merged: true,
+      hasResult: true,
+    });
+  });
+
+  test("reserves explicit item numbers used in later review rounds", () => {
+    const brief = "## Acceptance\n- [ ] Unnumbered\n## Review round 1\n- [ ] 1) Explicit\n## Progress\nItem 1: a commit\n";
+    expect(data.parseBrief(brief, "reviewed")).toMatchObject({
+      items: [{ n: 2, done: false }, { n: 1, done: true }], merged: false, hasResult: false,
+    });
+  });
+
+  test("reads verdicts in reports and review headings with FIX FIRST taking priority", () => {
+    expect(data.reviewVerdict("Verdict FIX FIRST, 0 BLOCKING.")).toBe("FIX FIRST");
+    expect(data.reviewVerdict("## Review round 1: MERGE")).toBe("MERGE");
+    expect(data.reviewVerdict("## Review round 1: MERGE\n## Review round 2: FIX FIRST")).toBe("FIX FIRST");
+    expect(data.reviewVerdict("## Result\nFast-forwarded after review.")).toBeNull();
+  });
+});

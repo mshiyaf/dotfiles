@@ -57,3 +57,55 @@ export function parseLoadavg(text, cpus) {
   const load1 = field ? Number(field) : NaN;
   return { load1: Number.isFinite(load1) ? load1 : null, cpus };
 }
+
+const REVIEW_ROUND = /^Review round\b/i;
+
+export function parseBrief(markdown, name) {
+  const items = [];
+  const progress = [];
+  const completed = new Set();
+  let section = "";
+  let merged = false;
+  let hasResult = false;
+
+  for (const line of markdown.split(/\r?\n/)) {
+    const heading = line.match(/^ {0,3}(#{1,2})[\t ]+(.+?)(?:[\t ]+#+)?\s*$/);
+    if (heading) {
+      section = heading[1] === "##" ? heading[2] : "";
+      if (section === "Merged") merged = true;
+      if (/^Result\b/.test(section)) hasResult = true;
+      continue;
+    }
+
+    if (section === "Progress" && line.trim()) {
+      const entry = line.trim().replace(/^[-*+]\s+/, "");
+      progress.push(entry);
+      const item = entry.match(/^Item\s+(\d+)\s*:/i);
+      if (item) completed.add(Number(item[1]));
+    }
+    if (section === "Acceptance" || REVIEW_ROUND.test(section)) {
+      const item = line.match(/^\s*-\s+\[([ xX])\]\s+(?:(\d+)[.)]?\s+)?(.+?)\s*$/);
+      if (item) items.push({ n: item[2] ? Number(item[2]) : null, text: item[3], done: item[1] !== " " });
+    }
+  }
+
+  const reserved = new Set(items.map(({ n }) => n));
+  let next = 1;
+  for (const item of items) {
+    if (item.n === null) {
+      while (reserved.has(next)) next++;
+      item.n = next++;
+    } else {
+      next = Math.max(next, item.n + 1);
+    }
+    item.done ||= completed.has(item.n);
+  }
+
+  return { name, items, progress, merged, hasResult };
+}
+
+export function reviewVerdict(text) {
+  if (/\bFIX\s+FIRST\b/.test(text)) return "FIX FIRST";
+  if (/\bMERGE\b/.test(text)) return "MERGE";
+  return null;
+}
