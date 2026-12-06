@@ -16,6 +16,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 - `ai-usage` (`aiu` alias) - show usage limits and reset times for all installed coding agents, ranked by what to use first, with a "Use first" suggestion.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
+- `ai-commit` (`commit` alias, lazygit Ctrl+A) - commit staged changes in the current repository and any child repositories with Conventional Commit messages written by a cheap model through Pi (`AI_COMMIT_MODEL`, default `opencode-go/deepseek-v4.1-flash`); it never stages or pushes, and it does not call the model when nothing is staged.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
 - `amp-global-sync` - sync the orb-safe skill/plugin subset into local Amp Personal repository checkouts without committing or pushing.

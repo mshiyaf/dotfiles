@@ -38,8 +38,8 @@ os:
 customCommands:
   - key: <c-a>
     context: files
-    description: AI commit staged changes (opencode)
-    command: opencode run "/commit" --auto
+    description: AI commit staged changes (Pi, cheap model)
+    command: ai-commit
     output: terminal
     loadingText: Generating AI commit...
   - key: <c-g>
