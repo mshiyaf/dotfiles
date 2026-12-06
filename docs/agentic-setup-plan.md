@@ -215,9 +215,10 @@ Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugg
 
 Each phase starts only after the one before works in daily use.
 
-1. Phase 0, now: Herdr Core default, legacy orchestrator removed, `hc` templates, login-folder launcher, brief format.
-   Gate: a fresh session resumes a task from its brief alone.
-2. Phase 1: one space, one coordinator, one worker, the full route including the merge gate.
+1. Phase 0, done 2026-12-06: Herdr Core default, legacy orchestrator removed, `hc` templates, login-folder launcher (`ai-launch`), brief format.
+   Gate passed 2026-12-06: a fresh Claude Work worker from the `implementer-claude` template resumed a half-done task from its brief alone, with no prompts or extra context.
+   The test first exposed three startup gaps, all fixed: the hc server's PATH lacked `~/.local/bin` and mise (now set in `zshenv`), new login folders stalled on Claude's first-run screens (workers now refuse until first-run is done), and briefs sat outside the worker's folder (Claude workers now get `.agents/briefs` only).
+2. Phase 1, now: one space, one coordinator, one worker, the full route including the merge gate.
    Gate: two clean resumes and one recovered worker without re-explaining.
 3. Phase 2: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts.
    Gate: two weeks without lost approvals or overlapping writes.
