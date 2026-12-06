@@ -1,6 +1,6 @@
 import { div, View } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
-import { checking, exec, focused, layout, settings, theme, window } from "herdr";
+import { checking, exec, focused, layout, nextCommand, panes, run, settings, theme, window } from "herdr";
 
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
@@ -158,7 +158,7 @@ export function stripVisible(node, windowVisible) {
 const visible = () => stripVisible(layout(), window()?.visible);
 
 export default class WorkerStrip extends View {
-  init() {
+  init(_props, cx) {
     this.workerSpace = null;
     this.workers = null;
     this.workerError = false;
@@ -168,6 +168,14 @@ export default class WorkerStrip extends View {
     this.preview = null;
     this.previewRequest = null;
     this.tabsScroll = ScrollHandle.new();
+    this.armed = null;
+    this.handle = cx.focus_handle();
+    if (checking()) return;
+    cx.spawn(async () => {
+      for (;;) {
+        if (await nextCommand() === "focus") this.handle.focus();
+      }
+    });
   }
 
   start(cx) {
@@ -184,6 +192,7 @@ export default class WorkerStrip extends View {
     this.timer = null;
     this.workerRequest = null;
     this.previewRequest = null;
+    this.armed = null;
   }
 
   close() {
@@ -246,12 +255,60 @@ export default class WorkerStrip extends View {
     this.refreshPreview(cx);
   }
 
+  move(step, cx) {
+    const count = this.workers?.length ?? 0;
+    if (!count) return;
+    const current = this.workers.findIndex((worker) => worker.address === this.selected);
+    const next = (current + step + count) % count;
+    this.selectWorker(this.workers[next].address, cx);
+    this.tabsScroll.scroll_to_item(next);
+    cx.notify();
+  }
+
+  open(address) {
+    if (!address || !this.workers?.some((worker) => worker.address === address)) return;
+    const pane = panes().find((pane) => pane.terminal === address);
+    if (pane) run("pane.focus", { pane: pane.pane });
+    else run("terminal.keep", { terminal: address, place: "right" });
+  }
+
+  keyDown(event, cx) {
+    const key = event.keystroke;
+    if (!["tab", "shift-tab", "enter", "escape"].includes(key)) return;
+    cx.stop_propagation();
+    if (event.is_held) return;
+    if (key === "tab" || key === "shift-tab") {
+      this.move(key === "tab" ? 1 : -1, cx);
+      return;
+    }
+    // Open or hide after release so key repeat cannot reach the next focused pane.
+    this.armed = { key, address: this.selected };
+  }
+
+  keyUp(event, cx) {
+    const armed = this.armed?.key === event.key ? this.armed : null;
+    if (!armed && !["tab", "shift-tab", "enter", "escape"].includes(event.keystroke)) return;
+    cx.stop_propagation();
+    if (!armed) return;
+    this.armed = null;
+    if (armed.key === "enter") this.open(armed.address);
+    else {
+      this.stop();
+      run("layout.hide", { id: "strip" });
+    }
+  }
+
   renderTabs(t) {
-    const tabs = this.workers.map((worker) => {
+    const tabs = this.workers.map((worker, index) => {
       const selected = worker.address === this.selected;
-      const label = div().min_w(0).truncate().child(worker.name || worker.address);
+      const name = worker.name || worker.address;
+      const state = workerDisplayState(worker);
+      const label = div().min_w(0).truncate().child(name);
       return h_flex().id(`worker-${worker.address}`).flex_none().max_w(160)
         .items_center().gap(6).px(9).py(3).rounded(5)
+        .role("tab").aria_selected(selected).set_position(index + 1, this.workers.length)
+        .accessibility_label(name + ", " + state)
+        .when(selected, (el) => el.aria_active_descendant())
         .text_color(selected ? t.foreground : t.muted)
         .when(selected, (el) => el.bg(t.selected))
         .hover((el) => el.bg(t.hover))
@@ -259,11 +316,11 @@ export default class WorkerStrip extends View {
           this.selectWorker(worker.address, cx);
           cx.notify();
         })
-        .child(div().size(7).rounded(4).flex_none().bg(workerColor(t, workerDisplayState(worker))))
+        .child(div().size(7).rounded(4).flex_none().bg(workerColor(t, state)))
         .child(worker.name ? label : mono(label));
     });
     return h_flex().gap(8).items_center().px(8).pt(5).flex_none()
-      .child(h_flex().id("worker-tabs").flex_1().min_w(0).items_center().gap(2)
+      .child(h_flex().id("worker-tabs").role("tab_list").accessibility_label("Workers").flex_1().min_w(0).items_center().gap(2)
         .overflow_x_scroll().track_scroll(this.tabsScroll).children(tabs))
       .child(div().text_size(11).text_color(t.dim).max_w("50%").truncate()
         .child("Tab next · Enter split · Esc hide"));
@@ -298,8 +355,15 @@ export default class WorkerStrip extends View {
     else this.stop();
 
     const t = theme();
-    const root = v_flex().size_full().min_h(0).min_w(0).bg(t.background).text_size(12)
-      .child(div().h(1).w_full().flex_none().bg(t.border));
+    const root = v_flex().id("worker-strip").size_full().min_h(0).min_w(0).bg(t.background).text_size(12)
+      .track_focus(this.handle)
+      .on_mouse_down("left", (_event, cx) => {
+        this.handle.focus();
+        cx.notify();
+      })
+      .on_key_down((event, cx) => this.keyDown(event, cx))
+      .on_key_up((event, cx) => this.keyUp(event, cx))
+      .child(div().h(1).w_full().flex_none().bg(this.handle.is_focused() ? t.accent : t.border));
     const note = this.workerError ? "Could not load all worker details"
       : !space || checking() || this.workers?.length === 0 ? "No workers in this space"
       : this.workers === null ? "Loading…" : null;
