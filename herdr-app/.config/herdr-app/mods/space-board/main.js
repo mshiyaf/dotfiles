@@ -4,7 +4,7 @@
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex } from "gpui-base";
-import { exec, readTextFile, focused, props, closeOverlay, run, theme } from "herdr";
+import { exec, readTextFile, watchFolder, window, focused, props, closeOverlay, run, theme } from "herdr";
 import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
 
 const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
@@ -13,6 +13,7 @@ const MAX_UNCHECKED = 4; // unchecked items listed under one brief
 // A section's data: loading until the first answer, then ready with rows or an error.
 const fresh = (rows) => ({ loaded: false, rows, error: null });
 
+const visible = () => window()?.visible !== false; // no window (herdr-app check) counts as visible
 const stateOf = (w) => w.state ?? workerState(w.status);
 const needsYou = (w) => ["blocked", "error"].includes(stateOf(w));
 const isReviewer = (w) => /review/i.test(`${w.brief ?? ""} ${w.pool ?? ""}`);
@@ -24,36 +25,139 @@ export default class SpaceBoard extends View {
   init(_props, cx) {
     this.cwd = focused()?.cwd ?? null; // read before the board takes the keyboard
     this.repo = null;
+    this.repoLoad = null;
     this.workers = fresh([]);
     this.briefs = fresh([]);
     this.queue = fresh([]);
     this.machine = fresh(null);
     this.quota = fresh([]);
     this.selected = null; // address of the worker row the keyboard is on
+    this.tasks = [];
+    this.watch = null;
+    this.watching = false;
+    this.watchGen = 0;
+    this.briefNames = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
-    this.loadAll(cx);
+    this.start(cx);
   }
 
-  loadAll(cx) {
+  // Timers run only while the window is visible. They stop themselves when it is not,
+  // and render starts them again as soon as it is drawn visible.
+  start(cx) {
+    if (this.tasks.length) return;
+    const tick = (ms, fn) => cx.timer.every(ms, (cx) => (visible() ? fn(cx) : this.stop()));
+    this.tasks = [
+      tick(3000, (cx) => { this.refreshWorkers(cx); this.refreshMachine(cx); }),
+      tick(10000, (cx) => { this.refreshQueue(cx); if (!this.watching) this.refreshBriefs(cx); }),
+      tick(300000, (cx) => this.refreshQuota(cx)),
+    ];
+    this.refreshWorkers(cx);
+    this.refreshMachine(cx);
+    this.refreshQueue(cx);
+    this.refreshQuota(cx);
+  }
+
+  stop() {
+    for (const t of this.tasks) t.cancel();
+    this.tasks = [];
+    this.stopWatch();
+  }
+
+  // The repo follows the focused terminal's folder; the board itself taking focus leaves it as it was.
+  ensureRepo(cx) {
+    const cwd = focused()?.cwd ?? null;
+    if (cwd && cwd !== this.cwd) {
+      this.cwd = cwd;
+      this.repoLoad = null;
+    }
+    // One load at a time: the workers and queue ticks both ask.
+    this.repoLoad ??= loadRepo({ exec, cwd: this.cwd }).then((repo) => {
+      this.repo = repo ?? null;
+      this.startWatch(cx);
+      return this.repo;
+    });
+    return this.repoLoad;
+  }
+
+  refreshWorkers(cx) {
     cx.spawn(async (cx) => {
-      this.repo = (await loadRepo({ exec, cwd: this.cwd })) ?? null;
-      const repo = this.repo;
-      const [w, q, m, qu] = await Promise.all([
-        loadWorkers({ exec, repo }),
-        loadQueue({ exec, readText: readTextFile, repo }),
-        loadMachine({ exec }),
-        loadQuota({ exec }),
-      ]);
+      const repo = await this.ensureRepo(cx);
+      const w = await loadWorkers({ exec, repo });
       this.setSection("workers", w.workers, w.errors);
-      this.setSection("queue", q.queue, q.errors);
-      this.setSection("machine", m.machine, m.errors);
-      this.setSection("quota", qu.pools, qu.errors);
-      const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))];
-      const b = await loadBriefs({ readText: readTextFile, repo, names });
+      cx.notify();
+      const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
+      if (names.join("\n") !== this.briefNames) this.refreshBriefs(cx);
+    });
+  }
+
+  refreshBriefs(cx) {
+    const names = [...new Set(this.workers.rows.map((x) => x.brief).filter(Boolean))].sort();
+    this.briefNames = names.join("\n");
+    cx.spawn(async (cx) => {
+      const b = await loadBriefs({ readText: readTextFile, repo: this.repo, names });
       this.setSection("briefs", b.briefs, b.errors);
       cx.notify();
     });
+  }
+
+  refreshQueue(cx) {
+    cx.spawn(async (cx) => {
+      const repo = await this.ensureRepo(cx);
+      const q = await loadQueue({ exec, readText: readTextFile, repo });
+      this.setSection("queue", q.queue, q.errors);
+      cx.notify();
+    });
+  }
+
+  refreshMachine(cx) {
+    cx.spawn(async (cx) => {
+      const m = await loadMachine({ exec });
+      this.setSection("machine", m.machine, m.errors);
+      cx.notify();
+    });
+  }
+
+  refreshQuota(cx) {
+    cx.spawn(async (cx) => {
+      const q = await loadQuota({ exec });
+      this.setSection("quota", q.pools, q.errors);
+      cx.notify();
+    });
+  }
+
+  // Briefs reload when anything in the briefs folder changes. Cancelled with the timers.
+  startWatch(cx) {
+    this.stopWatch();
+    if (!this.repo?.main) return;
+    const gen = ++this.watchGen;
+    const dir = `${this.repo.main}/.agents/briefs`;
+    cx.spawn(async (cx) => {
+      while (gen === this.watchGen) {
+        const p = watchFolder(dir);
+        this.watch = p;
+        this.watching = true;
+        try {
+          await p;
+        } catch {
+          this.watching = false; // no such folder: the queue timer reloads briefs instead
+          return;
+        }
+        if (gen !== this.watchGen) return;
+        this.refreshBriefs(cx);
+      }
+    });
+  }
+
+  stopWatch() {
+    this.watchGen++;
+    this.watch?.cancel?.();
+    this.watch = null;
+    this.watching = false;
+  }
+
+  async close() {
+    this.stop();
   }
 
   setSection(key, rows, errors) {
@@ -189,7 +293,8 @@ export default class SpaceBoard extends View {
     ];
   }
 
-  render(_cx) {
+  render(cx) {
+    if (visible() && !this.tasks.length) this.start(cx);
     const t = theme();
     const body = [];
 
