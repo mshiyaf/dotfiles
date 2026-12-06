@@ -196,7 +196,7 @@ const HC_AGENTS = new Set([
   "agy", "antigravity", "opencode", "pi", "gemini", "gemini-cli", "kimi", "kimi-code",
 ]);
 
-export async function loadWorkers({ exec, repo }) {
+export async function loadWorkers({ exec, repo, home }) {
   const errors = [];
   if (!repo?.main) return { workers: [], errors };
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
@@ -206,9 +206,8 @@ export async function loadWorkers({ exec, repo }) {
 
   const agents = listing.filter(({ agent, cwd }) => HC_AGENTS.has(agent) && typeof cwd === "string");
   const worktreeSuffix = repo.name ? `/.herdr/worktrees/${repo.name}/` : null;
-  const needsHome = worktreeSuffix && agents.some(({ cwd }) => cwd.startsWith("/") && cwd.includes(worktreeSuffix));
-  const home = needsHome ? (await commandOutput(exec, errors, "printenv", ["HOME"]))?.trimEnd() : null;
-  const worktreeRoot = home?.startsWith("/") ? `${home.replace(/\/$/, "")}${worktreeSuffix}` : null;
+  const worktreeRoot = worktreeSuffix && typeof home === "string" && home.startsWith("/")
+    ? `${home.replace(/\/+$/, "")}${worktreeSuffix}` : null;
   const inRepo = agents.filter(({ cwd }) => cwd === repo.main
     || (worktreeRoot && cwd.startsWith(worktreeRoot))
     || (worktreeSuffix && cwd.startsWith(`~${worktreeSuffix}`)));

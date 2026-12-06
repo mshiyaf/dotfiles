@@ -165,8 +165,9 @@ detached
   });
 });
 
-const repo = { main: "/home/dev/repos/dotfiles", name: "dotfiles" };
-const worktreeRoot = "/home/dev/.herdr/worktrees/dotfiles";
+const home = "/home/dev";
+const repo = { main: `${home}/repos/dotfiles`, name: "dotfiles" };
+const worktreeRoot = `${home}/.herdr/worktrees/dotfiles`;
 type Command = { command: string; args: string[]; cwd?: string; timeout: number };
 type CommandResult = { code: number; stdout: string; stderr: string };
 
@@ -209,7 +210,6 @@ describe("space board loaders", () => {
       row("t7", "pi", "error", `${worktreeRoot}/review`),
     ] };
     const { exec, calls } = stubExec(({ command, args }) => {
-      if (command === "printenv" && args[0] === "HOME") return "/home/dev\n";
       if (command === "hc" && args[0] === "ls") return JSON.stringify(listing);
       if (command === "hc" && args[0] === "get") {
         const detail = {
@@ -224,7 +224,7 @@ describe("space board loaders", () => {
       if (command === "hc" && args.join(" ") === "read t2 --lines 6") return "\nAllow this command?\n  1. Approve\n";
       throw new Error(`unexpected invocation: ${command} ${args.join(" ")}`);
     });
-    const result = await data.loadWorkers({ exec, repo });
+    const result = await data.loadWorkers({ exec, repo, home });
     expect(result.errors).toEqual([]);
     expect(result.workers.map((worker) => [worker.address, worker.status])).toEqual([
       ["t2", "blocked"], ["t7", "error"], ["t1", "working"],
@@ -240,11 +240,11 @@ describe("space board loaders", () => {
 
   test("returns an empty worker list and an error when hc fails or returns malformed JSON", async () => {
     const failed = stubExec(() => ({ code: 1, stdout: "", stderr: "core unavailable" }));
-    expect(await data.loadWorkers({ exec: failed.exec, repo })).toEqual({
+    expect(await data.loadWorkers({ exec: failed.exec, repo, home })).toEqual({
       workers: [], errors: [expect.stringContaining("core unavailable")],
     });
     const malformed = stubExec(() => "invalid JSON");
-    expect(await data.loadWorkers({ exec: malformed.exec, repo })).toEqual({
+    expect(await data.loadWorkers({ exec: malformed.exec, repo, home })).toEqual({
       workers: [], errors: [expect.stringContaining("hc ls")],
     });
   });
