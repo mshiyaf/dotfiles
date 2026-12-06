@@ -25,9 +25,10 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   agy: UI, large-context reading and research on its own Google quota.
   Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
   So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.
-- [ ] Try Pi standalone first (decided 2026-12-05); add it as a worker pool only after that.
-  Research and placement: the Pi section of [docs/agentic-setup-plan.md](docs/agentic-setup-plan.md).
-  Never with a Claude login: an API key or the ChatGPT sign-in only.
+- [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
+  Pi is installed and the template defaults to GLM-5.3.
+  After the user signs in, verify a live turn, a resume by session ID, and recovery of a kept Herdr terminal before automatic dispatch.
+  See the [Pi setup](pi/README.md) and the [worker plan](docs/agentic-setup-plan.md#pi-and-oh-my-pi).
 - [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
   Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
 - [x] Read live sessions from `hc` in the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`).

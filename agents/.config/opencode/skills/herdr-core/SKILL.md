@@ -53,6 +53,7 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
   Use plain `claude --resume <id>` or `codex resume <id>` to reopen a finished worker session from the default home.
   Use `implementer-cmd` for bounded Command Code work such as tests, docs, lint, and renames.
   The `hc-status` mod from the `commandcode` Stow package reports worker status to `hc`.
+  Use `implementer-pi` for bounded work on OpenCode Go with Pi, which reports worker status to `hc` directly.
 - Check resources before every local launch: at most 3 workers per space and 6 overall, and only while `MemAvailable` stays above 3 GB with about 1.5 GB per new worker and the 1-minute load below the core count.
   If the machine is short, queue the task or run it on an Amp orb (`amp -ox "<brief path and task>"`), then bring the result into a worktree with `amp sync --apply <thread>`.
   Amp and its orbs may use the linked Claude subscriptions (Amp runs Anthropic's Agent SDK) or the ChatGPT one; pick the model by `ai-usage`, since Amp's Claude use draws from the same Claude limits.

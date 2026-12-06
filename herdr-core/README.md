@@ -7,6 +7,7 @@ After installing the `herdr-core` package, run `hc templates` to list its worker
 | `implementer` | Implement and verify a scoped change with Codex GPT-6.2 Sol |
 | `implementer-claude` | Implement and verify a scoped change with Claude Sonnet on the Work login |
 | `implementer-cmd` | Handle bounded tests, docs, lint, and renames with Command Code and DeepSeek V4.1 Flash |
+| `implementer-pi` | Handle bounded work with Pi and OpenCode Go, defaulting to GLM-5.3 |
 | `reviewer` | Review a Codex-written branch read-only with Claude Opus |
 | `reviewer-codex` | Review a Claude-written branch read-only with Codex GPT-6.2 Sol |
 | `simplifier` | Simplify a branch while preserving behavior |
@@ -21,6 +22,7 @@ The Claude implementer template uses the separate Work login through `ai-launch 
 The reviewer uses the normal Claude login through `ai-launch claude default`.
 Both Claude templates use Git's common directory to locate the main checkout and add its `.agents/briefs` directory to the session when present.
 Stow the `commandcode` package to install the Command Code mod that reports worker status to `hc`.
+Stow the `pi` package and complete the [OpenCode Go setup](../pi/README.md) before launching a Pi worker.
 
 ## Start Pi on another OpenCode Go model
 

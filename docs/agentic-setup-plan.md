@@ -93,6 +93,7 @@ Test before relying on it: a fresh session given only the brief should name the 
 | Codex | `ai-launch codex work --yolo --no-daemon` | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
 | Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
 | Command Code | `implementer-cmd` template | Bulk edits: tests, docs, lint, renames | The `hc-status` mod reports worker status to `hc` |
+| Pi | `implementer-pi` template | Evaluate OpenCode Go models on bounded worker tasks | Defaults to GLM-5.3 and reports status to `hc` directly |
 | agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
 
 **Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
@@ -191,18 +192,16 @@ Cloud or own agent: Capy, Replicas, Devin, Factory.
 
 ## Pi and Oh My Pi
 
-Researched by a Codex worker on 2026-12-05 (Pi 1.8.0, Oh My Pi 19.4.4); not installed or run through a model turn yet.
+Pi 1.8.0 is installed through mise and is the Phase 3 harness for evaluating OpenCode Go models in coordinator-managed worktrees.
+It launches interactively via `implementer-pi` with GLM-5.3, and the coordinator can select another Go model with a [direct launch](../herdr-core/README.md#start-pi-on-another-opencode-go-model).
+The user signs in to Pi with an OpenCode Go API key. [Pi setup](../pi/README.md)
 
-- Pi: model-agnostic coding CLI with TypeScript extensions, packages, skills, MCP, SDK and RPC.
-  Native `hc` support: OSC 7501 status and OSC 7577 recovery, so `hc` sees it working, blocked or done and can bring it back.
-  Sessions are JSONL under `~/.pi/agent/sessions/`; `pi --session <id>` resumes from any shell, so it meets decision 9.
-- Oh My Pi (`omp`): a Pi fork with LSP, debugger and AST-aware edits, plus its own subagents and worktrees that duplicate what the coordinator owns.
-- Providers: OpenAI sign-in (ChatGPT) is explicitly supported for Pi and Amp; Anthropic disallows Claude consumer logins in third-party tools, so Claude only through an API key; Google through a Gemini API key or Vertex, never agy's credentials.
-  Command Code publishes a Pi provider for eligible API keys and excludes Go plan credentials; GOAT's API access needs checking.
+Pi reports native OSC 7501 status and registers OSC 7577 recovery commands for kept Herdr terminals.
+It stores JSONL sessions under `~/.pi/agent/sessions/` by default, and `pi --session <id>` resumes a saved session.
+The Stow package loads the shared push guard for worker shell calls.
+Before automatic dispatch, verify one live turn, a resume by ID from a second shell, and recovery of a kept terminal.
 
-Placement: one opt-in Pi worker slot, interactive in a coordinator-made worktree, on a budgeted API key (OpenRouter, Command Code if eligible) or your ChatGPT sign-in, for investigation, small fixes and independent reviews.
-Before it joins automatic dispatch: one real turn, a resume by ID from a second shell, and a recovered kept terminal.
-Oh My Pi stays out of the rotation; try it only for a job that needs LSP, debugger or AST edits, with its own subagents turned off (`task.maxRecursionDepth: 0`).
+Oh My Pi (`omp`) stays out of the pilot and worker rotation.
 
 ## Cleanup backlog
 
