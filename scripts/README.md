@@ -19,18 +19,18 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
+- `codex-account-login` - open opencode's OpenAI login flow and save the fresh login as the `<profile-name>` profile under `~/.local/share/opencode/openai-accounts/` so `aiu` and `codex-status` pick it up (needs bun; overwrites an existing profile of that name without asking); the new login also becomes opencode's active OpenAI account.
 - `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `wt`.
 - `git-wt` - sibling git worktree manager (see below).
 - `gate` - local AI ship gate: validate in a disposable worktree, then push + PR (see below).
 - `amp-global-sync` - sync the orb-safe skill/plugin subset into local Amp Personal repository checkouts without committing or pushing.
+- `agents-sync` - regenerate the Claude Code and Codex agent files in `agents/` from the opencode agent sources and `agents/models.json` (needs bun, writes files), link the shared skills into `~/.agents/skills` while removing stale links there and legacy ones in `~/.codex/skills`, and seed the Antigravity settings; run it from inside the repo after editing those sources, or with `--check` to only report stale generated files.
+- `verify-agent-workflow` - repo-wide self-check (needs bun) for agent and skill changes: skill frontmatter, JSON configs, `agents-sync --check`, bash script syntax plus shellcheck when installed, the workflow test suites, and the Amp guardrails plugin smoke test when Amp is installed; run it before pushing such changes.
 - `check-app-updates` / `update-apps` - version check + interactive updater for apps installed
   outside pacman (see below).
-- `agents-sync` - regenerate the Claude Code and Codex agent files in `agents/` from the opencode agent sources and `agents/models.json` (needs bun, writes files), link the shared skills into `~/.agents/skills`, and seed the Antigravity settings; run it after editing those sources, or with `--check` to only report stale generated files.
-- `anime-matrix-enable-ac-lid-display` - keep the Anime Matrix display lit while the laptop is plugged in with its lid closed, by writing a systemd-logind drop-in with pkexec (needs root) and configuring `asusctl anime`; the lid policy only takes effect after the next reboot.
-- `codex-account-login` - open opencode's OpenAI login flow and save the fresh login as a named profile under `~/.local/share/opencode/openai-accounts/` so `aiu` and `codex-status` pick it up; the new login also becomes opencode's active OpenAI account.
+- `anime-matrix-enable-ac-lid-display` - keep the Anime Matrix display lit while the laptop is plugged in with its lid closed, by installing a systemd-logind drop-in with pkexec (needs root) whose `HandleLidSwitchExternalPower=ignore` stops the laptop suspending on lid close while on AC, and by configuring `asusctl anime` to turn the display off on battery; the lid policy takes effect after the next reboot.
 - `dropterm` - toggle the floating drop-down kitty terminal on niri (bound to Super + Grave); hiding it only closes the window, so the `herdr` session inside keeps its agent running for the next toggle.
 - `noctalia-media` - run a media-key action (`next`, `previous`, `toggle`) through `noctalia msg media`, or straight over D-Bus to the playing MPRIS player when Noctalia privacy mode is hiding track metadata (needs python-dbus).
-- `verify-agent-workflow` - repo-wide self-check (needs bun) for agent and skill changes: skill frontmatter, JSON configs, `agents-sync --check`, bash script syntax plus shellcheck when installed, the workflow test suites, and the Amp guardrails plugin smoke test when Amp is installed; run it before pushing such changes.
 
 ## Re-enable Kimi Code
 
