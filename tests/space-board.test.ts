@@ -450,7 +450,7 @@ describe("space board loaders", () => {
   });
 
   test("keeps today's merges after removal and prefers the brief's last review round over a report", async () => {
-    const tasks = ["old-merge", "review-file", "report-only", "brief-review", "reader", "occupied", "unreviewed"];
+    const tasks = ["old-merge", "review-file", "report-only", "round-pending", "brief-review", "reader", "occupied", "unreviewed"];
     const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
       `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
     ))].join("\n\n");
@@ -459,7 +459,7 @@ describe("space board loaders", () => {
       if (command === "git" && args.join(" ") === "worktree list --porcelain -z") {
         return worktrees.replaceAll("\n", "\0") + "\0\0";
       }
-      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0report-only.md\0brief-review.md\0review-file.review.md\0report-only.review.md\0";
+      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0report-only.md\0round-pending.md\0brief-review.md\0review-file.review.md\0report-only.review.md\0round-pending.review.md\0";
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
     const files = {
@@ -470,6 +470,9 @@ describe("space board loaders", () => {
       "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
       "report-only.md": "## Acceptance\n- [x] 1. Done.",
       "report-only.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
+      // Round 2 is under way with no verdict yet, so the older MERGE report must not show as ready.
+      "round-pending.md": "## Review round 1: FIX FIRST\n## Review round 2 (Codex)",
+      "round-pending.review.md": "Verdict: MERGE",
       "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE\n```md\n## Review round 3: FIX FIRST\n```",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;
@@ -483,6 +486,7 @@ describe("space board loaders", () => {
       ["today-merge", "merged · a41c9e2"],
       ["review-file", "ready"],
       ["report-only", "review: FIX FIRST"],
+      ["round-pending", "idle"],
       ["brief-review", "ready"],
       ["reader", "read-only"],
       ["occupied", "working"],

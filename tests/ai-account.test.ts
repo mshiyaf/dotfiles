@@ -109,5 +109,17 @@ describe("ai-account", () => {
     expect(statusline(path.join(home, ".local/share/ai-launch/claude-work/nested"))).toContain("acct:personal");
     expect(statusline(path.join(home, "elsewhere/claude-work"))).toContain("acct:personal");
     expect(statusline()).toContain("acct:personal");
+    expect(statusline(path.join(home, ".local/share/ai-launch/claude-work-backup"))).toContain("acct:personal");
+
+    // ai-launch resolves a symlinked home, so the status line matches the resolved folder too.
+    const linkedHome = `${home}-link`;
+    fs.symlinkSync(home, linkedHome);
+    const linked = Bun.spawnSync([claudeStatusline], {
+      env: { ...process.env, HOME: linkedHome, AI_ACCOUNT_HOME: accounts, CLAUDE_CONFIG_DIR: path.join(home, ".local/share/ai-launch/claude-work") },
+      stdin: new Blob([JSON.stringify({ model: { display_name: "Claude" }, cwd: home })]),
+      stdout: "pipe",
+      stderr: "pipe",
+    }).stdout.toString();
+    expect(linked).toContain("acct:work");
   });
 });

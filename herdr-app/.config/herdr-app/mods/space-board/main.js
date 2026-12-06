@@ -157,8 +157,10 @@ export function reviewVerdict(text) {
   return verdict?.replace(/\s+/, " ") ?? null;
 }
 
+// undefined when the brief has no review round yet; otherwise the last round's verdict, or null
+// while that round has none (a review in progress), so an older report never stands in for it.
 function briefReviewVerdict(markdown) {
-  let latest = null;
+  let latest;
   for (const line of briefLines(markdown)) {
     const heading = line.match(BRIEF_HEADING);
     if (heading?.[1] === "##" && REVIEW_ROUND.test(heading[2])) latest = reviewVerdict(heading[2]);
@@ -425,7 +427,8 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
     const report = await briefText(readText, errors, repo.main, `${worktree.task}.review.md`);
     // The coordinator records each review round in the brief after reading the report, so the
     // brief's last round wins; a .review.md report only counts while the brief has no round yet.
-    const review = briefReviewVerdict(catalog.get(worktree.task).text ?? "") ?? reviewVerdict(report ?? "");
+    const fromBrief = briefReviewVerdict(catalog.get(worktree.task).text ?? "");
+    const review = fromBrief !== undefined ? fromBrief : reviewVerdict(report ?? "");
     return { ...worktree, review };
   }));
   const briefs = [...catalog.values()].map(({ brief }) => brief).filter(Boolean);
