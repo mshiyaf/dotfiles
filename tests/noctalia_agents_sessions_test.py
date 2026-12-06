@@ -5,6 +5,7 @@ import json
 import os
 import sys
 import tempfile
+import threading
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -40,7 +41,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         self.bin = Path(temporary)
-        self.enterContext(patch.dict(os.environ, {"PATH": temporary}))
+        self.enterContext(patch.dict(os.environ, {"PATH": temporary, "XDG_RUNTIME_DIR": temporary}))
 
     def stub(self, responses, commands=("hc",)):
         (self.bin / "responses").write_text(json.dumps(responses))
@@ -195,7 +196,8 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             responses["herdr-app status"] = {}
             (self.bin / "responses").write_text(json.dumps(responses))
 
-        with patch.object(USAGE, "launch_herdr_app", side_effect=start), patch.object(USAGE.time, "sleep"):
+        with patch.object(USAGE, "launch_herdr_app", side_effect=start), patch.object(USAGE.time, "sleep"), \
+                patch.object(USAGE, "herdr_app_running", return_value=False):
             self.assertEqual(USAGE.focus("t6"), 0)
 
         self.assertEqual(started, ["herdr-app"])
@@ -205,10 +207,52 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             ["herdr-app", "do", "agent.focus", "--terminal", "t6"],
         ])
 
+    def test_concurrent_focus_calls_launch_the_app_once(self):
+        self.stub({}, commands=("herdr-app",))
+        started = []
+
+        def start():
+            started.append(1)
+            threading.Event().wait(0.3)
+            responses = json.loads((self.bin / "responses").read_text())
+            responses["herdr-app status"] = {}
+            (self.bin / "responses").write_text(json.dumps(responses))
+
+        with patch.object(USAGE, "launch_herdr_app", side_effect=start), \
+                patch.object(USAGE, "herdr_app_running", return_value=False):
+            threads = [threading.Thread(target=USAGE.ensure_herdr_app) for _ in range(2)]
+            for thread in threads:
+                thread.start()
+            for thread in threads:
+                thread.join()
+
+        self.assertEqual(len(started), 1)
+
+    def test_focus_does_not_launch_a_second_app_while_one_is_starting(self):
+        self.stub({}, commands=("herdr-app",))
+        with patch.object(USAGE, "launch_herdr_app") as launch, patch.object(USAGE, "herdr_app_running", return_value=True), \
+                patch.object(USAGE.time, "sleep"), \
+                patch.object(USAGE.time, "monotonic", side_effect=iter([0.0, 0.0, 0.0, 1.0, 99.0, 99.0])):
+            self.assertFalse(USAGE.ensure_herdr_app())
+        launch.assert_not_called()
+
+    def test_app_process_detection_ignores_cli_calls(self):
+        fake = self.bin / "proc"
+        for pid, argv in (("101", b"herdr-app\0status\0"), ("102", b"/x/bin/herdr-app\0"), ("103", b"zsh\0")):
+            (fake / pid).mkdir(parents=True)
+            (fake / pid / "cmdline").write_bytes(argv)
+        with patch.object(USAGE.os, "listdir", return_value=["101", "103"]), \
+                patch.object(USAGE, "Path", side_effect=lambda p: fake / str(p)[6:]):
+            self.assertFalse(USAGE.herdr_app_running())
+        with patch.object(USAGE.os, "listdir", return_value=["101", "102"]), \
+                patch.object(USAGE, "Path", side_effect=lambda p: fake / str(p)[6:]):
+            self.assertTrue(USAGE.herdr_app_running())
+
     def test_focus_gives_up_waiting_when_the_app_never_comes_up(self):
         self.stub({}, commands=("herdr-app",))
-        clock = iter([0.0, 1.0, 20.0, 21.0, 22.0])
+        clock = iter([0.0, 0.0, 1.0, 20.0, 21.0, 22.0, 23.0])
         with patch.object(USAGE, "launch_herdr_app"), patch.object(USAGE.time, "sleep"), \
+                patch.object(USAGE, "herdr_app_running", return_value=False), \
                 patch.object(USAGE.time, "monotonic", side_effect=lambda: next(clock)):
             self.assertEqual(USAGE.focus("t6"), 0)
 

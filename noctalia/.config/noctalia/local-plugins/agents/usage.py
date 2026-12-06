@@ -15,6 +15,7 @@ Standard library only, so it runs under the system python3.
 from __future__ import annotations
 
 import base64
+import fcntl
 import hashlib
 import json
 import os
@@ -22,6 +23,7 @@ import re
 import shutil
 import subprocess
 import sys
+import tempfile
 import time
 import urllib.error
 import urllib.parse
@@ -843,19 +845,72 @@ def launch_herdr_app() -> None:
     )
 
 
-def ensure_herdr_app(wait: float = 10.0) -> bool:
-    """Start the Herdr app when it has no window, since `do` commands only reach a running one."""
-    if local_output("herdr-app", "status") is not None:
-        return True
+def herdr_app_running() -> bool:
+    """True when an app process (a bare `herdr-app`, not a CLI call with arguments) exists."""
+    me = os.getpid()
     try:
-        launch_herdr_app()
+        entries = os.listdir("/proc")
     except OSError:
         return False
+    for entry in entries:
+        if not entry.isdigit() or int(entry) == me:
+            continue
+        try:
+            argv = Path(f"/proc/{entry}/cmdline").read_bytes().split(b"\0")
+        except OSError:
+            continue
+        if argv and argv[-1] == b"":
+            argv.pop()
+        if len(argv) == 1 and os.path.basename(argv[0]) == b"herdr-app":
+            return True
+    return False
+
+
+@contextmanager
+def launch_lock(deadline: float):
+    """Serialise app launches across helper processes; yields False if the lock is not won in time."""
+    base = os.environ.get("XDG_RUNTIME_DIR") or tempfile.gettempdir()
+    try:
+        handle = open(os.path.join(base, "noctalia-agents-herdr-app.lock"), "a")
+    except OSError:
+        yield False
+        return
+    with handle:
+        locked = False
+        while True:
+            try:
+                fcntl.flock(handle, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                locked = True
+                break
+            except OSError:
+                if time.monotonic() >= deadline:
+                    break
+                time.sleep(0.1)
+        try:
+            yield locked
+        finally:
+            if locked:
+                fcntl.flock(handle, fcntl.LOCK_UN)
+
+
+def ensure_herdr_app(wait: float = 10.0) -> bool:
+    """Start the Herdr app when it has no window, since `do` commands only reach a running one."""
     deadline = time.monotonic() + wait
-    while time.monotonic() < deadline:
+    with launch_lock(deadline) as locked:
+        if not locked:
+            return False
         if local_output("herdr-app", "status") is not None:
             return True
-        time.sleep(0.25)
+        # An app process that is still starting must not get a second launch.
+        if not herdr_app_running():
+            try:
+                launch_herdr_app()
+            except OSError:
+                return False
+        while time.monotonic() < deadline:
+            if local_output("herdr-app", "status") is not None:
+                return True
+            time.sleep(0.25)
     return False
 
 
