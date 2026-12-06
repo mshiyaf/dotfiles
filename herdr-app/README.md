@@ -32,6 +32,7 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 | `Ctrl+Shift+Space` | `float-space` | A floating window with its own terminals and shared notes. |
 | `Ctrl+Shift+R` | `agent-resume` | Brings back agents that a reboot or core restart took from their terminals. |
 | `Ctrl+Shift+D` (or `Ctrl+B o`) | `agent-deck-overview` | A full-window board of agents by state, plus every terminal with its last lines. |
+| `Ctrl+Shift+A` (or `Ctrl+B a`) | `space-board` | A 340 px window of the space's repo: live workers' briefs, workers by state, the merge queue, memory, load and quota. `j`/`k` move, `Enter` opens the worker's terminal, `Esc` hides it. |
 
 - `Ctrl+B` waits for a second key, so press it twice for tmux or Claude Code's "run in background".
 - `Ctrl+B ;` (`last-pane` mod) jumps between the panes you press it in, since Herdr has no last-pane command.
@@ -56,6 +57,12 @@ They do not update on their own, so take a new version by copying it over and re
 
 - `agent-deck-overview` opens on the most urgent agent: arrows or `hjkl` move, `Enter` goes to it, `T` switches tab and `Esc` closes.
 - `agent-deck-overview` runs `hc machine ls` and, on its Terminals tab, `hc read` on non-agent terminals every 8 seconds.
+- `space-board` takes the repo from the focused terminal's folder (`git rev-parse --git-common-dir`).
+  Every 3 seconds it runs `hc ls --json` and `hc get` per worker (plus `hc read` for a blocked one's prompt) and reads `/proc/meminfo`, `/proc/loadavg` and `nproc`.
+  Every 10 seconds it runs `git worktree list` with a status and ahead count per worktree.
+  Briefs reload when the repo's `.agents/briefs` folder changes (`watchFolder`).
+  Every 5 minutes it runs `ai-usage --json`.
+  All of it stops while the window is hidden.
 - `worktree-support` runs read-only `git` in your repos, and `gh pr list` at most once a minute per GitHub repo.
 - `worktree-actions` runs your editor or `xdg-open` when you pick those items.
   If a repo sets `git config herdr.worktreeRemove`, its "Remove worktree" runs that command with `sh -c`, after a confirm that shows it.
