@@ -6,6 +6,7 @@ After installing the `herdr-core` package, run `hc templates` to list its worker
 | --- | --- |
 | `implementer` | Implement and verify a scoped change with Codex GPT-6.2 Sol |
 | `implementer-claude` | Implement and verify a scoped change with Claude Sonnet on the Work login |
+| `implementer-cmd` | Handle bounded tests, docs, lint, and renames with Command Code and DeepSeek V4.1 Flash |
 | `reviewer` | Review a Codex-written branch read-only with Claude Opus |
 | `reviewer-codex` | Review a Claude-written branch read-only with Codex GPT-6.2 Sol |
 | `simplifier` | Simplify a branch while preserving behavior |
@@ -19,6 +20,7 @@ hc run --bg --cwd /path/to/worktree implementer 'Read /path/to/brief.md on branc
 The Claude implementer template uses the separate Work login through `ai-launch claude work`.
 The reviewer uses the normal Claude login through `ai-launch claude default`.
 Both Claude templates use Git's common directory to locate the main checkout and add its `.agents/briefs` directory to the session when present.
+Stow the `commandcode` package to install the Command Code mod that reports worker status to `hc`.
 
 ## Worker exits with status 127
 

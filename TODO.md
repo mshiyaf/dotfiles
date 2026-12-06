@@ -20,7 +20,8 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   T3 Code is dropped: OpenCode history kept inside it couldn't be resumed elsewhere, and Herdr's phone app already opens the real terminal.
 - [ ] Pilot two extra worker pools (checked 2026-12-05; map: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6)).
   Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models; Go now, GOAT ($10, capped per 5 h and week) next, MOAT (pay-as-you-go credits, no 5 h or weekly cap) only if credit spend grows.
-  It runs in `hc` by full path but reports no status, so use bounded `cmd -p` tasks or add a status hook.
+  The `implementer-cmd` template launches interactive workers and the `hc-status` mod reports their status.
+  Verify the pilot on a live task after stowing both packages.
   agy: UI, large-context reading and research on its own Google quota.
   Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
   So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.

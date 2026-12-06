@@ -41,9 +41,12 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
 | Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi: you try it standalone first, then decide (2026-12-05) |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
-| Worker templates | Five roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
+| Worker templates | Six roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
 | Quota | `ai-usage --json` ranks Claude, Codex, Amp (tier, orbs, linked subscriptions) and Command Code | agy is deliberately not read |
+
+The Phase 3 pilot updates decision 12 for Command Code.
+With the `commandcode` package stowed, its user mod reports status to `hc` and bounded workers can run interactively.
 
 ## Space coordinator design
 
@@ -89,7 +92,7 @@ Test before relying on it: a fresh session given only the brief should name the 
 | Claude Code | `ai-launch claude work` | Hard features, debugging, refactors, review | Auto memory off in workers |
 | Codex | `ai-launch codex work --yolo --no-daemon` | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
 | Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
-| Command Code | `cmd --yolo -p` bounded tasks | Bulk edits: tests, docs, lint, renames | No status in `hc` |
+| Command Code | `implementer-cmd` template | Bulk edits: tests, docs, lint, renames | The `hc-status` mod reports worker status to `hc` |
 | agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
 
 **Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
