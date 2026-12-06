@@ -252,9 +252,9 @@ agent + `gh`.*
 
 ```bash
 /init-gate        # (or: gate init) writes optional .gate.sh overrides
-gate init --engine kimi  # writes a Kimi-specific variant without changing the default
 gate init --engine amp   # writes an Amp variant using medium mode
 gate init --engine commandcode  # writes a CommandCode variant (Qwen3.7-Max review, DeepSeek V4 Pro fixes)
+gate init --engine antigravity  # writes an Antigravity variant (gemini-3.8-flash-high for review and fixes)
 ```
 
 `gate run` works without `.gate.sh`.
@@ -266,9 +266,6 @@ Use `.gate.sh` (plain sourced bash, not YAML) only for deterministic overrides:
 are requested), `GATE_MAX_ROUNDS`, `GATE_EVIDENCE_DIR`, `GATE_WATCH_CI`, `GATE_PUSH_REMOTE`.
 The default OpenCode fix command uses `--auto` inside the disposable gate worktree; dangerous commands
 remain denied by `opencode.json`.
-The opt-in Kimi variant uses K3 for structured review and regular K2.7 Code for fixes and
-agent-detected validation.
-It uses Kimi's documented `stream-json` mode to pass only the final Assistant payload into the gate.
 The opt-in Amp gate variant uses `medium` for review, fixes, and agent-detected validation.
 It uses minimal shared settings plus the required Amp workflow-guardrails plugin, so unattended
 runs reject risky direct shell commands without blocking harmless quoted text.
