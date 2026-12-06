@@ -218,9 +218,10 @@ Each phase starts only after the one before works in daily use.
 1. Phase 0, done 2026-12-06: Herdr Core default, legacy orchestrator removed, `hc` templates, login-folder launcher (`ai-launch`), brief format.
    Gate passed 2026-12-06: a fresh Claude Work worker from the `implementer-claude` template resumed a half-done task from its brief alone, with no prompts or extra context.
    The test first exposed three startup gaps, all fixed: the hc server's PATH lacked `~/.local/bin` and mise (now set in `zshenv`), new login folders stalled on Claude's first-run screens (workers now refuse until first-run is done), and briefs sat outside the worker's folder (Claude workers now get `.agents/briefs` only).
-2. Phase 1, now: one space, one coordinator, one worker, the full route including the merge gate.
-   Gate: two clean resumes and one recovered worker without re-explaining.
-3. Phase 2: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts.
+2. Phase 1, done 2026-12-06: one space, one coordinator, one worker, the full route including the merge gate.
+   Gate passed 2026-12-06 on two real tasks (Noctalia sessions on `hc`, then its review follow-ups): workers resumed from briefs alone, a worker killed mid-task was replaced by a fresh one that continued from the brief's Progress lines, and a fix round ran from the brief alone.
+   Lessons: briefs with numbered items, one commit per item and a Progress line after each make recovery reliable; `reviewer-codex` must not run tests in its read-only sandbox and reports in its final message if `hc send` fails.
+3. Phase 2, now: several workers across pools, resource gate, reviewer worker, space board, Noctalia alerts.
    Gate: two weeks without lost approvals or overlapping writes.
 4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi.
    Adopt only what saves time; keep the rest as fallbacks.

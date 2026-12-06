@@ -42,7 +42,8 @@ To change what the person sees (spaces, tabs, panes), run `herdr-app --skill` in
 
 When you are a space's coordinator (one Claude per Herdr space), these are the user's decisions of 2026-12-05.
 
-- Brief first: write `.agents/briefs/<task>.md` in the main checkout (ignored globally by git) with Task, Acceptance, Scope, Approved, Owner, Result and Next.
+- Brief first: write `.agents/briefs/<task>.md` in the main checkout (ignored globally by git) with Task, Acceptance, Scope, Approved, Owner, Progress, Result and Next.
+  Number the Acceptance items and ask for one commit and one Progress line per item, so a fresh worker can resume from the brief alone.
   Give workers its absolute path.
 - Pick the pool with `ai-usage --json` (never for agy) and the model and effort by task size.
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
