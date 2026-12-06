@@ -1,14 +1,62 @@
 // Space board: the brief checklists, workers, merge queue and machine for the space's repo.
 // Toggled with Ctrl+Shift+A or Ctrl+B a (`mod.open:space-board`); Esc hides it.
+// Data and parsing live in ./data.js; this file only draws and schedules.
 
 import { View, div } from "gpui-kit";
-import { v_flex } from "gpui-base";
-import { props, closeOverlay, theme } from "herdr";
+import { v_flex, h_flex } from "gpui-base";
+import { exec, readTextFile, focused, props, closeOverlay, theme } from "herdr";
+import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
+
+const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
+const MAX_UNCHECKED = 4; // unchecked items listed under one brief
+
+// A section's data: loading until the first answer, then ready with rows or an error.
+const fresh = (rows) => ({ loaded: false, rows, error: null });
+
+const stateOf = (w) => w.state ?? workerState(w.status);
+const needsYou = (w) => ["blocked", "error"].includes(stateOf(w));
+const isReviewer = (w) => /review/i.test(`${w.brief ?? ""} ${w.pool ?? ""}`);
+// "#rrggbb" plus an alpha byte; anything else is returned as it came.
+const tint = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
+const gb = (mb) => `${(mb / 1024).toFixed(1)} GB`;
 
 export default class SpaceBoard extends View {
   init(_props, cx) {
+    this.cwd = focused()?.cwd ?? null; // read before the board takes the keyboard
+    this.repo = null;
+    this.workers = fresh([]);
+    this.briefs = fresh([]);
+    this.queue = fresh([]);
+    this.machine = fresh(null);
+    this.quota = fresh([]);
     this.handle = cx.focus_handle();
     this.handle.focus();
+    this.loadAll(cx);
+  }
+
+  loadAll(cx) {
+    cx.spawn(async (cx) => {
+      this.repo = (await loadRepo({ exec, cwd: this.cwd })) ?? null;
+      const repo = this.repo;
+      const [w, q, m, qu] = await Promise.all([
+        loadWorkers({ exec, repo }),
+        loadQueue({ exec, readText: readTextFile, repo }),
+        loadMachine({ exec }),
+        loadQuota({ exec }),
+      ]);
+      this.setSection("workers", w.workers, w.errors);
+      this.setSection("queue", q.queue, q.errors);
+      this.setSection("machine", m.machine, m.errors);
+      this.setSection("quota", qu.pools, qu.errors);
+      const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))];
+      const b = await loadBriefs({ readText: readTextFile, repo, names });
+      this.setSection("briefs", b.briefs, b.errors);
+      cx.notify();
+    });
+  }
+
+  setSection(key, rows, errors) {
+    this[key] = { loaded: true, rows, error: rows?.length || !errors?.length ? null : errors[0] };
   }
 
   hide() {
@@ -16,11 +64,124 @@ export default class SpaceBoard extends View {
     if (id) closeOverlay(id);
   }
 
-  render(cx) {
+  label(t, text) {
+    return div().text_size(10).font_semibold().text_color(t.dim).child(text.toUpperCase());
+  }
+
+  divider(t) {
+    return div().h(1).w_full().bg(t.border).flex_none();
+  }
+
+  note(t, text, color) {
+    return div().text_size(11).text_color(color ?? t.dim).child(text);
+  }
+
+  // Loading, error or empty note for a section, or null when it has rows to draw.
+  stateNote(t, s, empty) {
+    if (!s.loaded) return this.note(t, "Loading...");
+    if (s.error) return this.note(t, `Could not load: ${s.error}`, t.blocked);
+    if (!s.rows || (Array.isArray(s.rows) && !s.rows.length)) return this.note(t, empty);
+    return null;
+  }
+
+  section(t, name, body) {
+    return v_flex().gap(6).py(8).child(this.label(t, name)).children(body);
+  }
+
+  briefBlock(t, b) {
+    const done = b.items.filter((i) => i.done).length;
+    const open = b.items.filter((i) => !i.done);
+    return v_flex().gap(2)
+      .child(h_flex().gap(6).justify_between()
+        .child(div().text_size(12).truncate().child(b.name))
+        .child(div().text_size(11).text_color(done === b.items.length && b.items.length ? t.ansi2 : t.muted).child(`${done}/${b.items.length}`)))
+      .children(open.slice(0, MAX_UNCHECKED).map((i) => div().text_size(11).text_color(t.muted).truncate().child(`- ${i.n ? `${i.n}. ` : ""}${i.text}`)))
+      .when(open.length > MAX_UNCHECKED, (el) => el.child(this.note(t, `+${open.length - MAX_UNCHECKED} more`)));
+  }
+
+  workerColor(t, w) {
+    if (needsYou(w)) return t.blocked;
+    if (stateOf(w) === "working") return isReviewer(w) ? t.ansi5 : t.working;
+    if (stateOf(w) === "done") return t.ansi2;
+    return t.dim;
+  }
+
+  workerRow(t, w) {
+    const color = this.workerColor(t, w);
+    const state = needsYou(w) ? "needs you" : isReviewer(w) && stateOf(w) === "working" ? "reviewing" : stateOf(w);
+    return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).rounded(3)
+      .when(needsYou(w), (el) => el.bg(tint(t.blocked, "22")))
+      .child(h_flex().gap(6).items_center()
+        .child(div().text_size(11).text_color(t.muted).child(w.address))
+        .child(div().text_size(12).flex_1().truncate().child(w.agent ?? ""))
+        .child(div().text_size(11).text_color(t.dim).child(w.pool ?? ""))
+        .child(div().text_size(11).text_color(color).child(state)))
+      .when(w.brief, (el) => el.child(div().text_size(11).text_color(t.dim).truncate().child(w.brief)));
+  }
+
+  verdict(t, review) {
+    if (review === "MERGE") return div().text_size(11).text_color(t.ansi2).child("MERGE");
+    if (review === "FIX FIRST") return div().text_size(11).text_color(t.blocked).child("FIX FIRST");
+    return div().text_size(11).text_color(t.dim).child("no review");
+  }
+
+  queueRow(t, q) {
+    return h_flex().gap(6).items_center()
+      .child(div().text_size(12).flex_1().truncate().child(q.task))
+      .child(div().text_size(11).text_color(t.muted).child(`+${q.ahead}`))
+      .when(q.dirty, (el) => el.child(div().text_size(11).text_color(t.working).child("dirty")))
+      .child(this.verdict(t, q.review));
+  }
+
+  bar(t, pct, tone) {
+    const color = tone === "red" ? t.blocked : tone === "amber" ? t.working : t.dim;
+    return div().h(4).w_full().rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`));
+  }
+
+  poolRow(t, p) {
+    const tone = quotaTone(p.used);
+    return v_flex().gap(3)
+      .child(h_flex().gap(6).justify_between()
+        .child(div().text_size(11).truncate().child(`${p.agent} ${p.account ?? ""}`.trim()))
+        .child(div().text_size(11).text_color(t.muted).child(p.used == null ? "-" : `${Math.round(p.used)}%`)))
+      .child(this.bar(t, p.used ?? 0, tone));
+  }
+
+  machineRows(t) {
+    const m = this.machine.rows;
+    const avail = m.availableMb ?? m.mem?.availableMb;
+    const cpus = m.cpus ?? m.load?.cpus;
+    const perCpu = cpus ? m.load1 / cpus : null;
+    return [
+      h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Available memory")).child(div().text_size(11).child(avail == null ? "-" : gb(avail))),
+      h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Load per CPU")).child(div().text_size(11).child(perCpu == null ? "-" : perCpu.toFixed(2))),
+    ];
+  }
+
+  render(_cx) {
     const t = theme();
-    return v_flex().id("space-board").size_full().bg(t.surface).p(10).text_size(12).text_color(t.foreground)
+    const body = [];
+
+    const briefNote = this.stateNote(t, this.briefs, "No live worker has a brief");
+    body.push(this.section(t, SECTIONS[0], briefNote ? [briefNote] : this.briefs.rows.map((b) => this.briefBlock(t, b))));
+
+    const workerNote = this.stateNote(t, this.workers, "No workers in this repo");
+    body.push(this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w))));
+
+    const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
+    body.push(this.section(t, SECTIONS[2], queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q))));
+
+    const machineNote = this.stateNote(t, this.machine, "No machine data");
+    const quotaNote = this.stateNote(t, this.quota, "No quota data");
+    body.push(this.section(t, SECTIONS[3], [
+      ...(machineNote ? [machineNote] : this.machineRows(t)),
+      ...(quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p))),
+    ]));
+
+    const spaced = body.flatMap((s, i) => (i ? [this.divider(t), s] : [s]));
+    return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
-      .on_key_down((e, cx) => { if (e.key === "escape") this.hide(); })
-      .child("Space board");
+      .on_key_down((e, _cx) => { if (e.key === "escape") this.hide(); })
+      .child(div().id("space-board-scroll").flex_1().overflow_y_scrollbar().children(spaced));
   }
 }
