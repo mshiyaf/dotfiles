@@ -75,6 +75,8 @@ def segments(text):
     while i < len(tokens):
         is_op, token = tokens[i]
         if is_op and token in REDIRECTS:
+            if words and words[-1].isdigit() and i > 0 and not tokens[i - 1][0]:
+                words.pop()  # fd number of `2>`, `2>&1`
             if i + 1 < len(tokens) and not tokens[i + 1][0]:
                 if token == "<<<":
                     heres.append(tokens[i + 1][1])
@@ -91,22 +93,174 @@ def segments(text):
     return result
 
 
-def substitutions(word):
-    """Yield the bodies of $(...) and `...` inside a word."""
-    i = 0
-    while True:
-        i = word.find("$(", i)
-        if i < 0:
+def read_quoted(text, i, quote):
+    """Index just past the quoted section that starts at text[i] (the quote char)."""
+    j = i + 1
+    while j < len(text):
+        if text[j] == "\\" and quote != "'":
+            j += 2
+            continue
+        if text[j] == quote:
+            return j + 1
+        j += 1
+    return len(text)
+
+
+ANSI_ESCAPES = {"n": "\n", "t": "\t", "r": "\r", "a": "\a", "b": "\b", "f": "\f", "v": "\v", "e": "\x1b", "E": "\x1b", "\\": "\\", "'": "'", '"': '"', "?": "?"}
+
+
+def decode_ansi_c(body):
+    out, i = [], 0
+    while i < len(body):
+        c = body[i]
+        if c != "\\" or i + 1 >= len(body):
+            out.append(c)
+            i += 1
+            continue
+        n = body[i + 1]
+        m = re.match(r"x[0-9a-fA-F]{1,2}|u[0-9a-fA-F]{1,4}|U[0-9a-fA-F]{1,8}|[0-7]{1,3}", body[i + 1 :])
+        if n in ANSI_ESCAPES:
+            out.append(ANSI_ESCAPES[n])
+            i += 2
+        elif m:
+            digits = m.group(0)
+            out.append(chr(int(digits[1:], 16) if digits[0] in "xuU" else int(digits, 8)))
+            i += 1 + len(digits)
+        else:
+            out.append("\\" + n)
+            i += 2
+    return "".join(out)
+
+
+def preprocess(text):
+    """Return (text with $'...' decoded and $"..." unwrapped, substitution bodies).
+
+    Substitutions ($(...) and backticks) are not looked for inside single quotes.
+    """
+    out, subs, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            out.append(text[i : i + 2])
+            i += 2
+        elif c == "'":
+            j = read_quoted(text, i, "'")
+            out.append(text[i:j])
+            i = j
+        elif c == "$" and text[i + 1 : i + 2] == "'":
+            j = read_quoted(text, i + 1, "'")
+            # Decode escapes, then re-quote safely.
+            decoded = decode_ansi_c(text[i + 2 : j - 1])
+            out.append("'" + decoded.replace("'", "'\\''") + "'")
+            i = j
+        elif c == "$" and text[i + 1 : i + 2] == '"':
+            i += 1  # locale string: drop the $, keep the double-quoted part
+        elif c == "$" and text[i + 1 : i + 2] == "(":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text[j] == "'":
+                    j = read_quoted(text, j, "'")
+                    continue
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            subs.append(text[i + 2 : j - 1 if depth == 0 else j])
+            out.append(text[i:j])
+            i = j
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = n if j < 0 else j
+            subs.append(text[i + 1 : j])
+            out.append(text[i : j + 1])
+            i = j + 1
+        elif c == '"':
+            # Copy a double-quoted section, still looking for substitutions inside it.
+            j = i + 1
+            out.append('"')
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    out.append(text[j : j + 2])
+                    j += 2
+                elif text.startswith("$(", j) or text[j] == "`":
+                    inner_text, inner_subs, used = preprocess_sub(text, j)
+                    subs += inner_subs
+                    out.append(text[j : j + used])
+                    j += used
+                else:
+                    out.append(text[j])
+                    j += 1
+            out.append('"')
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), subs
+
+
+def preprocess_sub(text, start):
+    """Find one $(...) or backtick substitution at text[start]; return (text, [body], length)."""
+    n = len(text)
+    if text[start] == "`":
+        j = text.find("`", start + 1)
+        j = n if j < 0 else j
+        return text[start : j + 1], [text[start + 1 : j]], j + 1 - start
+    depth, j = 1, start + 2
+    while j < n and depth:
+        if text[j] == "'":
+            j = read_quoted(text, j, "'")
+            continue
+        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        j += 1
+    return text[start:j], [text[start + 2 : j - 1 if depth == 0 else j]], j - start
+
+
+HEREDOC = re.compile(r"(?<!<)<<(?!<)(-?)[ \t]*(?:'([^']*)'|\"([^\"]*)\"|\\?([A-Za-z0-9_.-]+))")
+
+
+def split_heredocs(text):
+    """Cut heredoc bodies out of text. Returns (text without bodies, [(owner_line_prefix, body)])."""
+    lines = text.split("\n")
+    kept, bodies, i = [], [], 0
+    while i < len(lines):
+        line = lines[i]
+        kept.append(line)
+        i += 1
+        for m in HEREDOC.finditer(line):
+            delim = next(g for g in m.groups()[1:] if g is not None)
+            body = []
+            while i < len(lines):
+                check = lines[i].lstrip("\t") if m.group(1) else lines[i]
+                i += 1
+                if check == delim:
+                    break
+                body.append(lines[i - 1])
+            bodies.append((line[: m.start()], "\n".join(body)))
+    return "\n".join(kept), bodies
+
+
+def feeds_shell(prefix):
+    """True if the last simple command in prefix is a shell reading its script from stdin."""
+    try:
+        segs = segments(prefix)
+    except ValueError:
+        # The heredoc sits inside an open quote or substitution, such as "$(cat <<'EOF'.
+        # Look only at what follows the innermost opener; if that still fails, scan the body.
+        tail = re.split(r"\$\(|`|\(", prefix)[-1]
+        try:
+            segs = segments(tail)
+        except ValueError:
+            return True
+    if not segs:
+        return False
+    words = list(segs[-1][0])
+    while words:
+        if ASSIGN.match(words[0]) or words[0] in KEYWORDS:
+            words = words[1:]
+            continue
+        rest, more = unwrap(os.path.basename(words[0]), words[1:])
+        if rest is None:
             break
-        depth, j = 1, i + 2
-        while j < len(word) and depth:
-            depth += {"(": 1, ")": -1}.get(word[j], 0)
-            j += 1
-        yield word[i + 2 : j - 1 if depth == 0 else j]
-        i += 2
-    parts = word.split("`")
-    for k in range(1, len(parts), 2):
-        yield parts[k]
+        words = rest
+    return bool(words) and os.path.basename(words[0]) in SHELLS and not shell_command_strings(words[1:])
 
 
 def skip_options(args, value_short, value_long):
@@ -145,9 +299,17 @@ def unwrap(prog, args):
             elif a.startswith("--split-string="):
                 extra.append(a.split("=", 1)[1])
                 i += 1
-            elif a.startswith("-S") and len(a) > 2 and not a.startswith("--"):
-                extra.append(a[2:])
-                i += 1
+            elif a.startswith("-") and not a.startswith("--") and "S" in a[1:]:
+                # Cluster such as -iS: the split string is attached or the next word.
+                attached = a[a.index("S") + 1 :]
+                if attached:
+                    extra.append(attached)
+                    i += 1
+                elif i + 1 < len(args):
+                    extra.append(args[i + 1])
+                    i += 2
+                else:
+                    i += 1
             elif a == "--":
                 i += 1
                 break
@@ -190,11 +352,18 @@ def shell_command_strings(args):
             i += 1
             break
         if a.startswith("--"):
-            i += 2 if a in ("--rcfile", "--init-file") else 1
+            i += 2 if a in ("--rcfile", "--init-file", "--emulate") else 1
         elif a[0] in "-+" and len(a) > 1:
-            if a[0] == "-" and "c" in a[1:]:
-                pending = True
-            i += 1 + a[1:].count("o") + a[1:].count("O")
+            consumed = 1
+            for k, flag in enumerate(a[1:], start=1):
+                if flag == "c" and a[0] == "-":
+                    pending = True
+                elif flag in "oO":
+                    # The option name is attached (-xoshwordsplit) or the next word.
+                    if k == len(a) - 1:
+                        consumed += 1
+                    break
+            i += consumed
         else:
             break
     return [args[i]] if pending and i < len(args) else []
@@ -246,7 +415,8 @@ def scan_words(words, heres, depth):
         rest, more = unwrap(os.path.basename(words[0]), words[1:])
         if rest is None:
             break
-        extra += more
+        # env -S "a b" c: the split string is the start of the command, the rest its arguments.
+        extra += [m + " " + " ".join(shlex.quote(w) for w in rest) for m in more]
         words = rest
     for text in extra:
         if scan_string(text, depth + 1):
@@ -280,18 +450,18 @@ def scan_words(words, heres, depth):
 def scan_string(text, depth=0):
     if depth > MAX_DEPTH:
         raise GuardError("nesting too deep")
-    # Unquoted backticks are plain word characters to shlex, so look at the raw text too.
-    parts = text.split("`")
-    for k in range(1, len(parts), 2):
-        if scan_string(parts[k], depth + 1):
+    text, bodies = split_heredocs(text)
+    for prefix, body in bodies:
+        # A heredoc fed to a shell is a script; anything else is data and never scanned.
+        if feeds_shell(prefix) and scan_string(body, depth + 1):
+            return True
+    text, subs = preprocess(text)
+    for inner in subs:
+        if scan_string(inner, depth + 1):
             return True
     for words, heres in segments(text):
         if scan_words(words, heres, depth):
             return True
-        for word in words + heres:
-            for inner in substitutions(word):
-                if scan_string(inner, depth + 1):
-                    return True
     return False
 
 
