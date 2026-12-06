@@ -487,7 +487,7 @@ const gb = (mb) => `${(mb / 1024).toFixed(1)} GB`;
 
 export default class SpaceBoard extends View {
   init(_props, cx) {
-    this.cwd = focused()?.cwd ?? null; // read before the board takes the keyboard
+    this.cwd = focused()?.cwd ?? null;
     this.repo = null;
     this.repoLoad = null;
     this.workers = fresh([]);
@@ -510,7 +510,6 @@ export default class SpaceBoard extends View {
     this.briefNames = null;
     this.handle = cx.focus_handle();
     if (checking()) return;
-    this.handle.focus();
     cx.spawn(async () => {
       for (;;) {
         const command = await herdr.nextCommand();
