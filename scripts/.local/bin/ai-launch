@@ -408,10 +408,48 @@ async function hasNativeLogin(tool: Tool, executable: string, overrides: string[
   }
 }
 
+function claudeOnboardingComplete(folder: string): boolean {
+  const file = path.join(folder, ".claude.json");
+  try {
+    return fs.lstatSync(file, { throwIfNoEntry: false })?.isFile() === true &&
+      table(JSON.parse(fs.readFileSync(file, "utf8"))).hasCompletedOnboarding === true;
+  } catch {
+    // Parser errors can contain private state.
+    return false;
+  }
+}
+
+function withClaudeBriefDirectory(args: string[]): string[] {
+  const git = Bun.which("git");
+  if (!git) return args;
+  const result = Bun.spawnSync([git, "rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    stdout: "pipe", stderr: "ignore",
+  });
+  if (result.exitCode !== 0) return args;
+  const commonDir = result.stdout.toString().trimEnd();
+  const agents = path.join(path.dirname(commonDir), ".agents");
+  const briefs = path.join(agents, "briefs");
+  if (!fs.lstatSync(agents, { throwIfNoEntry: false })?.isDirectory() ||
+      !fs.lstatSync(briefs, { throwIfNoEntry: false })?.isDirectory()) return args;
+
+  // Claude's variadic --add-dir must not consume a positional prompt.
+  const endOfOptions = args.indexOf("--");
+  return args.toSpliced(endOfOptions === -1 ? args.length : endOfOptions, 0, "--add-dir", briefs);
+}
+
 async function main() {
-  const [tool, account, ...args] = process.argv.slice(2);
+  const [tool, ...toolArgs] = process.argv.slice(2);
+  if (tool === "claude-review") {
+    // The reviewer template supplies its tool restrictions and keeps the normal Claude login.
+    const claude = Bun.which("claude");
+    if (!claude) throw new Error("Cannot find claude on PATH");
+    process.execve(claude, [claude, ...withClaudeBriefDirectory(toolArgs)], process.env);
+    return;
+  }
   if (tool !== "claude" && tool !== "codex") usage();
+  const [account, ...args] = toolArgs;
   if (account !== "personal" && account !== "work") usage();
+  const claudeWorker = tool === "claude" && process.env.AI_LAUNCH_WORKER === "1";
 
   const home = fs.realpathSync(os.homedir());
   const local = path.join(home, ".local");
@@ -430,6 +468,9 @@ async function main() {
   const codexExecutable = tool === "codex" && executable ? fs.realpathSync(executable) : undefined;
   const loginFilePresent = configureFolder(tool, folder, defaultHome, sources, codexExecutable);
 
+  if (claudeWorker && !claudeOnboardingComplete(folder)) {
+    throw new Error(`Claude first-run setup is incomplete in ${folder}. Run ai-launch claude ${account} in a normal terminal and finish first-run.`);
+  }
   if (!executable) throw new Error(`Cannot find ${tool} on PATH`);
   const env = { ...process.env };
   const authEnv: readonly string[] = tools[tool].authEnv;
@@ -446,7 +487,8 @@ async function main() {
   if (!loginFilePresent || !await hasNativeLogin(tool, executable, overrides, env)) {
     throw new Error(`No login for ${tool} ${account}. Sign in with:\n${loginCommand(tool, folder, defaultHome)}`);
   }
-  process.execve(executable, [executable, ...overrides, ...args], env);
+  const launchArgs = claudeWorker ? withClaudeBriefDirectory(args) : args;
+  process.execve(executable, [executable, ...overrides, ...launchArgs], env);
 }
 
 try {

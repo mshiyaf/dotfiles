@@ -4,6 +4,8 @@ import os from "node:os";
 import path from "node:path";
 
 const script = path.resolve(import.meta.dir, "../scripts/.local/bin/ai-launch");
+const herdrConfig = path.resolve(import.meta.dir, "../herdr-core/.config");
+const templates = path.join(herdrConfig, "herdr-core/templates");
 const temporaryDirectories: string[] = [];
 const tools = {
   claude: {
@@ -27,9 +29,22 @@ const tools = {
 type Tool = keyof typeof tools;
 const fileAuthArgs = ["-c", 'cli_auth_credentials_store="file"'];
 
-function fixture(tool: Tool, account = "work") {
+function temporaryHome() {
   const home = fs.mkdtempSync(path.join(os.tmpdir(), "ai-launch-test-"));
   temporaryDirectories.push(home);
+  return home;
+}
+
+function templateCommand(name: string) {
+  const template = fs.readFileSync(path.join(templates, name), "utf8");
+  const frontmatter = template.match(/^---\n([\s\S]*?)\n---/m)?.[1];
+  const command = frontmatter?.match(/^command:[ \t]*(.+)$/m)?.[1].trim();
+  if (!command) throw new Error(`No command in template ${name}`);
+  return command;
+}
+
+function fixture(tool: Tool, account = "work") {
+  const home = temporaryHome();
   const toolHome = path.join(home, `.${tool}`);
   const profile = path.join(home, ".local/share/ai-launch", `${tool}-${account}`);
   const bin = path.join(home, "bin");
@@ -75,8 +90,9 @@ console.log(JSON.stringify({
 
   const extraEnv: Record<string, string> = {};
 
-  function run(...args: string[]) {
-    return Bun.spawnSync([process.execPath, script, tool, account, ...args], {
+  function spawn(command: string[], cwd?: string) {
+    return Bun.spawnSync(command, {
+      cwd,
       env: {
         HOME: home,
         PATH: `${bin}:${process.env.PATH}`,
@@ -90,11 +106,15 @@ console.log(JSON.stringify({
     });
   }
 
+  function run(...args: string[]) {
+    return spawn([process.execPath, script, tool, account, ...args]);
+  }
+
   function login(content = "isolated fixture only", mode = 0o600) {
     fs.writeFileSync(path.join(profile, defaults.credential), content, { mode });
   }
 
-  return { home, toolHome, profile, bin, defaults, extraEnv, login, run };
+  return { home, toolHome, profile, bin, defaults, extraEnv, login, run, spawn };
 }
 
 afterEach(() => {
@@ -135,6 +155,37 @@ describe("ai-launch", () => {
       expect(fs.statSync(login).ino).toBe(originalLogin.ino);
       expect(fs.lstatSync(link).ino).toBe(originalLink.ino);
     }
+  });
+
+  test.each([
+    ["missing state", undefined],
+    ["missing key", '{"other":"private fixture"}'],
+    ["false", '{"hasCompletedOnboarding":false,"other":"private fixture"}'],
+    ["string true", '{"hasCompletedOnboarding":"true","other":"private fixture"}'],
+    ["malformed state", '{"other":"private fixture"'],
+  ])("refuses to start a Claude worker with %s", (_label, state) => {
+    const { profile, extraEnv, login, run } = fixture("claude", "personal");
+    expect(run().exitCode).toBe(1);
+    login();
+    if (state !== undefined) fs.writeFileSync(path.join(profile, ".claude.json"), state);
+    extraEnv.AI_LAUNCH_WORKER = "1";
+
+    const result = run();
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout.toString()).toBe("");
+    expect(result.stderr.toString()).toContain(profile);
+    expect(result.stderr.toString()).toContain("ai-launch claude personal");
+    expect(result.stderr.toString()).not.toContain("private fixture");
+  });
+
+  test("lets a person start Claude to finish onboarding", () => {
+    const { profile, login, run } = fixture("claude");
+    expect(run().exitCode).toBe(1);
+    login();
+    fs.writeFileSync(path.join(profile, ".claude.json"), '{"hasCompletedOnboarding":false}');
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString()).args).toEqual([]);
   });
 
   test("fails closed for a linked private file and launches again after its removal", () => {
@@ -425,5 +476,95 @@ describe("ai-launch", () => {
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain("<personal|work>");
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
+  });
+});
+
+describe("Herdr Core worker templates", () => {
+  test.each(["implementer-claude.md", "reviewer.md"])("%s shares only the main checkout's briefs with Claude", (name) => {
+    const { home, bin, profile, toolHome, extraEnv, login, run, spawn } = fixture("claude");
+    const main = path.join(home, "main checkout");
+    const worktree = path.join(home, "worker checkout");
+    const briefs = path.join(main, ".agents/briefs");
+    const command = templateCommand(name);
+    const reviewer = name === "reviewer.md";
+    fs.symlinkSync(script, path.join(bin, "ai-launch"));
+    function git(...args: string[]) {
+      const result = spawn(["git", ...args], home);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+    }
+    git("init", "--quiet", main);
+    git("-C", main, "-c", "user.name=Fixture", "-c", "user.email=fixture@example.test",
+      "-c", "core.hooksPath=/dev/null", "commit", "--quiet", "--allow-empty", "-m", "Initial commit");
+    git("-C", main, "worktree", "add", "--quiet", "--detach", worktree);
+
+    if (!reviewer) {
+      expect(run().exitCode).toBe(1);
+      login();
+      const blocked = spawn(["/bin/sh", "-c", command], worktree);
+      expect(blocked.exitCode).toBe(1);
+      fs.writeFileSync(path.join(profile, ".claude.json"), '{"hasCompletedOnboarding":true}');
+    }
+
+    function launch(cwd: string) {
+      const result = spawn(["/bin/sh", "-c", command], cwd);
+      expect(result.exitCode, result.stderr.toString()).toBe(0);
+      expect(result.stderr.toString()).toBe("");
+      return JSON.parse(result.stdout.toString());
+    }
+    expect(launch(home).args).not.toContain("--add-dir");
+    expect(launch(worktree).args).not.toContain("--add-dir");
+
+    fs.mkdirSync(briefs, { recursive: true });
+    const { args, claudeHome } = launch(worktree);
+    expect(claudeHome).toBe(reviewer ? toolHome : profile);
+    expect(args.filter((arg: string) => arg === "--add-dir")).toHaveLength(1);
+    expect(args[args.indexOf("--add-dir") + 1]).toBe(briefs);
+    if (reviewer) {
+      expect(fs.existsSync(profile)).toBe(false);
+      expect(args[args.indexOf("--disallowedTools") + 1]).toBe("Edit Write NotebookEdit");
+      expect(args[args.indexOf("--allowedTools") + 1]).toBe(
+        "Read Grep Glob Bash(git diff:*) Bash(git log:*) Bash(git show:*) Bash(git status:*) Bash(hc send:*)",
+      );
+    } else {
+      const personalArgs = [process.execPath, script, "claude", "work"];
+      const interactive = spawn([...personalArgs, "Prompt"], worktree);
+      expect(interactive.exitCode, interactive.stderr.toString()).toBe(0);
+      expect(JSON.parse(interactive.stdout.toString()).args).toEqual(["Prompt"]);
+
+      extraEnv.AI_LAUNCH_WORKER = "1";
+      const worker = spawn([...personalArgs, "--", "Prompt"], worktree);
+      expect(worker.exitCode, worker.stderr.toString()).toBe(0);
+      expect(JSON.parse(worker.stdout.toString()).args).toEqual(["--add-dir", briefs, "--", "Prompt"]);
+    }
+  });
+
+  test("the systemd PATH resolves every template command and the Bun shebang", () => {
+    const home = temporaryHome();
+    const localBin = path.join(home, ".local/bin");
+    const shims = path.join(home, ".local/share/mise/shims");
+    const basePath = "/usr/bin:/bin";
+    const config = fs.readFileSync(path.join(herdrConfig, "environment.d/50-herdr-core-path.conf"), "utf8");
+    const workerPath = config.match(/^PATH=(.+)$/m)?.[1]
+      .replaceAll("${HOME}", home)
+      .replaceAll("${PATH}", basePath);
+    expect(workerPath).toBe(`${localBin}:${shims}:${basePath}`);
+
+    fs.mkdirSync(localBin, { recursive: true });
+    fs.mkdirSync(shims, { recursive: true });
+    for (const name of ["ai-launch", "claude", "codex"]) {
+      fs.writeFileSync(path.join(localBin, name), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    }
+    fs.writeFileSync(path.join(shims, "bun"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
+    expect(Bun.which("bun", { PATH: workerPath })).toBe(path.join(shims, "bun"));
+
+    for (const name of fs.readdirSync(templates).filter((entry) => entry.endsWith(".md"))) {
+      const [first, ...args] = templateCommand(name).split(/\s+/);
+      expect(Bun.which(first, { PATH: workerPath }), name).not.toBeNull();
+      if (first === "env") {
+        const wrapped = args.find((arg) => !/^[A-Za-z_][A-Za-z0-9_]*=/.test(arg));
+        expect(wrapped, name).toBeDefined();
+        expect(Bun.which(wrapped!, { PATH: workerPath }), name).not.toBeNull();
+      }
+    }
   });
 });

@@ -1,7 +1,7 @@
 ---
 name: implementer-claude
 description: Implement and verify a scoped change with the isolated Claude Code Work login.
-command: ai-launch claude work --model sonnet --settings '{"autoMemoryEnabled":false}'
+command: env AI_LAUNCH_WORKER=1 ai-launch claude work --model sonnet --settings '{"autoMemoryEnabled":false}'
 ---
 Read the brief at the path given in the task before making changes.
 Work only in the given worktree and branch, within the brief's Scope and Approved sections.
