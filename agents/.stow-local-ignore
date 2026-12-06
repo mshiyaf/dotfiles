@@ -3,3 +3,5 @@ models.json
 codex-config.toml.example
 synced
 \.trash
+^/skills
+^/roles

@@ -9,15 +9,13 @@ This package is a GNU Stow package for global OpenCode config.
 It installs:
 
 - Global OpenCode config at `~/.config/opencode/opencode.json`.
-- Global subagents in `~/.config/opencode/agents/`.
 - Global commands in `~/.config/opencode/commands/`.
 - Noctalia TUI theme in `~/.config/opencode/themes/noctalia.json`.
 - TUI config at `~/.config/opencode/tui.json`.
 
-> **Skills live in the `agents/` package, not here.** `~/.config/opencode/skills/` is the
-> canonical skills dir, owned by the `agents/` stow package and shared (symlinked) with
-> Claude and Codex. See `agents/README.md`. This package owns everything else under
-> `~/.config/opencode/` except `skills/` and `AGENTS.md`.
+> **Legacy package.** Since 2026-12-07 the shared instructions, skills (`agents/skills/`) and role prompts
+> (`agents/roles/`) live in harness-neutral folders of the `agents/` package and are no longer linked into
+> `~/.config/opencode/`. See `agents/README.md`. OpenCode is kept only until its last uses move off it.
 
 The setup is intentionally stack-neutral. Laravel, Filament, Livewire, product-domain, and company-specific instructions should stay in each repo under `.opencode/`.
 
@@ -28,9 +26,7 @@ OpenCode reads global user config from:
 ```text
 ~/.config/opencode/opencode.json
 ~/.config/opencode/tui.json
-~/.config/opencode/agents/
 ~/.config/opencode/commands/
-~/.config/opencode/skills/
 ~/.config/opencode/plugins/
 ```
 
@@ -202,7 +198,7 @@ jq '.agent' ~/.config/opencode/opencode.json
 Verify commands, agents, and skills do not override models:
 
 ```bash
-grep -hRE '^model:' ~/.config/opencode/commands ~/.config/opencode/agents ~/.config/opencode/skills 2>/dev/null
+grep -hRE '^model:' ~/.config/opencode/commands 2>/dev/null
 ```
 
 ## Shared cross-agent AGENTS.md
@@ -332,7 +328,7 @@ OAuth/auth state is created per machine and is not synced through Git.
 
 ## Skills
 
-> Skills are owned by the **`agents/`** stow package (`agents/.config/opencode/skills/`) and
+> Skills are owned by the **`agents/`** stow package (`agents/skills/`) and
 > shared across OpenCode, Claude, Codex, Kimi Code, Amp, and CommandCode - the same `SKILL.md` set
 > for all six. See `agents/README.md`. The list below documents the shared set; it is not
 > installed by this `opencode/` package.
@@ -347,7 +343,7 @@ systematic-debugging       from obra/superpowers
 test-driven-development    from obra/superpowers
 ```
 
-These are trimmed copies, not a live install from npm or `skills add`. They are stored in `agents/.config/opencode/skills/` so Stow can manage them deterministically.
+These are trimmed copies, not a live install from npm or `skills add`. They are stored in `agents/skills/` so they are versioned with the rest of the setup.
 
 Local fallback skills:
 
@@ -431,9 +427,8 @@ Global subagents:
 ## Verification
 
 ```bash
-find ~/.config/opencode/agents -maxdepth 1 -type f -name '*.md' | sort
 find ~/.config/opencode/commands -maxdepth 1 -type f -name '*.md' | sort
-find ~/.config/opencode/skills -maxdepth 2 -name SKILL.md | sort
+find ~/.agents/skills/ -maxdepth 2 -name SKILL.md | sort
 find ~/.config/opencode/themes -maxdepth 1 -type f -name '*.json' | sort
 test -L ~/.config/opencode/opencode.json && readlink ~/.config/opencode/opencode.json
 test -L ~/.config/opencode/tui.json && readlink ~/.config/opencode/tui.json
@@ -448,7 +443,7 @@ find ~/.claude/skills ~/.agents/skills -maxdepth 2 -name SKILL.md 2>/dev/null
 Check for accidental global project-specific skills:
 
 ```bash
-grep -RniE 'laravel|filament|livewire|zivents|matchmaking|tenant|company|domain' ~/.config/opencode/skills ~/.config/opencode/agents ~/.config/opencode/commands 2>/dev/null
+grep -RniE 'laravel|filament|livewire|zivents|matchmaking|tenant|company|domain' ~/.agents/skills/ ~/.config/opencode/commands 2>/dev/null
 ```
 
 The `opencode.json` permission block denies common project-specific skill name patterns globally, but OpenCode still discovers `~/.claude/skills` and `~/.agents/skills`. Move unwanted skills out of those paths if they should not be visible.

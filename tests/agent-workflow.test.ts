@@ -28,6 +28,9 @@ describe("shared skill installation", () => {
     const thirdParty = resolve(home, ".agents/skills/basecamp");
     const legacySkill = resolve(home, ".codex/skills/code-review/SKILL.md");
     const systemMarker = resolve(home, ".codex/skills/.system/marker");
+    const movedSkill = resolve(home, ".agents/skills/handoff");
+    mkdirSync(resolve(movedSkill, ".."), { recursive: true });
+    symlinkSync(resolve(repo, "agents/.config/opencode/skills/handoff"), movedSkill);
     mkdirSync(thirdParty, { recursive: true });
     mkdirSync(resolve(legacySkill, ".."), { recursive: true });
     mkdirSync(resolve(systemMarker, ".."), { recursive: true });
@@ -42,9 +45,9 @@ describe("shared skill installation", () => {
         stderr: "pipe",
       });
       expect(result.exitCode, result.stderr.toString()).toBe(0);
-      expect(readlinkSync(resolve(home, ".agents/skills/code-review"))).toContain(
-        "agents/.config/opencode/skills/code-review",
-      );
+      expect(readlinkSync(resolve(home, ".agents/skills/code-review"))).toContain("agents/skills/code-review");
+      expect(readlinkSync(movedSkill)).toContain("agents/skills/handoff");
+      expect(readlinkSync(movedSkill)).not.toContain(".config/opencode");
       expect(existsSync(thirdParty)).toBe(true);
       expect(existsSync(resolve(home, ".agents/skills/.system"))).toBe(false);
       expect(() => lstatSync(legacySkill)).toThrow();

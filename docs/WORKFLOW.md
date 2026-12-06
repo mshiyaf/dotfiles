@@ -19,13 +19,13 @@ stow packages (`agents/`, `opencode/`, `scripts/`, `commandcode/`, `antigravity/
 | Layer | Shared across all 7? | Where it lives |
 |---|---|---|
 | **Instructions** (`AGENTS.md` / `CLAUDE.md` / `GEMINI.md`) | ✅ identical | `agents/AGENTS.md` → linked into each tool; Amp reads `~/AGENTS.md` |
-| **Skills** (61) | ✅ identical | `agents/.config/opencode/skills/` → linked into each tool; Codex discovers `~/.agents/skills`; Amp discovers `~/.claude/skills`; CommandCode discovers `~/.commandcode/skills`; Antigravity discovers `~/.gemini/antigravity-cli/skills` |
+| **Skills** (59) | ✅ identical | `agents/skills/` → linked into each tool; Codex and Pi discover `~/.agents/skills`; Amp discovers `~/.claude/skills`; CommandCode discovers `~/.commandcode/skills`; Antigravity discovers `~/.gemini/antigravity-cli/skills` |
 | **Commands** (40 slash commands) | ❌ OpenCode only | `opencode/.config/opencode/commands/` |
-| **Subagents** (10 generated roles + native built-ins) | partly | OpenCode canonical prompts → generated Claude/Codex files; Kimi, Amp, CommandCode, and Antigravity compose skills with native agents/tools |
+| **Subagents** (10 generated roles + native built-ins) | partly | `agents/roles/` prompts → generated Claude/Codex files; Kimi, Amp, CommandCode, and Antigravity compose skills with native agents/tools |
 | **Config** | ❌ per-tool | `opencode.json` / Claude `settings.json` / Codex `config.toml` / Kimi `config.toml` / Amp `settings.json` / CommandCode `settings.json` / Antigravity `settings.json` |
 
 Skills are the shared command layer.
-Subagent prompts are canonical in OpenCode format and generated into Claude Code and Codex formats with per-harness model maps.
+Subagent prompts are canonical in `agents/roles/` and generated into Claude Code and Codex formats with per-harness model maps.
 Kimi composes those shared skills with its native `coder`, `explore`, and `plan` subagents using
 the conditional role-routing rules in `agents/AGENTS.md`.
 Kimi Code does not currently document a mechanism for independently model-pinned custom role
@@ -311,13 +311,12 @@ in **Kimi Code** as `/skill:skill-name`; and in **Amp** by asking for it or auto
 
 ### Subagents - three harnesses
 
-Canonical prompts live in `opencode/.config/opencode/agents/*.md`.
+Canonical prompts live in `agents/roles/*.md`.
 Run `make agents-sync` to regenerate `agents/.claude/agents/*.md` and `agents/.codex/agents/*.toml` from those prompts plus `agents/models.json`.
 Run `agents-sync --check` to verify generated files are current.
 
 Claude Code reads `~/.claude/agents/*.md`.
 Codex reads `~/.codex/agents/*.toml`.
-OpenCode reads `~/.config/opencode/agents/*.md` unchanged.
 
 | Agent | Model | Role | Can edit? |
 |---|---|---|---|

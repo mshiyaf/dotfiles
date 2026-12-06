@@ -20,44 +20,37 @@ agents/AGENTS.md                       <- the real file
   ~/AGENTS.md                          (stowed real file)
   ~/.claude/CLAUDE.md   -> ~/AGENTS.md (Claude Code)
   ~/.codex/AGENTS.md    -> ~/AGENTS.md (Codex)
-  ~/.config/opencode/AGENTS.md -> ~/AGENTS.md (OpenCode)
   ~/.kimi-code/AGENTS.md -> ~/AGENTS.md (Kimi Code)
   ~/.commandcode/AGENTS.md -> ~/AGENTS.md (CommandCode)
   ~/.gemini/antigravity-cli/AGENTS.md -> ~/AGENTS.md (Google Antigravity)
-  Amp reads ~/AGENTS.md directly
+  Amp and Pi read ~/AGENTS.md directly
 ```
 
 ## Shared Skills
 
-Skills use the portable format all seven tools support (`SKILL.md` = `name` + `description` +
-markdown). The canonical set lives at `agents/.config/opencode/skills/`.
-Claude, Kimi Code, CommandCode, and Google Antigravity symlink their whole skills dir to it, Codex gets per-skill directory links under its shared user directory, and Amp discovers the Claude path:
+Skills use the portable `SKILL.md` format (`name` + `description` + markdown) that every harness supports.
+The canonical set lives at `agents/skills/`, a harness-neutral folder that stow does not link on its own.
+Claude, Kimi Code, CommandCode, and Google Antigravity link their whole skills dir to it, `agents-sync` puts per-skill links in the shared `~/.agents/skills/` (read by Codex and Pi, alongside third-party skills), and Amp discovers the Claude path:
 
 ```text
-agents/.config/opencode/skills/        <- canonical SKILL.md set (real files)
-  ~/.config/opencode/skills/           (OpenCode - real dir of per-file symlinks)
-  ~/.claude/skills  -> ~/.config/opencode/skills  (Claude Code)
-  ~/.agents/skills/<name> -> canonical skill dirs (Codex - alongside third-party skills)
-  ~/.kimi-code/skills -> ~/.config/opencode/skills (Kimi Code)
-  ~/.commandcode/skills -> ~/.config/opencode/skills (CommandCode)
-  ~/.gemini/antigravity-cli/skills -> ~/.config/opencode/skills (Google Antigravity)
+agents/skills/                         <- canonical SKILL.md set (real files)
+  ~/.claude/skills  -> agents/skills   (Claude Code)
+  ~/.agents/skills/<name> -> canonical skill dirs (Codex, Pi - alongside third-party skills)
+  ~/.kimi-code/skills -> agents/skills (Kimi Code)
+  ~/.commandcode/skills -> agents/skills (CommandCode)
+  ~/.gemini/antigravity-cli/skills -> agents/skills (Google Antigravity)
   Amp discovers ~/.claude/skills
 ```
 
 New command-backed skills: `autoplan`, `investigate`, `research`, `critique`, `explain`, and `init-agents-md`.
 These replace tool-specific command trees for Claude/Codex.
-OpenCode keeps thin slash-command wrappers where model routing is useful.
-
-> Note: OpenCode also discovers `~/.claude/skills`, which now resolves to the same set. If
-> its skill picker shows duplicates, drop one discovery path - but skills key by name, so
-> it usually dedupes.
 
 ## Generated Subagents
 
-OpenCode remains the canonical source for role prompts:
+Role prompts live in a harness-neutral folder; each file has only a `description` in its frontmatter:
 
 ```text
-opencode/.config/opencode/agents/*.md      <- canonical prompts and descriptions
+agents/roles/*.md                          <- canonical prompts and descriptions
 agents/models.json                         <- role -> model and reasoning-effort map
 agents/.claude/agents/*.md                 <- generated Claude Code subagents
 agents/.codex/agents/*.toml                <- generated Codex subagents
@@ -172,18 +165,16 @@ On an older setup, `agents-sync` removes only the legacy links managed by this r
 
 ```bash
 make verify-agent-workflow
-readlink -f ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.config/opencode/AGENTS.md ~/.kimi-code/AGENTS.md   # -> agents/AGENTS.md
+readlink -f ~/.claude/CLAUDE.md ~/.codex/AGENTS.md ~/.kimi-code/AGENTS.md   # -> agents/AGENTS.md
 readlink -f ~/.claude/skills ~/.kimi-code/skills                                                        # -> the shared skills dir
 readlink -f ~/.agents/skills/code-review/SKILL.md                                                       # -> the canonical shared skill
 readlink -f ~/.claude/settings.json ~/.claude/agents/reviewer.md ~/.codex/agents/reviewer.toml
 agents-sync --check
-ls ~/.claude/skills ~/.config/opencode/skills | sort -u | head                     # same skill set
+ls ~/.claude/skills ~/.agents/skills | sort -u | head                     # same skill set
 ```
 
 ## Notes
 
-- The OpenCode `opencode/` package owns `~/.config/opencode/opencode.json`, `tui.json`,
-  `agents/`, `commands/`, `themes/`. This package owns `~/.config/opencode/AGENTS.md` and
-  `~/.config/opencode/skills/`, so there is no stow conflict.
+- The legacy `opencode/` package owns `~/.config/opencode/opencode.json`, `tui.json`, `commands/` and `themes/`; it no longer gets shared instructions, skills or role prompts.
 - The `amp/` package owns `~/.config/amp/settings.json`, Amp-specific guidance, checks, and plugins.
 - Keep `AGENTS.md` short - it loads into every agent's context on every session.
