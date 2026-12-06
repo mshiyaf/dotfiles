@@ -58,6 +58,24 @@ test("stopping the board cancels its polling timers and folder watch", () => {
   expect(board.watchGen).toBe(2);
 });
 
+test("keeps the last worker counts when a refresh fails", async () => {
+  const board = new data.default();
+  const counts = { here: 2, workingHere: 1, total: 5, workingTotal: 3 };
+  Object.assign(board, {
+    workerCounts: counts, workerSpace: null, repo: null, briefNames: "",
+    polling: () => true,
+    ensureRepo: async () => null,
+  });
+
+  const notify = mock(() => {});
+  let pending;
+  board.refreshWorkers({ spawn: (task) => { pending = task({ notify }); } });
+  await pending;
+
+  expect(board.workers.error).toContain("hc ls");
+  expect(board.workerCounts).toEqual(counts);
+});
+
 describe("space board worker and resource parsers", () => {
   test("changes quota tone only past the thresholds", () => {
     expect([null, 0, 50, 50.1, 80, 80.1, 100].map(data.quotaTone)).toEqual([
@@ -418,7 +436,7 @@ describe("space board loaders", () => {
   });
 
   test("keeps today's merges after removal and maps review reports to queue states", async () => {
-    const tasks = ["old-merge", "review-file", "brief-review", "reader", "unreviewed"];
+    const tasks = ["old-merge", "review-file", "brief-review", "reader", "occupied", "unreviewed"];
     const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
       `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
     ))].join("\n\n");
@@ -438,7 +456,10 @@ describe("space board loaders", () => {
       "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE\n```md\n## Review round 3: FIX FIRST\n```",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;
-    const workers = [{ cwd: `${worktreeRoot}/reader/src`, template: "reviewer-claude" }];
+    const workers = [
+      { cwd: `${worktreeRoot}/reader/src`, template: "reviewer-claude" },
+      { cwd: `${worktreeRoot}/occupied`, template: "implementer-codex" },
+    ];
     const result = await data.loadQueue({ exec, readText, repo, today: "2026-12-06" });
     expect(result.errors).toEqual([]);
     expect(result.queue.map((row) => [row.task, data.mergeQueueState(row, workers)])).toEqual([
@@ -446,7 +467,8 @@ describe("space board loaders", () => {
       ["review-file", "review: FIX FIRST"],
       ["brief-review", "ready"],
       ["reader", "read-only"],
-      ["unreviewed", "working"],
+      ["occupied", "working"],
+      ["unreviewed", "idle"],
     ]);
     const nextDay = await data.loadQueue({ exec, readText, repo, today: "2026-12-07" });
     expect(nextDay.queue.some(({ task }) => task === "today-merge")).toBe(false);

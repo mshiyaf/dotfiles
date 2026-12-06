@@ -386,7 +386,8 @@ export function mergeQueueState(row, workers) {
   if (row.review === "FIX FIRST") return "review: FIX FIRST";
   if (row.review === "MERGE") return "ready";
   const occupants = workers.filter((worker) => worksIn(worker, row.path));
-  return occupants.length && occupants.every(isReviewer) ? "read-only" : "working";
+  if (!occupants.length) return "idle";
+  return occupants.every(isReviewer) ? "read-only" : "working";
 }
 
 export async function loadQueue({ exec, readText, repo, today = localDate() }) {
@@ -611,7 +612,7 @@ export default class SpaceBoard extends View {
       }
       const w = await loadWorkers({ exec, space });
       if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
-      this.workerCounts = w.counts;
+      if (w.counts) this.workerCounts = w.counts;
       this.allWorkers = w.allWorkers;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
@@ -869,7 +870,7 @@ export default class SpaceBoard extends View {
     const memoryUsed = m?.totalMb > 0 && available != null ? 100 * (1 - available / m.totalMb) : 0;
     const loadPerCpu = m?.cpus && m.load1 != null ? 100 * m.load1 / m.cpus : 0;
     const load = m?.load1 != null && m.cpus ? `${m.load1.toFixed(1)} / ${m.cpus}` : "–";
-    const backlog = this.queueData && this.workerCounts && !this.queueData.errors.length
+    const backlog = this.queueData && this.workerCounts && !this.workers.error && !this.queueData.errors.length
       ? queuedBriefs(this.queueData.briefs, this.allWorkers, this.repo?.main, this.queueData.worktrees, this.workerSpace)
       : null;
     return [
@@ -914,7 +915,8 @@ export default class SpaceBoard extends View {
     const machineNote = this.stateNote(t, this.machine, "No machine data", "Some machine readings are unavailable");
     const machineRows = this.machineRows(t);
     if (machineNote) machineRows.push(machineNote);
-    kids.push(...this.section(t, "Machine", machineRows, { detail: room == null ? null : `room for ${room} more` }));
+    const roomHint = room === 0 ? "no room for another worker" : room == null ? null : `room for ${room} more`;
+    kids.push(...this.section(t, "Machine", machineRows, { detail: roomHint }));
 
     const quotaNote = this.stateNote(t, this.quota, "No quota data", "Could not load quota from ai-usage");
     const quotaRows = this.quota.rows.map((pool) => this.poolRow(t, pool));
