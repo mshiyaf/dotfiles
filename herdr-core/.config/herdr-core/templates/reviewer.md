@@ -1,7 +1,7 @@
 ---
 name: reviewer
 description: Review a Codex-written branch read-only with Claude Opus.
-command: env AI_LAUNCH_WORKER=1 ai-launch claude default --model opus --settings '{"autoMemoryEnabled":false}' --disallowedTools "Edit Write NotebookEdit" --allowedTools "Read Grep Glob Bash(git diff:*) Bash(git log:*) Bash(git show:*) Bash(git status:*) Bash(hc send:*)"
+command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= AI_LAUNCH_WORKER=1 ai-launch claude default --model opus --settings '{"autoMemoryEnabled":false}' --disallowedTools "Edit Write NotebookEdit" --allowedTools "Read Grep Glob Bash(git diff:*) Bash(git log:*) Bash(git show:*) Bash(git status:*) Bash(hc send:*)"
 ---
 Read the brief at the path given in the task.
 Review only the given worktree and branch using Read, Grep, Glob, and the listed Git inspection commands.

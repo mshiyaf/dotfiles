@@ -306,3 +306,48 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(live.hooks.PreToolUse[0].hooks[0].command).toBe("~/.claude/hooks/push-guard.sh deny");
   });
 });
+
+describe("worker git-level push backstop", () => {
+  const templatesDir = resolve(repo, "herdr-core/.config/herdr-core/templates");
+  const fs = require("node:fs");
+  const names = fs.readdirSync(templatesDir).filter((n: string) => n.endsWith(".md"));
+  const key = "url.workers-never-push:///.pushInsteadOf";
+
+  test.each(names)("%s starts its agent with the pushInsteadOf backstop", (name: string) => {
+    const command = fs.readFileSync(resolve(templatesDir, name), "utf8").match(/^command: (.+)$/m)[1];
+    expect(command.startsWith("env ")).toBe(true);
+    expect(command).toContain("GIT_CONFIG_COUNT=1");
+    expect(command).toContain(`GIT_CONFIG_KEY_0=${key}`);
+    expect(command).toMatch(/GIT_CONFIG_VALUE_0=(\s|$)/);
+  });
+
+  test("push fails and fetch works under the backstop environment (local bare remote only)", () => {
+    const dir = fs.mkdtempSync(resolve(require("node:os").tmpdir(), "push-backstop-"));
+    const env = { ...process.env, GIT_CONFIG_COUNT: "1", GIT_CONFIG_KEY_0: key, GIT_CONFIG_VALUE_0: "" };
+    const git = (cwd: string, ...args: string[]) =>
+      Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", "-c", "core.hooksPath=/dev/null", ...args], { cwd, env });
+    const plain = (cwd: string, ...args: string[]) =>
+      Bun.spawnSync(["git", "-c", "user.name=t", "-c", "user.email=t@example.com", ...args], {
+        cwd,
+        env: { ...process.env, GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_SYSTEM: "/dev/null" },
+      });
+    try {
+      const bare = resolve(dir, "remote.git");
+      const work = resolve(dir, "work");
+      plain(dir, "init", "--quiet", "--bare", bare);
+      plain(dir, "clone", "--quiet", bare, work);
+      plain(work, "commit", "--quiet", "--allow-empty", "-m", "base");
+      expect(plain(work, "push", "--quiet", "origin", "HEAD:refs/heads/main").exitCode).toBe(0);
+      plain(work, "commit", "--quiet", "--allow-empty", "-m", "second");
+      const before = plain(bare, "rev-parse", "main").stdout.toString();
+
+      for (const args of [["push", "origin", "HEAD:refs/heads/main"], ["-C", work, "push", bare, "HEAD:refs/heads/main"], ["push"]]) {
+        expect(git(work, ...args).exitCode).not.toBe(0);
+      }
+      expect(plain(bare, "rev-parse", "main").stdout.toString()).toBe(before);
+      expect(git(work, "fetch", "origin").exitCode).toBe(0);
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+});

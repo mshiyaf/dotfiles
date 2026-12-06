@@ -1,7 +1,7 @@
 ---
 name: reviewer-codex
 description: Review a Claude-written branch read-only with Codex GPT-6.2 Sol.
-command: codex --no-daemon -s read-only -m gpt-6.2-sol
+command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= codex --no-daemon -s read-only -m gpt-6.2-sol
 ---
 Read the brief at the path given in the task.
 Review only the given worktree and branch.
