@@ -280,21 +280,22 @@ export default class WorkerStrip extends View {
       this.move(key === "tab" ? 1 : -1, cx);
       return;
     }
-    // Open or hide after release so key repeat cannot reach the next focused pane.
-    this.armed = { key, address: this.selected };
+    if (key === "escape") {
+      this.stop();
+      run("layout.hide", { id: "strip" });
+      return;
+    }
+    // Open after Enter is released so a repeat cannot reach the worker.
+    this.armed = this.selected;
   }
 
   keyUp(event, cx) {
-    const armed = this.armed?.key === event.key ? this.armed : null;
-    if (!armed && !["tab", "shift-tab", "enter", "escape"].includes(event.keystroke)) return;
+    const address = event.key === "enter" ? this.armed : null;
+    if (!address && !["tab", "shift-tab", "enter", "escape"].includes(event.keystroke)) return;
     cx.stop_propagation();
-    if (!armed) return;
+    if (!address) return;
     this.armed = null;
-    if (armed.key === "enter") this.open(armed.address);
-    else {
-      this.stop();
-      run("layout.hide", { id: "strip" });
-    }
+    this.open(address);
   }
 
   renderTabs(t, monoFont) {

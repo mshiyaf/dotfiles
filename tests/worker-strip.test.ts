@@ -198,3 +198,34 @@ test("cycles tabs in both directions and opens only on Enter release", () => {
   view.keyDown({ key: "tab", keystroke: "ctrl-tab" }, cx);
   expect(stop_propagation).toHaveBeenCalledTimes(6);
 });
+
+test("hides on the first Escape press and cancels an armed Enter", async () => {
+  const herdr = await import("herdr");
+  const run = spyOn(herdr, "run");
+  try {
+    const view = new strip.default();
+    const cancel = mock(() => {});
+    const open = mock(() => {});
+    const stop_propagation = mock(() => {});
+    const cx = { stop_propagation };
+    const escape = { key: "escape", keystroke: "escape" };
+    const enter = { key: "enter", keystroke: "enter" };
+    Object.assign(view, { selected: "t2", timer: { cancel }, open });
+
+    view.keyDown(enter, cx);
+    view.keyDown({ ...escape, is_held: true }, cx);
+    expect(run).not.toHaveBeenCalled();
+
+    view.keyDown(escape, cx);
+    expect(run.mock.calls).toEqual([["layout.hide", { id: "strip" }]]);
+    expect(cancel).toHaveBeenCalledTimes(1);
+
+    view.keyUp(escape, cx);
+    view.keyUp(enter, cx);
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(open).not.toHaveBeenCalled();
+    expect(stop_propagation).toHaveBeenCalledTimes(5);
+  } finally {
+    run.mockRestore();
+  }
+});
