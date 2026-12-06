@@ -1,0 +1,360 @@
+#!/usr/bin/env python3
+"""Push guard: decide whether a shell command publishes commits with `git push`.
+
+Reads a tool-call hook payload (JSON) on stdin and prints a PreToolUse decision
+(`ask` or `deny`, first argument, default `ask`) when the command contains a
+push. Prints nothing when it does not. Any failure (empty stdin, bad JSON, a
+shell tool payload without a recognised command field, a tokenizer error)
+prints the chosen decision as well, so the guard fails closed.
+
+Shared by Claude Code (ask), Codex (deny, workers run --yolo) and the Command
+Code gate guard (deny). Standard library only, no network.
+
+The command is tokenized with shlex (quoting aware), split into simple
+commands, and each one is checked structurally: leading VAR=value words and
+wrappers (sudo, env, command, exec, nohup, time, nice, xargs, timeout, ...) are
+skipped, git's global options are parsed so the first non-option word is the
+real subcommand, and strings handed to a shell (`bash -c`, eval, here-strings,
+`$(...)`, backticks, `find -exec`) are scanned recursively.
+
+Known limit: a push fed to a shell through a pipe (`echo 'git push' | sh`) is
+not seen, because only the shell's own arguments are scanned.
+"""
+
+import json
+import os
+import re
+import shlex
+import sys
+
+MAX_DEPTH = 8
+SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
+SHELL_TOOL_NAME = re.compile(r"bash|shell|exec|command|terminal", re.I)
+COMMAND_FIELDS = ("command", "cmd", "argv", "script", "shell_command")
+ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
+KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"}
+PUNCT = ";()<>|&\n"
+ATOMS = re.compile(r"<<<|<<-?|<>|>>|>&|<&|&>>|&>|>\||\|&|&&|\|\||;;&|;;|;&|[();|&\n<>]")
+REDIRECTS = {"<<<", "<<", "<<-", "<>", ">>", ">&", "<&", "&>>", "&>", ">|", "<", ">"}
+
+GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
+
+
+class GuardError(Exception):
+    pass
+
+
+def lex(text):
+    """Return a list of (is_operator, text) tokens."""
+    text = text.replace("\\\n", "")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
+    out = []
+    for token in lexer:
+        if token and all(c in PUNCT for c in token):
+            out.extend((True, atom) for atom in ATOMS.findall(token))
+        else:
+            out.append((False, token))
+    return out
+
+
+def segments(text):
+    """Split text into simple commands: (words, here_string_bodies)."""
+    tokens = lex(text)
+    result = []
+    words, heres = [], []
+
+    def end():
+        nonlocal words, heres
+        if words or heres:
+            result.append((words, heres))
+        words, heres = [], []
+
+    i = 0
+    while i < len(tokens):
+        is_op, token = tokens[i]
+        if is_op and token in REDIRECTS:
+            if i + 1 < len(tokens) and not tokens[i + 1][0]:
+                if token == "<<<":
+                    heres.append(tokens[i + 1][1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if is_op:
+            end()
+        else:
+            words.append(token)
+        i += 1
+    end()
+    return result
+
+
+def substitutions(word):
+    """Yield the bodies of $(...) and `...` inside a word."""
+    i = 0
+    while True:
+        i = word.find("$(", i)
+        if i < 0:
+            break
+        depth, j = 1, i + 2
+        while j < len(word) and depth:
+            depth += {"(": 1, ")": -1}.get(word[j], 0)
+            j += 1
+        yield word[i + 2 : j - 1 if depth == 0 else j]
+        i += 2
+    parts = word.split("`")
+    for k in range(1, len(parts), 2):
+        yield parts[k]
+
+
+def skip_options(args, value_short, value_long):
+    """Return how many leading option words (and their values) to skip."""
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            return i + 1
+        if a.startswith("--"):
+            i += 2 if "=" not in a and a[2:] in value_long else 1
+        elif a.startswith("-") and len(a) > 1:
+            if len(a) > 2 and a[1] in value_short:
+                i += 1
+            elif a[-1] in value_short:
+                i += 2
+            else:
+                i += 1
+        else:
+            break
+    return min(i, len(args))
+
+
+def unwrap(prog, args):
+    """Strip a wrapper command. Returns (remaining words, extra strings to scan)."""
+    if prog in ("sudo", "doas"):
+        n = skip_options(args, "ugpChDrtTUR", {"user", "group", "prompt", "chdir", "host", "role", "type", "close-from", "command-timeout", "other-user"})
+        return args[n:], []
+    if prog == "env":
+        extra, i = [], 0
+        while i < len(args):
+            a = args[i]
+            if a in ("-S", "--split-string") and i + 1 < len(args):
+                extra.append(args[i + 1])
+                i += 2
+            elif a.startswith("--split-string="):
+                extra.append(a.split("=", 1)[1])
+                i += 1
+            elif a.startswith("-S") and len(a) > 2 and not a.startswith("--"):
+                extra.append(a[2:])
+                i += 1
+            elif a == "--":
+                i += 1
+                break
+            elif a.startswith("--"):
+                i += 2 if "=" not in a and a[2:] in {"unset", "chdir"} else 1
+            elif a.startswith("-") and len(a) > 1:
+                i += 2 if a[-1] in "uCP" and len(a) == 2 else 1
+            elif ASSIGN.match(a):
+                i += 1
+            else:
+                break
+        return args[i:], extra
+    if prog == "command":
+        if any(a in ("-v", "-V") for a in args if a.startswith("-")):
+            return [], []
+        return args[skip_options(args, "", set()) :], []
+    if prog == "exec":
+        return args[skip_options(args, "a", set()) :], []
+    if prog in ("nohup", "builtin", "setsid"):
+        return args[skip_options(args, "", set()) :], []
+    if prog == "time":
+        return args[skip_options(args, "fo", {"format", "output"}) :], []
+    if prog == "nice":
+        return args[skip_options(args, "n", {"adjustment"}) :], []
+    if prog == "xargs":
+        n = skip_options(args, "adEILnPsR", {"arg-file", "delimiter", "max-args", "max-lines", "max-procs", "max-chars", "process-slot-var"})
+        return args[n:], []
+    if prog == "timeout":
+        n = skip_options(args, "sk", {"signal", "kill-after"})
+        return args[n + 1 :], []
+    return None, []
+
+
+def shell_command_strings(args):
+    """Command strings a shell invocation would run (the -c argument)."""
+    pending, i = False, 0
+    while i < len(args):
+        a = args[i]
+        if a == "--":
+            i += 1
+            break
+        if a.startswith("--"):
+            i += 2 if a in ("--rcfile", "--init-file") else 1
+        elif a[0] in "-+" and len(a) > 1:
+            if a[0] == "-" and "c" in a[1:]:
+                pending = True
+            i += 1 + a[1:].count("o") + a[1:].count("O")
+        else:
+            break
+    return [args[i]] if pending and i < len(args) else []
+
+
+def git_is_push(args, depth):
+    aliases = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-") or a == "-":
+            break
+        name = a.split("=", 1)[0]
+        if a == "--exec-path":
+            # Ambiguous: a flag, or (per older docs) a spaced value. Check both readings.
+            return git_is_push(args[i + 1 :], depth) or git_is_push(args[i + 2 :], depth)
+        if "=" not in a and (a in GIT_VALUE_OPTS or name in GIT_VALUE_OPTS):
+            if a == "-c" and i + 1 < len(args) and args[i + 1].startswith("alias."):
+                key, _, value = args[i + 1][6:].partition("=")
+                aliases[key] = value
+            i += 2
+        else:
+            if name == "--config-env" and a.split("=", 1)[1:2] and a.split("=", 1)[1].startswith("alias."):
+                aliases[a.split("=", 1)[1][6:].split("=")[0]] = "push"
+            i += 1
+    if i >= len(args):
+        return False
+    sub = args[i]
+    for _ in range(5):
+        if sub not in aliases:
+            break
+        value = aliases[sub]
+        if value.startswith("!"):
+            return scan_string(value[1:], depth + 1)
+        words = shlex.split(value)
+        sub = words[0] if words else ""
+    return sub == "push"
+
+
+def scan_words(words, heres, depth):
+    if depth > MAX_DEPTH:
+        raise GuardError("nesting too deep")
+    words = list(words)
+    extra = []
+    while words:
+        if ASSIGN.match(words[0]) or words[0] in KEYWORDS:
+            words = words[1:]
+            continue
+        rest, more = unwrap(os.path.basename(words[0]), words[1:])
+        if rest is None:
+            break
+        extra += more
+        words = rest
+    for text in extra:
+        if scan_string(text, depth + 1):
+            return True
+    if not words:
+        return False
+    prog, args = os.path.basename(words[0]), words[1:]
+    if prog == "git-push":
+        return True
+    if prog == "git":
+        return git_is_push(args, depth)
+    if prog in SHELLS:
+        for text in shell_command_strings(args) + heres:
+            if scan_string(text, depth + 1):
+                return True
+        return False
+    if prog == "eval":
+        return scan_string(" ".join(args), depth + 1)
+    if prog == "su":
+        for k, a in enumerate(args):
+            if a in ("-c", "--command") and k + 1 < len(args) and scan_string(args[k + 1], depth + 1):
+                return True
+        return False
+    if prog == "find":
+        for k, a in enumerate(args):
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and scan_words(args[k + 1 :], [], depth + 1):
+                return True
+    return False
+
+
+def scan_string(text, depth=0):
+    if depth > MAX_DEPTH:
+        raise GuardError("nesting too deep")
+    # Unquoted backticks are plain word characters to shlex, so look at the raw text too.
+    parts = text.split("`")
+    for k in range(1, len(parts), 2):
+        if scan_string(parts[k], depth + 1):
+            return True
+    for words, heres in segments(text):
+        if scan_words(words, heres, depth):
+            return True
+        for word in words + heres:
+            for inner in substitutions(word):
+                if scan_string(inner, depth + 1):
+                    return True
+    return False
+
+
+def is_push(value):
+    """value is a command string or an argv list."""
+    if isinstance(value, str):
+        return scan_string(value)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if scan_words(value, [], 0):
+            return True
+        # An argv array is the command itself, but still look inside substitutions
+        # and a lone "git push" string some tools put in a one-element array.
+        return len(value) == 1 and scan_string(value[0])
+    raise GuardError("unrecognised command field type")
+
+
+def payload_commands(payload):
+    """Return the command values to scan, [] to pass, or raise if unrecognised."""
+    if not isinstance(payload, dict):
+        raise GuardError("payload is not an object")
+    tool_input = payload.get("tool_input")
+    name = str(payload.get("tool_name") or "")
+    if isinstance(tool_input, str):
+        return [tool_input]
+    found = []
+    if isinstance(tool_input, dict):
+        found = [tool_input[f] for f in COMMAND_FIELDS if f in tool_input]
+    if found:
+        return found
+    if name and not SHELL_TOOL_NAME.search(name):
+        return []
+    raise GuardError("shell tool payload without a recognised command field")
+
+
+def emit(decision, reason):
+    print(
+        json.dumps(
+            {
+                "hookSpecificOutput": {
+                    "hookEventName": "PreToolUse",
+                    "permissionDecision": decision,
+                    "permissionDecisionReason": reason,
+                }
+            }
+        )
+    )
+
+
+def main():
+    decision = sys.argv[1] if len(sys.argv) > 1 else "ask"
+    if decision not in ("ask", "deny"):
+        decision = "deny"
+    try:
+        payload = json.loads(sys.stdin.read())
+        commands = payload_commands(payload)
+        for value in commands:
+            if is_push(value):
+                shown = value if isinstance(value, str) else " ".join(value)
+                emit(decision, "push guard: this command publishes commits to a remote: " + shown[:100])
+                return
+    except Exception as error:  # fail closed
+        emit(decision, "push guard: could not check this command (%s) - stopping to stay safe" % type(error).__name__)
+
+
+if __name__ == "__main__":
+    main()
