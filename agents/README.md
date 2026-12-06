@@ -97,12 +97,12 @@ If it is no longer a symlink, diff the real file, merge wanted changes into `age
 Workers never push, so every agent's guard asks or denies every spelling of `git push`, such as `git -C <dir> push`, `git -c k=v push` and `git --no-pager push`.
 `git stash push`, `git log --grep push` and `git commit -m "push later"` stay allowed.
 
-- Claude Code: `agents/.claude/hooks/push-guard.sh` (PreToolUse on Bash) asks for global options, a path-qualified git, wrappers, `&&`, `;`, `|` and `bash -c '...'`; the `Bash(git push*)` ask rule stays.
+- Claude Code: `agents/.claude/hooks/push-guard.sh` (PreToolUse on Bash) asks through a shlex tokenizer (`push-guard.py`, shared with Codex and Command Code) that handles global options, a path-qualified git, wrappers, `&&`, `;`, `|`, redirections, `eval`, `$(...)` and `bash -c '...'`; the `Bash(git push*)` ask rule stays.
 - Codex: `agents/.codex/hooks.json` runs `~/.claude/hooks/push-guard.sh deny` as a PreToolUse hook, the same script as Claude (stowed from `agents/.claude/hooks/`), so every spelling above is denied; hooks run outside the approval policy, so this should hold under `--yolo` (to be verified live).
   `ai-launch` links `hooks.json` into `codex-<account>` folders so Work workers get it.
   `default.rules` still prompts for `git push` and value-less global options as a second layer, but prefix rules cannot match an option value, so `git -C <dir> push` is caught only by the hook.
   Restowing must replace the real `~/.codex/hooks.json` with the tracked symlink.
-- Command Code: `gate-guard.sh` denies the same spellings, but only when `GATE_MANAGED=1` (Gate fixes); interactive sessions are not guarded.
+- Command Code: `gate-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `GATE_MANAGED=1` (Gate fixes); interactive sessions are not guarded.
 - OpenCode: the build agent asks for `git push` plus patterns for `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--no-pager`, `-P`, `--paginate` and a path-qualified git; `bash -c` falls to the catch-all ask.
 - Amp: `gitSubcommand` in the workflow guardrails plugin parses global options and blocks `bash -c` and `bash -lc` wrappers.
 
