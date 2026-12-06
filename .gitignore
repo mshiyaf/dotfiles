@@ -56,6 +56,10 @@ opencode/.opencode/bun.lock*
 .opencode/bun.lock*
 /.commandcode/taste
 
+# Pi credentials and session transcripts
+/pi/.pi/agent/auth.json
+/pi/.pi/agent/sessions/
+
 # written by the Herdr app next to each mod
 herdr-app/.config/herdr-app/mods/*/jsconfig.json
 herdr-app/.config/herdr-app/mods/*/*.d.ts
