@@ -127,47 +127,48 @@ describe("Amp workflow guardrails", () => {
 
 describe("Amp plugin integration", () => {
   test("registers shell policy for both shell tool shapes", async () => {
-    let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
-    const amp = {
-      on(event: string, handler: any) {
-        if (event === "tool.call") toolHandler = handler;
-      },
-      helpers: {
-        shellCommandFromToolCall(event: any) {
-          const command = event.input.command ?? event.input.cmd;
-          return command ? { command } : null;
-        },
-      },
-      activeThread: { current: null },
-    };
-    workflowGuardrails(amp as any);
-
-    const context = { ui: { confirm: () => Promise.resolve(false) } };
-    for (const [tool, input] of [
-      ["shell_command", { command: "git push origin main" }],
-      ["Bash", { cmd: "git branch --delete --force feature" }],
-    ] as const) {
-      const result = await toolHandler?.(
-        { toolUseID: "tool-test", tool, input, thread: { id: "thread-test" } },
-        context,
-      );
-      expect(result?.action).toBe("reject-and-continue");
-    }
-
-    const push = { toolUseID: "tool-test", tool: "shell_command", input: { command: "git push origin main" }, thread: { id: "thread-test" } };
-    let prompts = 0;
-    const approve = { ui: { confirm: () => { prompts += 1; return Promise.resolve(true); } } };
-    expect((await toolHandler?.(push, approve))?.action).toBe("allow");
-    expect(prompts).toBe(1);
-
-    const previous = process.env.GATE_MANAGED;
-    process.env.GATE_MANAGED = "1";
+    const previousGateManaged = process.env.GATE_MANAGED;
+    delete process.env.GATE_MANAGED;
     try {
+      let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
+      const amp = {
+        on(event: string, handler: any) {
+          if (event === "tool.call") toolHandler = handler;
+        },
+        helpers: {
+          shellCommandFromToolCall(event: any) {
+            const command = event.input.command ?? event.input.cmd;
+            return command ? { command } : null;
+          },
+        },
+        activeThread: { current: null },
+      };
+      workflowGuardrails(amp as any);
+
+      const context = { ui: { confirm: () => Promise.resolve(false) } };
+      for (const [tool, input] of [
+        ["shell_command", { command: "git push origin main" }],
+        ["Bash", { cmd: "git branch --delete --force feature" }],
+      ] as const) {
+        const result = await toolHandler?.(
+          { toolUseID: "tool-test", tool, input, thread: { id: "thread-test" } },
+          context,
+        );
+        expect(result?.action).toBe("reject-and-continue");
+      }
+
+      const push = { toolUseID: "tool-test", tool: "shell_command", input: { command: "git push origin main" }, thread: { id: "thread-test" } };
+      let prompts = 0;
+      const approve = { ui: { confirm: () => { prompts += 1; return Promise.resolve(true); } } };
+      expect((await toolHandler?.(push, approve))?.action).toBe("allow");
+      expect(prompts).toBe(1);
+
+      process.env.GATE_MANAGED = "1";
       expect((await toolHandler?.(push, approve))?.action).toBe("reject-and-continue");
       expect(prompts).toBe(1);
     } finally {
-      if (previous === undefined) delete process.env.GATE_MANAGED;
-      else process.env.GATE_MANAGED = previous;
+      if (previousGateManaged === undefined) delete process.env.GATE_MANAGED;
+      else process.env.GATE_MANAGED = previousGateManaged;
     }
   });
 
@@ -272,9 +273,11 @@ describe("Gate agent execution", () => {
 describe("CommandCode gate guard hook", () => {
   const hook = resolve(repo, "commandcode/.commandcode/hooks/gate-guard.sh");
   const runHook = (payload: string, env: Record<string, string> = {}) => {
+    const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
+    if (!("GATE_MANAGED" in env)) delete childEnv.GATE_MANAGED;
     const result = Bun.spawnSync(["bash", hook], {
       stdin: Buffer.from(payload),
-      env: { ...process.env, ...env },
+      env: childEnv,
       stdout: "pipe",
       stderr: "pipe",
     });
