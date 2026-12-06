@@ -37,6 +37,7 @@ export default class SpaceBoard extends View {
     this.watch = null;
     this.watching = false;
     this.watchGen = 0;
+    this.runId = 0; // bumped by stop(): what started before it is stale
     this.briefNames = null;
     this.handle = cx.focus_handle();
     this.handle.focus();
@@ -53,6 +54,7 @@ export default class SpaceBoard extends View {
       tick(10000, (cx) => { this.refreshQueue(cx); if (!this.watching) this.refreshBriefs(cx); }),
       tick(300000, (cx) => this.refreshQuota(cx)),
     ];
+    if (this.repo?.main) this.startWatch(cx); // the repo is cached across a hide and restore
     this.refreshWorkers(cx);
     this.refreshMachine(cx);
     this.refreshQueue(cx);
@@ -62,6 +64,7 @@ export default class SpaceBoard extends View {
   stop() {
     for (const t of this.tasks) t.cancel();
     this.tasks = [];
+    this.runId++; // answers still in flight must not start anything
     this.stopWatch();
   }
 
@@ -73,9 +76,10 @@ export default class SpaceBoard extends View {
       this.repoLoad = null;
     }
     // One load at a time: the workers and queue ticks both ask.
+    const runId = this.runId;
     this.repoLoad ??= loadRepo({ exec, cwd: this.cwd }).then((repo) => {
       this.repo = repo ?? null;
-      this.startWatch(cx);
+      if (runId === this.runId) this.startWatch(cx);
       return this.repo;
     });
     return this.repoLoad;
@@ -93,6 +97,7 @@ export default class SpaceBoard extends View {
   }
 
   refreshBriefs(cx) {
+    if (!this.tasks.length) return; // hidden: nothing reloads until the board is shown again
     const names = [...new Set(this.workers.rows.map((x) => x.brief).filter(Boolean))].sort();
     this.briefNames = names.join("\n");
     cx.spawn(async (cx) => {
@@ -130,7 +135,7 @@ export default class SpaceBoard extends View {
   // Briefs reload when anything in the briefs folder changes. Cancelled with the timers.
   startWatch(cx) {
     this.stopWatch();
-    if (!this.repo?.main) return;
+    if (!this.repo?.main || !this.tasks.length) return;
     const gen = ++this.watchGen;
     const dir = `${this.repo.main}/.agents/briefs`;
     cx.spawn(async (cx) => {
