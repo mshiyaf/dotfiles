@@ -6,9 +6,20 @@ input=$(cat)
 model=$(jq -r '.model.display_name // .model.name // .model // "model"' <<<"$input" 2>/dev/null || printf 'model')
 cwd=$(jq -r '.workspace.current_dir // .cwd // env.PWD' <<<"$input" 2>/dev/null || pwd)
 base=$(basename "$cwd")
-account_file="${AI_ACCOUNT_HOME:-$HOME/.local/share/ai-accounts}/claude/.active"
+# An ai-launch login folder (~/.local/share/ai-launch/claude-<account>) names the account this
+# session really uses; the global ai-account marker is only the fallback for ~/.claude sessions.
+launch_root="$HOME/.local/share/ai-launch"
+config_dir="${CLAUDE_CONFIG_DIR:-}"
+config_dir="${config_dir%/}"
 account=""
-[ ! -r "$account_file" ] || read -r account < "$account_file"
+case "$config_dir" in
+  "$launch_root"/claude-?*) account="${config_dir#"$launch_root"/claude-}" ;;
+esac
+if [ -z "$account" ] || [[ "$account" == */* ]]; then
+  account=""
+  account_file="${AI_ACCOUNT_HOME:-$HOME/.local/share/ai-accounts}/claude/.active"
+  [ ! -r "$account_file" ] || read -r account < "$account_file"
+fi
 
 branch="-"
 if git -C "$cwd" rev-parse --is-inside-work-tree >/dev/null 2>&1; then

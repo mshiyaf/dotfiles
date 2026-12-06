@@ -92,4 +92,22 @@ describe("ai-account", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stdout.toString()).toContain("acct:work");
   });
+
+  test("shows the ai-launch login folder's account over the active profile", () => {
+    const { home, accounts } = workspace();
+    writeJson(path.join(home, ".claude/.credentials.json"), claudeCredential("personal"));
+    expect(run(home, accounts, "save", "claude", "personal").exitCode).toBe(0);
+    const statusline = (configDir?: string) => Bun.spawnSync([claudeStatusline], {
+      env: { ...process.env, HOME: home, AI_ACCOUNT_HOME: accounts, CLAUDE_CONFIG_DIR: configDir ?? "" },
+      stdin: new Blob([JSON.stringify({ model: { display_name: "Claude" }, cwd: home })]),
+      stdout: "pipe",
+      stderr: "pipe",
+    }).stdout.toString();
+
+    expect(statusline(path.join(home, ".local/share/ai-launch/claude-work"))).toContain("acct:work");
+    expect(statusline(path.join(home, ".local/share/ai-launch/claude-work") + "/")).toContain("acct:work");
+    expect(statusline(path.join(home, ".local/share/ai-launch/claude-work/nested"))).toContain("acct:personal");
+    expect(statusline(path.join(home, "elsewhere/claude-work"))).toContain("acct:personal");
+    expect(statusline()).toContain("acct:personal");
+  });
 });
