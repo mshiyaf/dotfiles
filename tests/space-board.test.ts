@@ -8,6 +8,17 @@ mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focus
 
 const data = await import("../herdr-app/.config/herdr-app/mods/space-board/main.js");
 
+test("polls only for a shown board in a visible window", () => {
+  const layout = (hidden: boolean) => ({ id: "root", children: [
+    { id: "sidebar" },
+    { id: "work", children: [{ id: "board", hidden }] },
+  ] });
+  expect(data.boardVisible(layout(false), true)).toBe(true);
+  expect(data.boardVisible(layout(true), true)).toBe(false);
+  expect(data.boardVisible(layout(false), false)).toBe(false);
+  expect(data.boardVisible({ id: "root" }, true)).toBe(false);
+});
+
 describe("space board worker and resource parsers", () => {
   test("changes quota tone only past the thresholds", () => {
     expect([null, 0, 50, 50.1, 80, 80.1, 100].map(data.quotaTone)).toEqual([

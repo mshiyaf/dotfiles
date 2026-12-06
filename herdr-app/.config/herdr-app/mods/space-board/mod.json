@@ -1,1 +1,1 @@
-{ "place": "none", "title": "Space board", "overlay": { "kind": "window", "key": "space-board", "width": 340, "height": 0.92 } }
+{ "place": "none", "title": "Space board", "focusable": true }

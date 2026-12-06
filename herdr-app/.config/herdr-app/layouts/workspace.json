@@ -427,6 +427,25 @@
                     1,
                     0
                   ]
+                },
+                {
+                  "id": "board",
+                  "type": "column",
+                  "hidden": true,
+                  "size": {
+                    "px": 340
+                  },
+                  "min": 280,
+                  "max": 480,
+                  "children": [
+                    {
+                      "id": "space-board",
+                      "type": "block",
+                      "content": {
+                        "mod": "space-board"
+                      }
+                    }
+                  ]
                 }
               ],
               "divider": {

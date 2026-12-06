@@ -1,10 +1,12 @@
 // Space board: the brief checklists, workers, merge queue and machine for the space's repo.
-// Toggled with Ctrl+Shift+A or Ctrl+B a (`mod.open:space-board`); Esc hides it.
+// Toggled with Ctrl+Shift+A or Ctrl+B a (`layout.toggle:board`); Esc hides it.
 // Herdr only loads mod imports that resolve inside the mod folder, and stow links each file into the repo, so the data layer lives here too.
 
 import { View, div } from "gpui-kit";
 import { v_flex, h_flex, ScrollHandle } from "gpui-base";
-import { exec, readTextFile, watchFolder, window, focused, home, checking, props, closeOverlay, run, theme } from "herdr";
+import * as herdr from "herdr";
+
+const { exec, readTextFile, watchFolder, window, focused, home, checking, run, theme } = herdr;
 
 // ---- Data: parsers and loaders (side effects are passed in, so tests run without Herdr) ----
 
@@ -373,7 +375,13 @@ function cachedQuota() {
 // A section's data: loading until the first answer, then ready with rows or an error.
 const fresh = (rows) => ({ loaded: false, rows, error: null });
 
-const visible = () => window()?.visible !== false; // no window (herdr-app check) counts as visible
+export function boardVisible(node, windowVisible) {
+  if (!windowVisible || !node || node.hidden) return false;
+  return node.id === "board" || (node.children ?? []).some((child) => boardVisible(child, windowVisible));
+}
+
+// layout() includes saved visibility changes from layout.toggle. Hidden copies keep their timers.
+const visible = () => boardVisible(herdr.layout(), window()?.visible);
 const stateOf = (w) => w.state ?? workerState(w.status);
 const needsYou = (w) => ["blocked", "error"].includes(stateOf(w));
 const isReviewer = (w) => /review/i.test(`${w.brief ?? ""} ${w.pool ?? ""}`);
@@ -402,12 +410,11 @@ export default class SpaceBoard extends View {
     this.runId = 0; // bumped by stop(): what started before it is stale
     this.briefNames = null;
     this.handle = cx.focus_handle();
-    this.handle.focus();
-    this.start(cx);
+    if (!checking()) this.handle.focus();
   }
 
-  // Timers run only while the window is visible. They stop themselves when it is not,
-  // and render starts them again as soon as it is drawn visible.
+  // The next timer tick cancels all timers and the watcher if the board was hidden.
+  // Its first visible render starts them again.
   start(cx) {
     if (this.tasks.length || checking()) return; // a check must not run the loaders (ai-usage reads logins)
     const tick = (ms, fn) => cx.timer.every(ms, (cx) => (visible() ? fn(cx) : this.stop()));
@@ -416,7 +423,7 @@ export default class SpaceBoard extends View {
       tick(10000, (cx) => { this.refreshQueue(cx); if (!this.watching) this.refreshBriefs(cx); }),
       tick(300000, (cx) => this.refreshQuota(cx)),
     ];
-    if (this.repo?.main) this.startWatch(cx); // the repo is cached across a hide and restore
+    this.briefNames = null;
     this.refreshWorkers(cx);
     this.refreshMachine(cx);
     this.refreshQueue(cx);
@@ -427,6 +434,8 @@ export default class SpaceBoard extends View {
     for (const t of this.tasks) t.cancel();
     this.tasks = [];
     this.runId++; // answers still in flight must not start anything
+    this.repoLoad = null;
+    this.armed = null;
     this.stopWatch();
   }
 
@@ -439,11 +448,16 @@ export default class SpaceBoard extends View {
     }
     // One load at a time: the workers and queue ticks both ask.
     const runId = this.runId;
-    this.repoLoad ??= loadRepo({ exec, cwd: this.cwd }).then((repo) => {
-      if ((repo?.main ?? null) !== (this.repo?.main ?? null)) this.resetSections(); // another repo shows none of the old one
+    const folder = this.cwd;
+    this.repoLoad ??= loadRepo({ exec, cwd: folder }).then((repo) => {
+      if (runId !== this.runId || folder !== this.cwd || !this.polling()) return null;
+      if ((repo?.main ?? null) !== (this.repo?.main ?? null)) {
+        this.stopWatch();
+        this.resetSections(); // another repo shows none of the old one
+      }
       this.repo = repo ?? null;
       if (!repo?.main) this.repoLoad = null; // a failed or timed-out lookup is asked again next tick
-      if (runId === this.runId) this.startWatch(cx);
+      if (!this.watching) this.startWatch(cx);
       return this.repo;
     });
     return this.repoLoad;
@@ -458,11 +472,18 @@ export default class SpaceBoard extends View {
     this.selected = null;
   }
 
+  polling(runId = this.runId) {
+    return runId === this.runId && this.tasks.length > 0 && visible();
+  }
+
   refreshWorkers(cx) {
+    const runId = this.runId;
     cx.spawn(async (cx) => {
+      if (!this.polling(runId)) return;
       const repo = await this.ensureRepo(cx);
+      if (!this.polling(runId) || repo !== this.repo) return;
       const w = await loadWorkers({ exec, repo, home: home() });
-      if (repo !== this.repo) return;
+      if (!this.polling(runId) || repo !== this.repo) return;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
       const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
@@ -471,31 +492,39 @@ export default class SpaceBoard extends View {
   }
 
   refreshBriefs(cx) {
-    if (!this.tasks.length) return; // hidden: nothing reloads until the board is shown again
+    if (!this.polling()) return;
+    const runId = this.runId;
     const names = [...new Set(this.workers.rows.map((x) => x.brief).filter(Boolean))].sort();
     this.briefNames = names.join("\n");
     const repo = this.repo;
     cx.spawn(async (cx) => {
+      if (!this.polling(runId)) return;
       const b = await loadBriefs({ readText: readTextFile, repo, names });
-      if (repo !== this.repo) return;
+      if (!this.polling(runId) || repo !== this.repo) return;
       this.setSection("briefs", b.briefs, b.errors);
       cx.notify();
     });
   }
 
   refreshQueue(cx) {
+    const runId = this.runId;
     cx.spawn(async (cx) => {
+      if (!this.polling(runId)) return;
       const repo = await this.ensureRepo(cx);
+      if (!this.polling(runId) || repo !== this.repo) return;
       const q = await loadQueue({ exec, readText: readTextFile, repo });
-      if (repo !== this.repo) return;
+      if (!this.polling(runId) || repo !== this.repo) return;
       this.setSection("queue", q.queue, q.errors);
       cx.notify();
     });
   }
 
   refreshMachine(cx) {
+    const runId = this.runId;
     cx.spawn(async (cx) => {
+      if (!this.polling(runId)) return;
       const m = await loadMachine({ exec });
+      if (!this.polling(runId)) return;
       const m0 = m.machine;
       const none = !m0 || (m0.availableMb == null && m0.load1 == null); // every probe failed
       this.setSection("machine", none ? null : m0, m.errors.length ? m.errors : none ? ["no machine data"] : []);
@@ -504,8 +533,11 @@ export default class SpaceBoard extends View {
   }
 
   refreshQuota(cx) {
+    const runId = this.runId;
     cx.spawn(async (cx) => {
+      if (!this.polling(runId)) return;
       const q = await cachedQuota();
+      if (!this.polling(runId)) return;
       this.setSection("quota", q.pools, q.errors);
       cx.notify();
     });
@@ -514,18 +546,18 @@ export default class SpaceBoard extends View {
   // Briefs reload when anything in the briefs folder changes. Cancelled with the timers.
   startWatch(cx) {
     this.stopWatch();
-    if (!this.repo?.main || !this.tasks.length) return;
+    if (!this.repo?.main || !this.polling()) return;
     const gen = ++this.watchGen;
     const dir = `${this.repo.main}/.agents/briefs`;
     cx.spawn(async (cx) => {
-      while (gen === this.watchGen) {
+      while (gen === this.watchGen && this.polling()) {
         const p = watchFolder(dir);
         this.watch = p;
         this.watching = true;
         try {
           await p;
         } catch {
-          this.watching = false; // no such folder: the queue timer reloads briefs instead
+          if (gen === this.watchGen) this.watching = false; // the queue timer reloads briefs instead
           return;
         }
         if (gen !== this.watchGen) return;
@@ -593,8 +625,8 @@ export default class SpaceBoard extends View {
   }
 
   hide() {
-    const id = props()?.overlay;
-    if (id) closeOverlay(id);
+    this.stop();
+    run("layout.hide", { id: "board" });
   }
 
   label(t, text) {
@@ -697,7 +729,8 @@ export default class SpaceBoard extends View {
   }
 
   render(cx) {
-    if (visible() && !this.tasks.length) this.start(cx);
+    if (!checking() && visible()) this.start(cx);
+    else if (this.tasks.length) this.stop();
     const t = theme();
     const kids = [];
 
@@ -723,6 +756,11 @@ export default class SpaceBoard extends View {
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_key_up((e, cx) => this.keyUp(e, cx))
+      .child(h_flex().id("space-board-header").h(30).flex_none().items_center().justify_between()
+        .on_click(() => this.handle.focus())
+        .child(div().font_semibold().child("Board"))
+        .child(this.note(t, "⌃⇧A")))
+      .child(this.divider(t))
       .child(v_flex().id("space-board-scroll").flex_1().gap(6).py(8).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
   }
 }
