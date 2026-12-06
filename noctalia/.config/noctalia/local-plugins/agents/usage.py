@@ -2,6 +2,7 @@
 """Coding-agent usage, accounts, and live sessions as one JSON document.
 
   usage.py collect '<json config>'   print the snapshot
+  usage.py sessions                  print live Herdr sessions only
   usage.py focus <hc-address>        show an agent terminal and raise the Herdr app
 
 Config keys: cache_dir, force, api_min_age, codex_home, account_home.
@@ -765,9 +766,11 @@ def herdr_app_panes(layout) -> dict:
         return {}
 
 
-def hc_sessions() -> list:
+def hc_sessions(*, require_listing: bool = False) -> list:
     listing = local_json("hc", "ls", "--json")
     if not isinstance(listing, dict) or not isinstance(listing.get("terminals"), list):
+        if require_listing:
+            raise RuntimeError("could not list Herdr terminals")
         return []
 
     agents = []
@@ -809,6 +812,9 @@ def hc_sessions() -> list:
             cwd = row.get("cwd")
         cwd = cwd if isinstance(cwd, str) else ""
         title = detail.get("title") or row.get("name")
+        where = row.get("where")
+        detail_status = detail.get("status")
+        msg = detail_status.get("msg") if isinstance(detail_status, dict) else None
         pane_id = panes.get(address, "")
         display_cwd = cwd
         home = str(HOME)
@@ -821,6 +827,8 @@ def hc_sessions() -> list:
             "project": Path(cwd).name,
             "cwd": display_cwd,
             "status": status,
+            "space": where.partition(" / ")[0].strip() if isinstance(where, str) else "",
+            "msg": " ".join(msg.split())[:120].rstrip() if isinstance(msg, str) else "",
             "paneId": pane_id,
             "focused": current.get("agent") == address or bool(
                 not current.get("agent") and pane_id and current.get("focused_pane") == pane_id
@@ -1008,6 +1016,15 @@ def main() -> int:
     command = sys.argv[1] if len(sys.argv) > 1 else "collect"
     if command == "focus" and len(sys.argv) > 2:
         return focus(sys.argv[2])
+    if command == "sessions":
+        try:
+            sessions = hc_sessions(require_listing=True)
+        except RuntimeError as exc:
+            json.dump({"sessions": []}, sys.stdout)
+            print(exc, file=sys.stderr)
+            return 1
+        json.dump({"sessions": sessions}, sys.stdout)
+        return 0
     try:
         cfg = json.loads(sys.argv[2]) if len(sys.argv) > 2 else {}
     except ValueError:

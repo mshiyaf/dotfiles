@@ -1,6 +1,7 @@
 """Herdr Core session reader and focus contract with disposable CLIs."""
 
 import importlib.util
+import io
 import json
 import os
 import sys
@@ -42,6 +43,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         self.bin = Path(temporary)
         self.enterContext(patch.dict(os.environ, {"PATH": temporary, "XDG_RUNTIME_DIR": temporary}))
+        self.enterContext(patch.object(USAGE, "Context", side_effect=AssertionError("unexpected quota collection")))
 
     def stub(self, responses, commands=("hc",)):
         (self.bin / "responses").write_text(json.dumps(responses))
@@ -74,12 +76,13 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             terminal("t9", "make"),
             terminal("t10", "new-agent", "working"),
         ]
+        terminals[1]["where"] = "dotfiles / 1"
         cwd = USAGE.HOME / "work/named-project"
         self.stub({
             "hc ls --json": {"hidden_finished": 1, "terminals": terminals},
             "hc get t2": {
                 "state": "live", "foreground": {"cwd": str(cwd)}, "title": "Fix sessions",
-                "labels": {"brief": "noctalia-hc-sessions", "pool": "Personal", "where": "dotfiles / 1"},
+                "labels": {"brief": "noctalia-hc-sessions", "pool": "Personal"},
             },
             "herdr-app status": {"agent": "t2", "focused_pane": "p2"},
             "herdr-app ls": {"spaces": [{"tabs": [{"terminals": [{"terminal": "t2", "pane": "p2"}]}]}]},
@@ -98,12 +101,49 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         self.assertEqual(sessions[0], {
             "address": "t2", "agent": "codex", "status": "blocked", "paneId": "p2", "focused": True,
             "project": "named-project", "cwd": "~/work/named-project", "title": "Fix sessions",
-            "brief": "noctalia-hc-sessions", "pool": "Personal",
+            "brief": "noctalia-hc-sessions", "pool": "Personal", "space": "dotfiles", "msg": "",
         })
         self.assertNotIn("brief", sessions[1])
         self.assertNotIn("pool", sessions[1])
         for address in ("t7", "t8", "t9", "t10", "t11", "t12"):
             self.assertNotIn(["hc", "get", address], self.calls())
+
+    def test_sessions_command_prints_local_session_data_without_reading_files_or_calling_network(self):
+        self.stub({
+            "hc ls --json": {"terminals": [
+                {"address": "t1", "agent": "agy", "state": "live", "status": "blocked", "where": "demo / 2"},
+                {"address": "t2", "agent": "amp", "state": "live", "status": "working"},
+            ]},
+            "hc get t1": {"status": {"state": "blocked", "msg": "  Trust this folder?\n\t" + "é" * 150}},
+            "hc get t2": {"status": {"state": "working"}},
+            "herdr-app status": {},
+            "herdr-app ls": {"spaces": []},
+        }, commands=("hc", "herdr-app"))
+        output = io.StringIO()
+        for target in ("builtins.open", "pathlib.Path.open", "urllib.request.urlopen"):
+            self.enterContext(patch(target, side_effect=AssertionError(target)))
+        with patch.object(USAGE, "http", side_effect=AssertionError("unexpected HTTP call")), \
+                patch.object(sys, "argv", [str(HELPER), "sessions"]), patch.object(sys, "stdout", output):
+            self.assertEqual(USAGE.main(), 0)
+
+        data = json.loads(output.getvalue())
+        self.assertEqual(set(data), {"sessions"})
+        blocked, working = data["sessions"]
+        self.assertEqual((blocked["address"], blocked["space"], blocked["msg"]),
+                         ("t1", "demo", "Trust this folder? " + "é" * 101))
+        self.assertEqual((working["address"], working["space"], working["msg"]), ("t2", "", ""))
+
+    def test_sessions_command_distinguishes_failed_listing_from_no_sessions(self):
+        for responses, exit_code in [({}, 1), ({"hc ls --json": {"terminals": []}}, 0)]:
+            with self.subTest(exit_code=exit_code):
+                self.stub(responses)
+                output = io.StringIO()
+                error = io.StringIO()
+                with patch.object(sys, "argv", [str(HELPER), "sessions"]), \
+                        patch.object(sys, "stdout", output), patch.object(sys, "stderr", error):
+                    self.assertEqual(USAGE.main(), exit_code)
+                self.assertEqual(json.loads(output.getvalue()), {"sessions": []})
+                self.assertEqual(bool(error.getvalue()), bool(exit_code))
 
     def test_shell_with_stale_status_is_not_an_agent(self):
         self.stub({
