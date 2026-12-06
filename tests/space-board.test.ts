@@ -118,3 +118,43 @@ describe("space board brief parsers", () => {
     expect(data.reviewVerdict("## Result\nFast-forwarded after review.")).toBeNull();
   });
 });
+
+describe("space board worktree and quota parsers", () => {
+  test("keeps linked worktrees and preserves paths with spaces and detached heads", () => {
+    const main = "/home/dev/repos/dotfiles";
+    const branchPath = "/home/dev/.herdr/worktrees/dotfiles/active task";
+    const detachedPath = "/home/dev/.herdr/worktrees/dotfiles/detached";
+    const worktrees = `worktree ${main}
+HEAD abc123
+branch refs/heads/main
+
+worktree ${branchPath}
+HEAD abc124
+branch refs/heads/feat/active
+locked they are working on it
+
+worktree ${detachedPath}
+HEAD abc125
+detached
+`;
+    expect(data.parseWorktrees(worktrees, main)).toEqual([
+      { path: branchPath, branch: "feat/active", task: "active task" },
+      { path: detachedPath, branch: null, task: "detached" },
+    ]);
+    expect(data.parseWorktrees("", main)).toEqual([]);
+  });
+
+  test("reads usage from the binding quota and drops Antigravity", () => {
+    const nextResetAt = 1796570000000;
+    const pools = [
+      { agent: "Codex", account: "personal", pool: "default", rows: [], left: 12, status: "usable", nextResetAt },
+      { agent: "Claude", account: "work", pool: "default", rows: [], left: null, status: "unknown", nextResetAt: null },
+      { agent: "Antigravity", account: "default", pool: "default", rows: [], left: null, status: "unknown", nextResetAt: null },
+    ];
+    expect(data.parsePools(JSON.stringify(pools))).toEqual([
+      { agent: "Codex", account: "personal", used: 88, status: "usable", nextResetAt, tone: "red" },
+      { agent: "Claude", account: "work", used: null, status: "unknown", nextResetAt: null, tone: "grey" },
+    ]);
+    expect(data.parsePools("invalid JSON")).toEqual([]);
+  });
+});

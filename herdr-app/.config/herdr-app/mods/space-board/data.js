@@ -109,3 +109,32 @@ export function reviewVerdict(text) {
   if (/\bMERGE\b/.test(text)) return "MERGE";
   return null;
 }
+
+export function parseWorktrees(porcelain, mainPath) {
+  const fields = porcelain.includes("\0") ? porcelain.split("\0") : porcelain.split(/\r?\n/);
+  const worktrees = [];
+  let current = null;
+
+  for (const field of fields) {
+    if (field.startsWith("worktree ")) {
+      const path = field.slice("worktree ".length);
+      current = path && path !== mainPath ? { path, branch: null, task: path.split("/").at(-1) } : null;
+      if (current) worktrees.push(current);
+    } else if (current && field.startsWith("branch ")) {
+      current.branch = field.slice("branch ".length).replace(/^refs\/heads\//, "");
+    }
+  }
+
+  return worktrees;
+}
+
+export function parsePools(json) {
+  const pools = parseJson(json);
+  if (!Array.isArray(pools)) return [];
+  return pools
+    .filter((pool) => typeof pool?.agent === "string" && !/^(antigravity|agy)$/i.test(pool.agent))
+    .map(({ agent, account, left, status, nextResetAt = null }) => {
+      const used = Number.isFinite(left) ? 100 - left : null;
+      return { agent, account, used, status, nextResetAt, tone: quotaTone(used) };
+    });
+}
