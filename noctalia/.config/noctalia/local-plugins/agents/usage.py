@@ -722,13 +722,14 @@ def commandcode_usage(ctx) -> dict | None:
 
 
 HC_AGENT_ALIASES = {"claude-code": "claude", "cmd": "commandcode", "command-code": "commandcode"}
-# Some known agents do not send status reports (for example, Command Code).
+# hc reports the current foreground program as the agent and keeps the last status after
+# a nested agent exits back to a shell, so only known agent programs are listed, whatever
+# their status. An unknown program (any shell included) is never an agent.
 HC_AGENTS = {
     "claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
     "gemini", "gemini-cli", "kimi", "kimi-code",
 }
-# hc reports the current foreground program as the agent, and keeps the last status
-# after a nested agent exits back to a shell, so a shell is never an agent.
+# Extra guard on the `hc get` foreground program.
 HC_SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "csh", "tcsh", "nu", "nushell", "elvish", "xonsh", "pwsh", "powershell"}
 HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "error"}
 SESSION_ORDER = {"blocked": 0, "error": 1, "working": 2, "idle": 3, "done": 4}
@@ -776,13 +777,11 @@ def hc_sessions() -> list:
         address, agent, status = row.get("address"), row.get("agent"), row.get("status")
         if not isinstance(address, str) or not address or not isinstance(agent, str) or not agent:
             continue
-        if agent in HC_SHELLS:
-            continue
         agent = HC_AGENT_ALIASES.get(agent, agent)
+        if agent not in HC_AGENTS:
+            continue
         status = HC_STATUS.get(status) if isinstance(status, str) else None
-        # Status reports identify agents beyond the known CLI names.
-        if status or agent in HC_AGENTS:
-            agents.append((address, agent, status or "idle", row))
+        agents.append((address, agent, status or "idle", row))
 
     if not agents:
         return []

@@ -69,6 +69,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             terminal("t6", "opencode", "idle"),
             terminal("t7", "zsh"),
             terminal("t11", "bash", "done"),
+            terminal("t12", "mksh", "working"),
             terminal("t8", "codex", "done", state="finished"),
             terminal("t9", "make"),
             terminal("t10", "new-agent", "working"),
@@ -90,7 +91,6 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             ("t2", "codex", "blocked"),
             ("remote/t5", "agy", "error"),
             ("t1", "claude", "working"),
-            ("t10", "new-agent", "working"),
             ("t4", "commandcode", "idle"),
             ("t6", "opencode", "idle"),
             ("t3", "amp", "done"),
@@ -102,7 +102,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         })
         self.assertNotIn("brief", sessions[1])
         self.assertNotIn("pool", sessions[1])
-        for address in ("t7", "t8", "t9", "t11"):
+        for address in ("t7", "t8", "t9", "t10", "t11", "t12"):
             self.assertNotIn(["hc", "get", address], self.calls())
 
     def test_shell_with_stale_status_is_not_an_agent(self):
