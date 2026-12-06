@@ -20,7 +20,12 @@ deny() {
 }
 
 # Fail closed: any error below denies instead of proceeding.
-trap 'deny "gate guard: internal error - denying to stay bounded"' ERR
+# Fixed JSON, no jq: the error path must work even when jq or the parsing failed.
+fail_closed() {
+	printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"gate guard: internal error - denying to stay bounded"}}'
+	exit 0
+}
+trap fail_closed ERR
 
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // .tool_input.shell_command // ""')
@@ -41,7 +46,8 @@ push_out=""
 if [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
 	push_out=$(printf '%s' "$input" | python3 -I "$helper" deny 2>/dev/null) || push_out='"permissionDecision": "deny"'
 else
-	printf '%s' "$cmd" | grep -qE 'git.*push|push.*git' && push_out='"permissionDecision": "deny"'
+	# Fallback: any command with a `git` word and a `push` word is denied (even `git stash push`).
+	if printf '%s' "$cmd" | grep -qw git && printf '%s' "$cmd" | grep -qw push; then push_out='"permissionDecision": "deny"'; fi
 fi
 case "$push_out" in
 *'"permissionDecision": "deny"'*) deny "gate guard blocks git push: $(printf '%s' "$cmd" | cut -c1-100)" ;;

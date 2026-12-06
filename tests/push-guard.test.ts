@@ -51,6 +51,31 @@ export const deepPushCommands = [
   "if true; then git push; fi",
   "git status \\\n&& git push",
   "printf ok\ngit push",
+  "git 2>/dev/null push",
+  "git push &>/dev/null",
+  "echo x > $(git push)",
+  "git $'push'",
+  "git $'pu\\x73h'",
+  "env -iS 'git push'",
+  "env -S'git push'",
+  "env --split-string 'git push'",
+  "env -S git push",
+  "zsh -xoshwordsplit -c 'git push'",
+  "zsh --emulate sh -c 'git push'",
+  "bash -onoclobber -c 'git push'",
+  "bash <<'EOF'\ngit push\nEOF",
+  "bash <<-EOF\n\tgit push\n\tEOF",
+  'x="$(bash <<\'EOF\'\ngit push\nEOF\n)"',
+];
+
+// Heredoc bodies and single-quoted text are data, never scanned.
+export const dataPushText = [
+  "git commit -m 'Document $(git push)'",
+  "gh pr create --body 'Document `git push`'",
+  "git commit -F - <<'EOF'\nit's \"unbalanced\ngit push now\n$(git push)\nEOF",
+  "cat <<EOF\ngit push\nEOF",
+  "git commit -m \"$(cat <<'EOF'\nmsg with git push and it's\nEOF\n)\"",
+  "git commit -m \"$(cat <<'EOF'\nunbalanced \" quote and git push\nEOF\n)\"",
 ];
 
 // Commands that look similar but must not be flagged.
@@ -88,7 +113,7 @@ describe("Claude Code push guard hook", () => {
     expect(runHook(hook, command)?.permissionDecision).toBe("ask");
   });
 
-  test.each([...safeCommands, ...quotedPushText])("leaves %s alone", (command) => {
+  test.each([...safeCommands, ...quotedPushText, ...dataPushText])("leaves %s alone", (command) => {
     expect(runHook(hook, command)).toBeNull();
   });
 
@@ -180,8 +205,21 @@ describe("Command Code gate guard hook", () => {
     expect(run(command)).toBe(true);
   });
 
-  test.each(safeCommands)("allows %s", (command) => {
+  test.each([...safeCommands, ...dataPushText])("allows %s", (command) => {
     expect(run(command)).toBe(false);
+  });
+
+  test("fallback denies any git and push words, and the error path emits fixed JSON without jq", () => {
+    const fallback = Bun.spawnSync(["bash", resolve(repo, hook)], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git stash push" } })),
+      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
+    });
+    expect(fallback.stdout.toString()).toContain('"permissionDecision":"deny"');
+    const noJq = Bun.spawnSync(["/bin/bash", resolve(repo, hook)], {
+      stdin: new TextEncoder().encode("{}"),
+      env: { PATH: "/nonexistent", GATE_MANAGED: "1" },
+    });
+    expect(JSON.parse(noJq.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 });
 
@@ -277,7 +315,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(run({ command: argv })).toBe("deny");
   });
 
-  test.each([...safeCommands, ...quotedPushText])("passes %s", (command) => {
+  test.each([...safeCommands, ...quotedPushText, ...dataPushText])("passes %s", (command) => {
     expect(run({ command })).toBeNull();
   });
 
