@@ -12,9 +12,13 @@ Only files that belong to you are tracked:
 - `mods/sessionizer/` - opens `zsh/.config/zsh/herdr-sessionizer.sh` in a popup on `Ctrl+B f`, the GUI's version of the TUI's `prefix+f`.
 - `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as the spaces list and `workspace-tabs` as the tab row.
   Switch with `ctrl-shift-l`.
-  Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and swap those two blocks back in.
+  Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and reapply the Workspace layout changes, including the pane header override.
 - `mods/workspace-tabs/` - a copy of the shipped `sheet-tabs` mod plus keyboard tab reordering (`Alt+Shift+[` / `]`).
   Mods cannot import across folders, so its blocks marked "Local" must be re-applied when taking a newer `sheet-tabs`.
+- `mods/pane-header/` - a copy of the shipped `sheet-pane` mod with Claude model, account, quota and context details.
+  Reapply its blocks marked "Local" when taking a newer `sheet-pane`.
+  While the window is visible, the header checks a Claude terminal's `agent-resume` label via `hc get` when its address changes and at most once every 60 seconds afterward.
+  It reads `~/.cache/claude-statusline/<session_id>.json` at most once every 5 seconds and displays snapshots younger than 10 minutes.
 
 Everything else in `~/.config/herdr-app` is written by the app, so it stays out of this package.
 That includes shipped mods and layouts, which the app restores on start if edited.
