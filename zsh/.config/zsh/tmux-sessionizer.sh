@@ -76,25 +76,7 @@ build_local_entries() {
     done < <(collect_local_dirs)
 }
 
-agent_status_color() {
-    case "$1" in
-        working) printf '%s' "$c_yellow" ;;
-        blocked) printf '%s' "$c_red" ;;
-        idle) printf '%s' "$c_green" ;;
-        *) printf '%s' "$c_dim" ;;
-    esac
-}
-
 build_entries() {
-    local status name title pane color
-
-    while IFS=$'\t' read -r status name title pane; do
-        [[ -z "$pane" ]] && continue
-        color=$(agent_status_color "$status")
-        printf '%s%s%s\t%s\t%s%s%s\tagent:%s\n' \
-            "$color" "$status" "$c_reset" "$name" "$c_dim" "$title" "$c_reset" "$pane"
-    done < <(~/.local/bin/tmux-agents list 2>/dev/null || true)
-
     build_local_entries
 }
 
@@ -159,7 +141,6 @@ pick_repo() {
         --prompt="jump > " \
         --header="enter jump · owner/repo clones · ctrl-g github" \
         --preview='target={4}; case "$target" in
-            agent:*) tmux capture-pane -pet "${target#agent:}" -S -60 2>/dev/null;;
             *) [[ -d "$target" ]] && eza --icons --git -l "$target";;
         esac' \
         --preview-window=right:40% \
@@ -217,11 +198,6 @@ else
 fi
 
 [[ -z "$selected" ]] && exit 0
-
-if [[ "$selected" == agent:* ]]; then
-    ~/.local/bin/tmux-agents focus "${selected#agent:}"
-    exit 0
-fi
 
 parent=$(basename "$(dirname "$selected")")
 repo=$(basename "$selected")

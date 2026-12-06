@@ -1,7 +1,7 @@
 # OpenCode Dotfiles Package
 
 > 📖 **New here?** Read [`docs/WORKFLOW.md`](../docs/WORKFLOW.md) for the end-to-end agentic
-> workflow - playbooks (plan a product/feature, fix a bug, parallel agents, ship gate) plus a
+> workflow - playbooks (plan a product/feature, fix a bug, parallel agents) plus a
 > full reference for every command, skill, subagent, and config file.
 
 This package is a GNU Stow package for global OpenCode config.
@@ -131,15 +131,8 @@ Model selection is **centralized in `opencode.json`** under the `agent` block. C
 Normal initial sessions use `default_agent: build` with `model: openai/gpt-5.6-terra-low`.
 `small_model` uses `openai/gpt-5.6-luna-low` for quick, cheap helper work.
 
-`build` and `reviewer` sit a notch below their tier because they run on every ship. `build` drives
-the whole ship gate (review, auto-fix, test/lint and CI fixes) and that fix work is high-volume and
-mechanical; `reviewer` backs the interactive review commands.
-
-One deliberate exception to the centralization above: `gate_review_opencode` in
-`scripts/.local/bin/gate` passes `--model openai/gpt-5.6-terra` so the gate's *review* pass runs a
-reasoning notch above its *fix* pass. The gate is a standalone script rather than a command or
-skill, and it cannot route to the `reviewer` agent - subagents are not targetable by `--agent` in
-headless runs - so the model is pinned at the call site.
+`build` and `reviewer` sit a notch below their tier because they run often; `reviewer` backs the
+interactive review commands.
 
 | Tier | Cost per 1M tokens | Routing fit |
 | ---- | ------------------ | ----------- |
@@ -159,12 +152,12 @@ To change routing on a new machine, edit `~/.config/opencode/opencode.json` only
 | `/security-review`                                                                    | `security-reviewer` |
 | `/plan-feature`, `/architecture-check`, `/agentic-plan`, `/autoplan`, `/plan-design-review`, `/plan-eng-review` | `architect`         |
 | `/plan-ceo-review`, `/ceo-review`, `/second-opinion`, `/critique`, `/proposal-review`, `/proposal-commercial-review` | `critic`            |
-| `/ship-gate`, `/init-gate`, `/init-agents-md`                                          | `build`             |
+| `/init-agents-md`                                                                              | `build`             |
 | `/debug-tests`, `/investigate`, `/explain`                                             | `debugger`          |
 | `/test-plan`                                                                          | `tester`            |
 | `/qa-only`                                                                            | `tester`            |
 | `/refactor-plan`                                                                      | `refactor-planner`  |
-| `/commit`, `/commit-message`, `/branch-name`, `/changelog`, `/pr-body`                | `pr-writer`         |
+| `/commit`, `/commit-message`, `/changelog`, `/pr-body`                                | `pr-writer`         |
 | `/docs-update`, `/proposal-draft`, `/proposal-prototype`                              | `docs-writer`       |
 
 Model fallback or escalation is handled by editing the relevant agent model in `opencode.json`, not by keeping duplicate model-specific commands.
@@ -194,8 +187,8 @@ Recommended command flow:
 | Build   | Normal `build` agent                                         | Keep changes small and repo-patterned.     |
 | Review  | `/review-diff`, `/ui-review`, `/security-review`, `/ceo-review`, `/claude-review`, `/second-pass` | Findings first; `/claude-review` = Claude-CLI second opinion; `/second-pass` re-checks after fixes. |
 | Test    | `/qa-only`, `/test-plan`, `/debug-tests`, project tests      | Reproduce failures before fixing.          |
-| Ship    | `/ship-check`, `/ship-gate`, `/docs-update`, `/changelog`, `/pr-body` | `/ship-gate` = disposable-worktree validate → push → PR. |
-| Commit  | `/commit-message`, `/commit`, `/branch-name`                 | Descriptive commit bodies by default.      |
+| Ship    | `/ship-check`, `/docs-update`, `/changelog`, `/pr-body` | |
+| Commit  | `/commit-message`, `/commit`                                 | Descriptive commit bodies by default.      |
 
 ### Verifying / changing models
 
@@ -257,23 +250,10 @@ assert, and axe-core a11y scans.
 If Playwright's Chromium is not installed, `text` degrades to a plain fetch; other ops print
 `bunx playwright install chromium`.
 
-## Worktrees and parallel agents
+## Parallel agents
 
-Use `git wt` or `wt` to give each worker an isolated checkout on its own branch.
-An optional executable `.worktrees-setup` at the repo root runs after each `git wt new`.
-The space coordinator uses `hc` to launch workers and collect results.
+The space coordinator uses `hc` to launch workers, each in its own worktree, and collect results.
 See the shared `herdr-core` skill for the workflow.
-
-## Ship gate
-
-`/ship-gate` runs our own **`gate`** CLI (in the `scripts` package): it validates a branch's
-committed work in a **disposable worktree** (structured review → test → docs → lint) and only
-pushes + opens a PR once the gate passes.
-If `.gate.sh` does not set test/lint commands, the build agent detects and runs relevant checks.
-On an unfixable failure it escalates and pushes nothing.
-No external binary.
-Use `/init-gate` only when you want optional `.gate.sh` deterministic overrides.
-See `skills/ship-gate/SKILL.md`.
 
 ## Token efficiency
 
@@ -412,7 +392,7 @@ After restart, type `/` in OpenCode and check for:
 Primary commands:
 
 ```text
-/commit              /commit-message      /branch-name
+/commit              /commit-message
 /changelog           /pr-body             /docs-update
 /explain             /debug-tests         /test-plan
 /plan-feature        /refactor-plan       /review-diff
@@ -426,7 +406,7 @@ Review + workflow additions:
 ```text
 /plan-ceo-review     /ceo-review          /plan-design-review
 /plan-eng-review     /second-pass         /claude-review
-/ship-gate           /init-gate           /init-agents-md
+/init-agents-md
 ```
 
 Model-specific fallback commands are intentionally not installed. Change agent model routing in `opencode.json` when you want a different model.

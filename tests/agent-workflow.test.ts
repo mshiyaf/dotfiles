@@ -201,64 +201,10 @@ describe("Amp plugin integration", () => {
   });
 });
 
-describe("Gate agent execution", () => {
-  const gate = resolve(repo, "scripts/.local/bin/gate");
-  const ampGuard = ".config/amp/plugins/workflow-guardrails.ts";
+describe("CommandCode guard registration", () => {
   const commandCodeGuard = ".commandcode/hooks/gate-guard.sh";
 
-  function runGateAgent(entrypoint: string, installedGuard?: string) {
-    const home = mkdtempSync(resolve(tmpdir(), "gate-agent-test-"));
-    try {
-      if (installedGuard) {
-        const hook = resolve(home, installedGuard);
-        mkdirSync(resolve(hook, ".."), { recursive: true });
-        writeFileSync(hook, "", { mode: 0o700 });
-      }
-      return Bun.spawnSync(
-        ["bash", "-c", `
-          source "$1"
-          amp() { printf 'amp=%s\\n' "$GATE_MANAGED"; }
-          commandcode() { printf 'commandcode=%s\\n' "$GATE_MANAGED"; }
-          gate_review_prompt() { printf 'review'; }
-          GATE_PROMPT=fix "$2"
-        `, "test", gate, entrypoint],
-        {
-          env: {
-            HOME: home,
-            PATH: process.env.PATH,
-            GATE_AMP_SETTINGS: resolve(repo, "scripts/.local/share/agentic/amp-settings.json"),
-          },
-          stdout: "pipe",
-          stderr: "pipe",
-        },
-      );
-    } finally {
-      rmSync(home, { recursive: true, force: true });
-    }
-  }
-
-  test.each([
-    ["gate_review_amp", "Amp workflow guard plugin not found"],
-    ["gate_fix_amp", "Amp workflow guard plugin not found"],
-    ["gate_fix_commandcode", "CommandCode gate guard hook not found"],
-  ])("%s refuses to launch without its guard", (entrypoint, message) => {
-    const result = runGateAgent(entrypoint);
-    expect(result.exitCode).toBe(1);
-    expect(result.stdout.toString()).toBe("");
-    expect(result.stderr.toString()).toContain(message);
-  });
-
-  test.each([
-    ["gate_review_amp", ampGuard, "amp=1"],
-    ["gate_fix_amp", ampGuard, "amp=1"],
-    ["gate_fix_commandcode", commandCodeGuard, "commandcode=1"],
-  ])("%s launches with managed guardrails", (entrypoint, installedGuard, output) => {
-    const result = runGateAgent(entrypoint, installedGuard);
-    expect(result.exitCode, result.stderr.toString()).toBe(0);
-    expect(result.stdout.toString().trim()).toBe(output);
-  });
-
-  test("registers the CommandCode Gate guard for shell calls", () => {
+  test("registers the CommandCode guard for shell calls", () => {
     const settings = JSON.parse(readFileSync(resolve(repo, "commandcode/.commandcode/settings.json"), "utf8"));
     expect(settings.hooks.PreToolUse).toContainEqual(expect.objectContaining({
       matcher: "shell",

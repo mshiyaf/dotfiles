@@ -18,7 +18,7 @@ asdf() {
 
 
 # (optional) completions without sourcing asdf.sh
-# plus our own completions dir (git-wt, wt).
+# plus our own completions dir.
 fpath=("$HOME/.config/zsh/completions" "$HOME/.asdf/completions" $fpath)
 autoload -Uz compinit && compinit
 

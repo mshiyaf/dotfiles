@@ -9,7 +9,7 @@ Codex, OpenCode, Kimi Code, Amp, CommandCode, and Google Antigravity all read th
 
 Amp-specific settings, checks, plugins, and routing guidance live in the separate `amp/` Stow package.
 Its workflow plugin reports Amp lifecycle state to Herdr and asks before risky shell commands in interactive sessions.
-Unattended Gate runs require that plugin and fail closed when it is not installed.
+In `hc` workers it rejects those commands without prompting.
 
 ## Shared instructions
 

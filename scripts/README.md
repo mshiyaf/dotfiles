@@ -1,7 +1,6 @@
 # Scripts Dotfiles Package
 
-> 📖 See [`docs/WORKFLOW.md`](../docs/WORKFLOW.md) for how `git-wt`, `hc`, and `gate` fit into
-> the agentic workflow (parallel agents + ship gate playbooks).
+> 📖 See [`docs/WORKFLOW.md`](../docs/WORKFLOW.md) for how `hc` fits into the agentic workflow.
 
 GNU Stow package for personal CLI helpers. Commands live under `scripts/.local/bin/` and stow to
 `~/.local/bin/` (already on `$PATH`); support data lives under `scripts/.local/share/`.
@@ -19,10 +18,6 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
-- `codex-account-login` - open opencode's OpenAI login flow and save the fresh login as the `<profile-name>` profile under `~/.local/share/opencode/openai-accounts/` so `aiu` and `codex-status` pick it up (needs bun; overwrites an existing profile of that name without asking); the new login also becomes opencode's active OpenAI account.
-- `ai-branch-name` - turn a free-text task into one git branch name (AI, with a slug fallback); used by `wt`.
-- `git-wt` - sibling git worktree manager (see below).
-- `gate` - local AI ship gate: validate in a disposable worktree, then push + PR (see below).
 - `amp-global-sync` - sync the orb-safe skill/plugin subset into local Amp Personal repository checkouts without committing or pushing.
 - `agents-sync` - regenerate the Claude Code and Codex agent files in `agents/` from the opencode agent sources and `agents/models.json` (needs bun, writes files), link the shared skills into `~/.agents/skills` while removing stale links there and legacy ones in `~/.codex/skills`, and seed the Antigravity settings; run it from inside the repo after editing those sources, or with `--check` to only report stale generated files.
 - `verify-agent-workflow` - repo-wide self-check (needs bun) for agent and skill changes: skill frontmatter, JSON configs, `agents-sync --check`, bash script syntax plus shellcheck when installed, the workflow test suites, and the Amp guardrails plugin smoke test when Amp is installed; run it before pushing such changes.
@@ -40,13 +35,11 @@ The removed implementation remains recoverable from Git history, rather than bei
 If Kimi is used again, restore and update its integration in these places:
 
 - `scripts/.local/bin/ai-usage` - credentials, token refresh, usage request, and `Promise.all` entry.
-- `scripts/.local/bin/ai-branch-name` - engine help and the `ask_engine` case.
-- `scripts/.local/bin/gate` - `gate init --engine kimi` and review/fix commands.
-- `opencode/.config/opencode/opencode.json`, `zsh/.config/zsh/.exports`, and `tmux/.local/bin/tmux-agents`.
+- `opencode/.config/opencode/opencode.json` and `zsh/.config/zsh/.exports`.
 
 Use `git log -p -G 'kimi' -- <path>` to find the removed implementation for a particular file.
 Confirm the current Kimi CLI and API contracts before restoring it, then update the workflow documentation and tests.
-At minimum, verify `ai-usage --json`, `gate init --engine kimi`, and `bun test tests/agent-workflow.test.ts tests/ai-account.test.ts`.
+At minimum, verify `ai-usage --json` and `bun test tests/agent-workflow.test.ts tests/ai-account.test.ts`.
 
 ## ai-account - Claude and Codex login profiles
 
@@ -122,143 +115,9 @@ make amp-global-sync
 ```
 
 The command clones or updates the Amp Personal Skills and Plugins repositories under `~/.cache/amp/repositories/`, validates the source configuration, and copies the managed subset.
-It excludes the local-runner-only `ship-gate` skill, excludes `.system`, copies only `proposal-writing/SKILL.md` because global Amp Skills do not serve its binary DOCX assets, and installs only the custom `workflow-guardrails.ts` plugin.
+It excludes `.system`, copies only `proposal-writing/SKILL.md` because global Amp Skills do not serve its binary DOCX assets, and installs only the custom `workflow-guardrails.ts` plugin.
 It refuses to overwrite dirty checkouts or unmanaged entries with the same name, then prints the pending Git status and diff summary.
 It never commits or pushes.
-
-## git-wt - parallel worktrees for agentic development
-
-Runs coding agents (opencode, Claude, etc.) in parallel without them clobbering
-each other, by giving each task/branch its own isolated checkout. Worktrees are
-created as a **sibling** of the main repo, never nested inside it:
-
-```text
-~/dev/github.com/you/myrepo/                 <- main worktree
-~/dev/github.com/you/myrepo.worktrees/foo    <- linked worktree for branch "foo"
-~/dev/github.com/you/myrepo.worktrees/bar    <- linked worktree for branch "bar"
-```
-
-Keeping them outside the repo means they never get committed, indexed, or
-scanned by tooling.
-
-### Usage
-
-Invoke as a git subcommand (`git wt ...`) or directly (`git-wt ...`):
-
-```bash
-git wt new <branch> [<start-point>]   # create a worktree (creates branch if new)
-git wt list                           # list worktrees for this repo
-git wt path <branch>                  # print the worktree path
-git wt rm <branch> [-D] [--force]     # remove worktree (-D also deletes branch)
-git wt prune                          # prune stale worktree metadata
-git wt help
-```
-
-`new` auto-detects: if the branch already exists it is attached; otherwise a new
-branch is created from `<start-point>` (default: `origin/HEAD`, else current HEAD).
-The base `.worktrees` directory is auto-created and auto-removed when empty.
-
-#### Post-create hook
-
-If an executable `.worktrees-setup` exists at the **main repo root**, `git wt new`
-runs it inside the freshly-created worktree - handy for copying `.env`, installing
-deps, or warming a build cache. It runs with the new worktree as its working
-directory, receives the branch name as `$1`, and the main repo root in
-`$GIT_WT_MAIN`. Skip it for one run with `git wt new <branch> --no-setup`.
-
-```bash
-# example .worktrees-setup
-#!/usr/bin/env bash
-cp "$GIT_WT_MAIN/.env" . 2>/dev/null || true
-[ -f package.json ] && npm ci
-```
-
-### `wt` shell function (cd support)
-
-An external binary cannot change the parent shell's directory, so a `wt` zsh
-function in `zsh/.config/zsh/.aliasrc` wraps `git-wt` to add `cd`. It is
-**task-first**: describe the work and the branch is AI-named for you (via
-`ai-branch-name`), so you don't have to invent a name:
-
-```bash
-wt "refactor the auth module"   # AI-name a branch, create the worktree + cd in
-wt foo                          # cd into existing worktree/branch "foo" (no AI)
-wt -b feat/foo                  # create/reuse an explicit branch, then cd
-wt -b feat/foo main             # explicit branch from start-point "main", then cd
-wt list                         # pass-through to `git wt list` (also: rm, path, prune, help)
-```
-
-Tab completion (`_wt`) offers subcommands, `-b`, and existing worktrees.
-
-### Typical agentic flow
-
-```bash
-wt feature-x                 # spin up + enter an isolated checkout
-opencode                     # let an agent work here
-# ... in another terminal ...
-wt feature-y                 # a second agent, fully isolated
-# when done:
-cd ~/dev/github.com/you/myrepo
-git wt rm feature-x -D       # remove worktree + branch
-```
-
-## gate - local AI ship gate
-
-`gate` validates a branch's committed work in a **disposable worktree**, then pushes and
-opens a PR only if the gate passes. Our own take on no-mistakes - no external binary,
-built on `git-wt` + `opencode`/`claude`/`codex`/`amp`/`commandcode` + `gh`.
-
-```bash
-gate init                          # optional: seed OpenCode .gate.sh overrides
-gate init --engine amp             # optional Amp variant; uses medium mode
-gate init --engine commandcode     # optional CommandCode variant; Qwen3.7-Max review, DeepSeek V4 Pro fixes
-gate status        # show the resolved config
-gate run [branch]  # review → test → docs → lint (+auto-fix) → push → PR → CI monitor
-```
-
-Pipeline: a **structured review** (JSON findings classified
-`auto_fix` vs `ask_user` - `auto_fix` are applied automatically; `ask_user` are a human-approval
-gate: prompted interactively, or blocked when headless), then `test` → `docs` → `lint` stages.
-If `GATE_TEST` or `GATE_LINT` is set, that deterministic command runs with a bounded auto-fix loop.
-If either is empty, the build agent detects and runs relevant checks for the repo.
-Docs run only when `GATE_DOCS` is set; empty docs is skipped by default.
-On pass it fast-forwards
-your local branch, pushes, and opens a PR; with `GATE_WATCH_CI=1` it then watches the PR's checks
-and auto-fixes CI failures from the logs. On an unfixable failure (or a blocked review) it
-**escalates** - nothing is pushed and the disposable worktree is kept. A review evidence trail is
-written under `GATE_EVIDENCE_DIR` (gitignored). Optional overrides live in `.gate.sh` (plain sourced bash):
-
-```bash
-GATE_TEST=""                                                     # empty = agent auto-detect
-GATE_DOCS=""                                                     # empty = skip
-GATE_LINT=""                                                     # empty = agent auto-detect
-# GATE_TEST="pnpm test"
-# GATE_LINT="pnpm lint"
-# GATE_DOCS="pnpm docs:check"
-GATE_REVIEW_CMD='gate_review_opencode'                            # "" to skip
-GATE_REVIEW_APPROVE=1        # 1 = gate ask_user findings; 0 = informational
-GATE_FIX_CMD='opencode run "$GATE_PROMPT" --agent build --auto'
-GATE_MAX_ROUNDS=3
-GATE_EVIDENCE_DIR=".gate/evidence"
-GATE_WATCH_CI=0             # 1 = watch CI after the PR and auto-fix failures
-GATE_PUSH_REMOTE="origin"
-```
-
-`gate init --engine amp` uses Amp `medium` mode for review, fixes, and agent-detected checks.
-It applies minimal shared settings and requires the Amp workflow-guardrails plugin to reject risky
-direct shell commands when no approval UI is available.
-Override the execute-mode settings path with `GATE_AMP_SETTINGS`.
-The guard plugin must be installed at Amp's system plugin path via `make restow-amp`.
-`gate init --engine commandcode` reviews with Qwen3.7-Max in read-only `-p` mode (no `--yolo`) and
-applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `GATE_MANAGED`-gated guard
-hook; the fix stage fails closed if the hook is missing (`make restow-commandcode`).
-Gate never selects Amp `high` or `ultra` modes.
-
-The LLM only classifies findings; you approve the judgment calls (or a headless run blocks on
-them), so an LLM verdict is never trusted as an exit code. Commit your work before running - the
-gate validates commits, and it refuses to run on the default branch. Requires `jq` and `gh`.
-`gate` inherits the shell environment you run it from. Put worktree-specific bootstrap in
-`.worktrees-setup`, for example copying `.env` from `$GIT_WT_MAIN` and installing dependencies.
 
 ## check-app-updates / update-apps - non-pacman app version tracking + updates
 

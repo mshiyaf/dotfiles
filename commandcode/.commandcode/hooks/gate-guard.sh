@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 #
-# CommandCode PreToolUse guard for ship-gate fixes.
+# CommandCode PreToolUse push guard for managed workers.
 #
-# The shell hook runs only with GATE_MANAGED=1.
-# CommandCode print mode needs --yolo to edit, so Gate requires this hook
-# before launching a fix. Parse or runtime errors deny the tool call.
+# The shell hook runs only with GATE_MANAGED=1, which the hc worker templates set.
+# Workers run --yolo, so this hook is what stops pushes and other outward or
+# destructive commands. Parse or runtime errors deny the tool call.
 #
 # Contract (see https://commandcode.ai/docs/hooks): a PreToolUse hook denies a call
 # by printing a JSON object with permissionDecision:"deny" and exiting 0.

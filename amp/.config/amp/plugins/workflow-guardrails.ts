@@ -227,7 +227,7 @@ export default function workflowGuardrails(amp: PluginAPI) {
     if (!reason) return { action: "allow" };
 
     // Ask in every interactive thread, including ones driven from another device or a parent
-    // thread. Gate runs always reject these commands without prompting.
+    // thread. Managed worker runs always reject these commands without prompting.
     if (process.env.GATE_MANAGED !== "1") {
       try {
         const confirmed = await ctx.ui.confirm({

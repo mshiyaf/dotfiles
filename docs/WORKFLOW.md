@@ -30,12 +30,11 @@ Kimi composes those shared skills with its native `coder`, `explore`, and `plan`
 the conditional role-routing rules in `agents/AGENTS.md`.
 Kimi Code does not currently document a mechanism for independently model-pinned custom role
 agents equivalent to the generated Claude and Codex role files, so Kimi roles use the active
-session model unless a workflow such as `gate` launches a separate model explicitly.
+session model.
 OpenCode slash commands remain thin ergonomic wrappers for context injection and model routing.
 Amp uses the shared skills with native tools such as `Task`, Oracle, Finder, and Librarian rather
 than generated custom role files.
 CommandCode reads the shared `AGENTS.md` and skills directly and composes them with its native agents and taste-learning layer.
-The CommandCode Gate engine selects Qwen3.7-Max for review and DeepSeek V4 Pro for fixes.
 
 ### The four layers - what fires when
 
@@ -51,7 +50,7 @@ The CommandCode Gate engine selects Qwen3.7-Max for review and DeepSeek V4 Pro f
   OpenCode remains canonical for prompts and permissions; Claude/Codex get harness-specific generated files.
   Kimi uses shared skills plus native subagents rather than generated custom role files.
 - **Scripts** (`scripts/.local/bin`, on `$PATH`) = plain CLI tools the human or an agent runs:
-  `wt`/`git-wt` (worktrees), `gate` (ship gate).
+  `ai-usage`, `ai-account`, `ai-launch`, `agents-sync`.
 - **Herdr Core** provides the separately installed `hc` CLI for coordinating workers in parallel.
 
 ### The sprint shape
@@ -67,18 +66,12 @@ Luna Low handles lightweight writing, Terra handles everyday implementation and 
 handles reasoning-intensive planning and debugging.
 Sol Pro is reserved for the highest-risk security and critique work.
 
-`build` and `reviewer` sit a notch below their tier because they run on every ship.
-`build` drives the entire gate - review, auto-fix, test/lint fixes, CI fixes - and that fix work is
-high-volume and mechanical. `reviewer` backs the interactive review commands.
-
-The gate's review pass is the exception: `gate_review_opencode` in `scripts/.local/bin/gate`
-overrides `build`'s model to `gpt-5.6-terra`, because classifying findings `auto_fix` vs `ask_user`
-is judgment rather than mechanical. The gate never routes to the `reviewer` agent - it is a
-subagent, so headless runs cannot target it, and the gate carries its own inline review prompt.
+`build` and `reviewer` sit a notch below their tier because they run often.
+`reviewer` backs the interactive review commands.
 
 | Tier | Agents | Model |
 |---|---|---|
-| Gate / build | `build` | `openai/gpt-5.6-terra-low` (review pass: `terra`) |
+| Build | `build` | `openai/gpt-5.6-terra-low` |
 | Workhorse | `tester` | `openai/gpt-5.6-terra` |
 | Planning | `plan`, `architect`, `refactor-planner` | `openai/gpt-5.6-sol` |
 | Debugging | `debugger` | `openai/gpt-5.6-sol` |
@@ -186,7 +179,7 @@ and waits for confirmation before acting.
 
 ### 7. Reviewing a change (human-in-the-loop)
 
-*Goal: deep review before you hand off to the gate.*
+*Goal: deep review before you merge.*
 
 1. Establish a fixed review snapshot and the source requirement or accepted plan.
 2. `/review-diff` (unstaged+staged) or `/review-staged` (pre-commit) - review independent **Spec**
@@ -216,116 +209,20 @@ and waits for confirmation before acting.
   It records decisions, repository state, exact verification, risks, and the next action in a
   redacted temporary artifact without modifying the project.
 
-### Playbook 10 - Parallel multi-agent development (`wt` + `hc`)
+### Playbook 10 - Parallel multi-agent development (`hc`)
 
-*Run several agents at once, each fully isolated, without them clobbering each other.*
+*Run several agents at once, each in its own worktree, without them clobbering each other.*
 
-**`wt` - one isolated checkout.** Use when you want a single agent on its own branch without
-touching your main working tree.
-
-```bash
-wt "add a dark-mode toggle"  # AI-name a branch, create <repo>.worktrees/<name> and cd in
-opencode                     # (or claude) - the agent works here, isolated
-git wt rm <branch> -D        # teardown: remove worktree + branch
-```
-
-`wt` is task-first: describe the work and the branch is AI-named (via `ai-branch-name`,
-printed as `-> branch: ...`). Use `wt <existing>` to cd into an existing worktree, or
-`wt -b <name> [start]` to force a specific branch. Tab completion covers all three.
-
-Worktrees are **siblings** of the repo (`<repo>.worktrees/<branch>`), never nested inside it, so
-they're never committed or scanned. If an executable **`.worktrees-setup`** exists at the repo
-root, `wt`/`git wt new` runs it inside the new worktree (copy `.env`, install deps, warm caches).
-
-**Herdr Core - parallel worktrees.**
-The space coordinator writes one brief per task with acceptance criteria, scope, and approved actions.
-Give each worker its own branch and worktree.
-Use the `herdr-core` skill for `hc` launch, reporting, and review.
-
-### Playbook 11 - Shipping through the gate (our no-mistakes alternative)
-
-*`gate` validates committed work in a disposable worktree and only pushes + opens a PR once it
-passes. Our self-owned version of no-mistakes - no external binary; built on `git-wt` + the coding
-agent + `gh`.*
-
-**Optional deterministic overrides:**
-
-```bash
-/init-gate        # (or: gate init) writes optional .gate.sh overrides
-gate init --engine amp   # writes an Amp variant using medium mode
-gate init --engine commandcode  # writes a CommandCode variant (Qwen3.7-Max review, DeepSeek V4 Pro fixes)
-gate init --engine antigravity  # writes an Antigravity variant (gemini-3.8-flash-high for review and fixes)
-```
-
-`gate run` works without `.gate.sh`.
-When `GATE_TEST` or `GATE_LINT` is empty, the build agent detects and runs relevant checks.
-When `GATE_DOCS` is empty, docs are skipped by default.
-Use `.gate.sh` (plain sourced bash, not YAML) only for deterministic overrides:
-`GATE_TEST`, `GATE_DOCS`, `GATE_LINT`, `GATE_REVIEW_CMD` (structured JSON review; empty to skip),
-`GATE_REVIEW_APPROVE` (1 = gate `ask_user` findings, 0 = informational), `GATE_FIX_CMD` (how auto-fixes
-are requested), `GATE_MAX_ROUNDS`, `GATE_EVIDENCE_DIR`, `GATE_WATCH_CI`, `GATE_PUSH_REMOTE`.
-The default OpenCode fix command uses `--auto` inside the disposable gate worktree; dangerous commands
-remain denied by `opencode.json`.
-The opt-in Amp gate variant uses `medium` for review, fixes, and agent-detected validation.
-It uses minimal shared settings plus the required Amp workflow-guardrails plugin, so unattended
-runs reject risky direct shell commands without blocking harmless quoted text.
-Override the execute-mode settings path with `GATE_AMP_SETTINGS`.
-The guard plugin must be installed at Amp's system plugin path via `make restow-amp`.
-Gate never selects Amp `high` or `ultra` modes.
-The opt-in CommandCode gate variant reviews with Qwen3.7-Max in read-only `-p` mode (no `--yolo`)
-and applies fixes with DeepSeek V4 Pro under `--yolo`, bounded by the required `GATE_MANAGED`-gated
-guard hook (`gate-guard.sh`); the fix stage fails closed if the hook is missing.
-The hook must be installed via `make restow-commandcode`.
-
-`gate` inherits the shell environment you run it from.
-Put worktree-specific bootstrap in `.worktrees-setup`, for example:
-
-```bash
-#!/usr/bin/env bash
-cp "$GIT_WT_MAIN/.env" . 2>/dev/null || true
-pnpm install --frozen-lockfile
-```
-
-**Ship a branch:**
-
-```bash
-# commit your work first - the gate validates commits, not the dirty tree
-/ship-gate        # (or: gate run [branch])
-```
-
-Pipeline:
-
-1. Copies the branch HEAD into a **disposable worktree** - your working tree is untouched.
-2. **review** - *structured*: the reviewer emits JSON findings classified `auto_fix` vs
-   `ask_user`. `auto_fix` findings are applied automatically; `ask_user` findings are a **human-approval
-   gate** - prompted interactively (approve / fix / block), or **blocked** when headless
-   (`GATE_REVIEW_APPROVE=0` makes them informational). Evidence is written under `GATE_EVIDENCE_DIR`.
-   The LLM only classifies; you decide, so we still never trust an LLM verdict as an exit code.
-3. **test** → **docs** → **lint** - explicit commands run with a bounded auto-fix loop; empty
-   test/lint delegates detection and validation to the build agent, while empty docs is skipped.
-4. All green → fast-forward your local branch, push the validated commits, `gh pr create`.
-5. **CI monitor** (opt-in, `GATE_WATCH_CI=1`): watch the PR's checks; on failure, pull the failing
-   logs, auto-fix, push, and re-watch, bounded by `GATE_MAX_ROUNDS`.
-6. Can't fix within the cap (or a blocked review) → **escalates**: nothing is pushed, and the
-   disposable worktree is kept for you to inspect.
-
-**How it fits with reviews:** the gate's structured review auto-fixes the mechanical stuff and makes
-you approve the judgment calls, but the deep human-in-the-loop review (Playbook 7 - `ceo-review`,
-`security-review`, `claude-review`, `second-pass`) still happens **before** you run the gate. The gate
-then enforces the mechanical bar (tests + docs + lint), opens the PR, and (opt-in) babysits CI.
-**No yolo:** push/PR happen only after every enforced stage passes, `ask_user` findings block a
-headless run, and the gate refuses to run on the default branch.
-
-**Parity note:** this closes the gaps with Kun Chen's no-mistakes on *workflow* (docs stage, structured
-auto-fix/ask-user review with evidence, CI monitor). We deliberately keep the *tech stack* different -
-a ~350-line bash script, not a Go binary or git-proxy - so a plain `git push` still bypasses it (run
-`/ship-gate` to gate).
+Talk to the Claude coordinator in the project's Herdr space.
+It writes a brief in `.agents/briefs/`, creates a worktree and branch, starts a worker from an `hc` template, reviews the result on a different model, and merges locally.
+Pushing always stays with you.
+See [`docs/agentic-setup-plan.md`](agentic-setup-plan.md) for the full route and the worker templates.
 
 ---
 
 ## Part 3 - Reference
 
-### Commands (40) - OpenCode `/slash`, grouped by stage
+### Commands (36) - OpenCode `/slash`, grouped by stage
 
 Each routes to a subagent (which fixes the model) and usually uses the linked skill.
 
@@ -361,16 +258,12 @@ Each routes to a subagent (which fixes the model) and usually uses the linked sk
 | `/test-plan` | tester (gpt-5.6-terra) | test-writer | Practical test plan for a change/feature |
 | `/qa-only` | tester (gpt-5.6-terra) | - | Test changed behavior, report bugs, no code changes |
 | `/debug-tests` | debugger (gpt-5.6-sol) | debugging | Debug failing tests, root-cause first |
-| `/gate-review` | reviewer (gpt-5.6-terra) | gate-review | Structured JSON review for the gate (auto_fix vs ask_user) |
-| `/ship-gate` | build → `gate` | ship-gate | Validate in a disposable worktree, then push + PR |
 | `/commit` | pr-writer (gpt-5.6-luna-low) | git-commit | Commit staged changes (this repo or child repos) |
 | `/commit-message` | pr-writer (gpt-5.6-luna-low) | git-commit | Draft a commit message (never commits) |
-| `/branch-name` | pr-writer (gpt-5.6-luna-low) | - | Suggest short branch names from worktree context |
 | `/changelog` | pr-writer (gpt-5.6-luna-low) | release-notes | Draft changelog/release notes from commits+diffs |
 | `/pr-body` | pr-writer (gpt-5.6-luna-low) | pull-request | Draft a PR title + body from branch changes |
 | `/docs-update` | docs-writer (gpt-5.6-luna-low) | documentation | Update docs/README from current changes |
 | `/init-agents-md` | build (gpt-5.6-terra-low) | init-agents-md | Seed a per-project `AGENTS.md` (+ `CLAUDE.md` symlink) |
-| `/init-gate` | build (gpt-5.6-terra-low) | - | Seed optional `.gate.sh` ship-gate overrides |
 
 ### Skills
 
@@ -400,8 +293,6 @@ This reference covers 35 of the 61 shared skills.
 | `pull-request` | PR title/body/test-plan | `/pr-body` |
 | `release-notes` | Changelogs / release notes | `/changelog` |
 | `documentation` | READMEs, docs, setup instructions | `/docs-update` |
-| `ship-gate` | Drive the `gate` CLI + optional `.gate.sh` overrides | `/ship-gate` |
-| `gate-review` | Structured JSON review for the ship gate (auto_fix vs ask_user) | `/gate-review`, `gate` |
 | `browser` | Headless web QA (`browser-cli.ts`) | (any agent) |
 | `find-skills` | Find/evaluate public skills before installing | (any agent) |
 | `grill-me` | Explicit, dependency-aware requirements interview in serial or frontier mode | (any agent, user-invoked only) |
@@ -448,8 +339,6 @@ Generated Claude/Codex roles cover the 10 custom subagents above.
 
 | Tool | Subcommands | Purpose |
 |---|---|---|
-| `git wt` / `wt` | `new`, `ls`, `path`, `rm`, `prune` | Sibling worktrees; `wt` adds `cd`; `.worktrees-setup` post-create hook |
-| `gate` | `init`, `run`, `status` | Ship gate: structured review (auto-fix/ask-user + evidence) → test → docs → lint → push → PR → CI monitor; `init --engine opencode|claude|codex|amp|commandcode|antigravity` |
 | `codex-status` | `--json`, `--watch` | ChatGPT/Codex usage + rate-limit meter |
 
 Full usage: [`scripts/README.md`](../scripts/README.md).
@@ -466,12 +355,9 @@ Full usage: [`scripts/README.md`](../scripts/README.md).
 | Codex `rules/default.rules` | Codex | Exec-policy allow/forbid rules for shell approvals |
 | `~/.config/amp/settings.json` | Amp | Runtime preferences and commit attribution |
 | `~/.config/amp/plugins/workflow-guardrails.ts` | Amp | Approval gate for risky shell commands plus Herdr agent-state reporting |
-| Amp Gate settings | Amp Gate | Minimal commit attribution settings for execute mode |
 | `~/.commandcode/settings.json` | CommandCode | Registers the `GATE_MANAGED`-gated PreToolUse guard hook (no-op for interactive use) |
 | `~/.gemini/antigravity-cli/settings.json` | Antigravity | Machine-local trust state; seeded once by `agents-sync`, not stowed |
-| `~/.commandcode/hooks/gate-guard.sh` | CommandCode | Fail-closed deny-list for bounded Gate `--yolo` runs (push/sudo/hard-reset/clean/rm) |
-| `.gate.sh` (per repo, optional) | `gate` | Deterministic ship-gate overrides; empty test/lint uses auto-detection |
-| `.worktrees-setup` (per repo) | `git wt` | Post-create hook run inside each new worktree |
+| `~/.commandcode/hooks/gate-guard.sh` | CommandCode | Fail-closed push guard for `--yolo` workers (push/sudo/hard-reset/clean/rm) |
 | project `AGENTS.md` (per repo) | all six tools | Project-specific stack, commands, conventions, pitfalls |
 
 `codex-status.ts` is a **local** OpenCode TUI plugin (needs `bun`) that renders your ChatGPT/Codex
@@ -493,7 +379,6 @@ usage % in the status bar; the standalone `codex-status` CLI prints the same on 
 | Requirements grill | `/grill-me` | ask to use `grill-me` | `$grill-me` | `/skill:grill-me` | ask for `grill-me` | `/skills` or ask | ask for `grill-me` |
 | Handoff | `/handoff` | ask to use `handoff` | `$handoff` | `/skill:handoff` | ask for `handoff` | `/skills` or ask | ask for `handoff` |
 | Adversarial verification | `/adversarial-verification` | ask to use it | `$adversarial-verification` | `/skill:adversarial-verification` | ask for it | `/skills` or ask | ask for it |
-| Ship gate | run `gate run` | `/ship-gate` | run `gate run` | run `gate run` | run `gate run` | run `gate run` | run `gate run` |
 | Web QA | `browser` skill | `browser` skill | `$browser` | `/skill:browser` | ask for `browser` | `/skills` or ask | `browser` skill |
 
 **Rule of thumb:** want a capability in every tool → make it a **skill**. Want a slash trigger with
@@ -519,9 +404,9 @@ readlink -f ~/.agents/skills/code-review/SKILL.md                               
 readlink -f ~/.claude/settings.json ~/.claude/agents/reviewer.md ~/.codex/agents/reviewer.toml
 test -L ~/.claude/settings.json
 
-# CommandCode gate guard is deployed and executable (Gate refuses --yolo runs without it)
+# CommandCode push guard is deployed and executable
 test -x ~/.commandcode/hooks/gate-guard.sh && echo "commandcode guard ok"
 
 # engines on PATH
-command -v wt git-wt hc gate claude-statusline commandcode agy
+command -v hc pi claude-statusline cmd agy
 ```
