@@ -222,6 +222,7 @@ function readPools(json) {
   const pools = parseJson(json);
   if (!Array.isArray(pools)) return null;
   const rows = [];
+  const claudeAccounts = new Map();
   for (const pool of pools) {
     if (!pool || typeof pool.agent !== "string") continue;
     // Amp's linked subscription names and account are private. Only show its own pools.
@@ -230,8 +231,17 @@ function readPools(json) {
     const left = Number.isFinite(pool.left) ? Math.max(0, Math.min(100, pool.left)) : null;
     const used = left === null ? null : 100 - left;
     const value = quotaUnits(pool) ?? (left === null ? "unavailable" : `${Math.round(left)}% left`);
-    rows.push({ label, used, value });
+    const row = { label, used, value };
+    if (pool.agent === "Claude") {
+      const previous = claudeAccounts.get(pool.account);
+      if (!previous || (used != null && (previous.used == null || used > previous.used))) {
+        claudeAccounts.set(pool.account, row);
+      }
+    } else {
+      rows.push(row);
+    }
   }
+  rows.push(...claudeAccounts.values());
   const order = (label) => QUOTA_LABELS.includes(label) ? QUOTA_LABELS.indexOf(label) : QUOTA_LABELS.length;
   return rows.sort((a, b) => order(a.label) - order(b.label));
 }

@@ -278,6 +278,21 @@ detached
     expect(data.parsePools("invalid JSON")).toEqual([]);
   });
 
+  test("uses the lowest known Claude quota for each account", () => {
+    const pools = [
+      { agent: "Claude", account: "work", pool: "default", left: 82 },
+      { agent: "Claude", account: "personal", pool: "Sonnet", left: 74 },
+      { agent: "Claude", account: "work", pool: "Opus", left: 18 },
+      { agent: "Claude", account: "personal", pool: "default", left: 61 },
+      { agent: "Claude", account: "work", pool: "Sonnet", left: null },
+      { agent: "Claude", account: "personal", pool: "Opus", left: 91 },
+    ];
+    expect(data.parsePools(JSON.stringify(pools))).toEqual([
+      { label: "Claude Work", used: 82, value: "18% left" },
+      { label: "Claude Personal", used: 39, value: "61% left" },
+    ]);
+  });
+
   test("keeps unknown usage and parses shareless credit and decimal hour notes", () => {
     const pools = [
       { agent: "Claude", account: "work", rows: [{ note: "not logged in" }], left: null },
