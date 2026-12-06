@@ -9,7 +9,7 @@ import registerPushGuard from "../pi/.pi/agent/extensions/push-guard";
 const sharedHooks = resolve(import.meta.dir, "../agents/.claude/hooks");
 const envKeys = [
   "HOME",
-  "GATE_MANAGED",
+  "AGENT_WORKER",
   "HC_TERMINAL_ID",
   "GIT_CONFIG_COUNT",
   "GIT_CONFIG_KEY_0",
@@ -30,7 +30,7 @@ describe("Pi push guard extension", () => {
     hooks = join(home, ".claude/hooks");
     mkdirSync(hooks, { recursive: true });
     process.env.HOME = home;
-    process.env.GATE_MANAGED = "1";
+    process.env.AGENT_WORKER = "1";
     delete process.env.HC_TERMINAL_ID;
     delete process.env.GIT_CONFIG_COUNT;
     delete process.env.GIT_CONFIG_KEY_0;
@@ -97,11 +97,11 @@ describe("Pi push guard extension", () => {
   });
 
   test("restores both push guards in a recovered Herdr terminal", async () => {
-    delete process.env.GATE_MANAGED;
+    delete process.env.AGENT_WORKER;
     process.env.HC_TERMINAL_ID = "t1";
     linkSharedGuard();
     expect((await check("git push"))?.block).toBe(true);
-    expect(process.env.GATE_MANAGED).toBe("1");
+    expect(process.env.AGENT_WORKER).toBe("1");
 
     execFileSync("git", ["init", "-q", home]);
     execFileSync("git", ["-C", home, "remote", "add", "origin", "https://example.invalid/pi.git"]);
@@ -112,7 +112,7 @@ describe("Pi push guard extension", () => {
   });
 
   test.each(["", "1"])("preserves inherited Git settings with GIT_CONFIG_COUNT=%j", async (count) => {
-    delete process.env.GATE_MANAGED;
+    delete process.env.AGENT_WORKER;
     process.env.HC_TERMINAL_ID = "t1";
     process.env.GIT_CONFIG_COUNT = count;
     process.env.GIT_CONFIG_KEY_0 = "user.name";
@@ -123,11 +123,11 @@ describe("Pi push guard extension", () => {
     expect(process.env.GIT_CONFIG_COUNT).toBe(count);
     expect(process.env.GIT_CONFIG_KEY_0).toBe("user.name");
     expect(process.env.GIT_CONFIG_VALUE_0).toBe("Pi Test");
-    expect(process.env.GATE_MANAGED).toBeUndefined();
+    expect(process.env.AGENT_WORKER).toBeUndefined();
   });
 
   test("is inactive outside a managed session", async () => {
-    process.env.GATE_MANAGED = "0";
+    process.env.AGENT_WORKER = "0";
     linkSharedGuard();
     expect(await check("git push")).toBeUndefined();
     expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();

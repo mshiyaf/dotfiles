@@ -2,7 +2,7 @@
 
 The `pi` Stow package installs the worker push guard under `~/.pi/agent/extensions/`.
 The guard checks Pi's Bash and PowerShell tool calls using `~/.claude/hooks/push-guard.sh deny` from the `agents` package.
-It activates when Herdr sets `HC_TERMINAL_ID` or when `GATE_MANAGED=1`.
+It activates when Herdr sets `HC_TERMINAL_ID` or when `AGENT_WORKER=1`.
 If the hook cannot check a command, Pi blocks the call.
 
 ## Set up OpenCode Go

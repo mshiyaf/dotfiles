@@ -8,14 +8,14 @@ const guardError = { block: true, reason: "push guard: could not check this comm
 const execGuard = promisify(execFile);
 
 export default function registerPushGuard(pi: ExtensionAPI) {
-  if (process.env.GATE_MANAGED !== "1" && process.env.HC_TERMINAL_ID === undefined) return;
+  if (process.env.AGENT_WORKER !== "1" && process.env.HC_TERMINAL_ID === undefined) return;
 
   // Herdr recovery can resume Pi without the template environment.
   if (process.env.GIT_CONFIG_COUNT === undefined) {
     process.env.GIT_CONFIG_COUNT = "1";
     process.env.GIT_CONFIG_KEY_0 = "url.workers-never-push:///.pushInsteadOf";
     process.env.GIT_CONFIG_VALUE_0 = "";
-    process.env.GATE_MANAGED = "1";
+    process.env.AGENT_WORKER = "1";
   }
 
   const hook = join(process.env.HOME || homedir(), ".claude", "hooks", "push-guard.sh");
