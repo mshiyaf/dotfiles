@@ -68,6 +68,7 @@ Claude's custom status line also shows the active profile as `acct:<name>`.
 When a session ID is available, it updates `~/.cache/claude-statusline/<session_id>.json` in the background after printing.
 The cache contains the model, account, context percentage, five-hour and seven-day usage percentages, and an epoch millisecond timestamp.
 Each snapshot is replaced atomically with mode `0600` in a `0700` directory.
+Snapshots of sessions idle for over a day are removed on the next update.
 Codex does not support a custom status-line account field, so use `ai-account current codex`; `codex-status` also labels its active-account output.
 
 The profile files live under `~/.local/share/ai-accounts/` with mode `0600`.

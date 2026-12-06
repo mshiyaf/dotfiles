@@ -191,6 +191,29 @@ describe("Claude status line cache", () => {
     }
   });
 
+  test("removes snapshots of sessions idle for over a day and keeps recent ones", () => {
+    const fixture = workspace();
+    const folder = path.join(fixture.home, ".cache/claude-statusline");
+    const stale = path.join(folder, "old-session.json");
+    const recent = path.join(folder, "recent-session.json");
+    writeJson(stale, { model: "Old" });
+    writeJson(recent, { model: "Recent" });
+    const twoDaysAgo = new Date(Date.now() - 2 * 86_400_000);
+    fs.utimesSync(stale, twoDaysAgo, twoDaysAgo);
+    expect(statusline(fixture, { ...status, session_id: "session-now" }).exitCode).toBe(0);
+    expect(fs.readdirSync(folder).sort()).toEqual(["recent-session.json", "session-now.json"]);
+  });
+
+  test("refuses a symlinked cache folder and writes nothing through it", () => {
+    const fixture = workspace();
+    const target = path.join(fixture.root, "elsewhere");
+    fs.mkdirSync(target, { recursive: true });
+    fs.mkdirSync(path.join(fixture.home, ".cache"), { recursive: true });
+    fs.symlinkSync(target, path.join(fixture.home, ".cache/claude-statusline"));
+    expect(statusline(fixture, { ...status, session_id: "session-link" }).exitCode).toBe(0);
+    expect(fs.readdirSync(target)).toEqual([]);
+  });
+
   test("skips the export when the session ID is missing or unsafe", () => {
     const fixture = workspace();
     expect(statusline(fixture, status).exitCode).toBe(0);

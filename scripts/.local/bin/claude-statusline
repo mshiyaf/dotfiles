@@ -107,4 +107,6 @@ printf '%s\n' "$line"
   ' <<<"$input" >"$temp" || exit 0
   mv -fT -- "$temp" "$cache/$session.json" || exit 0
   trap - EXIT
+  # The header only shows snapshots under 10 minutes old, so files of sessions idle for a day go.
+  find "$cache" -maxdepth 1 -type f -mmin +1440 -delete 2>/dev/null || true
 ) </dev/null >/dev/null 2>&1 &
