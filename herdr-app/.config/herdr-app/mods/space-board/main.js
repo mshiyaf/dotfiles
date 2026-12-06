@@ -3,7 +3,7 @@
 // Data and parsing live in ./data.js; this file only draws and schedules.
 
 import { View, div } from "gpui-kit";
-import { v_flex, h_flex } from "gpui-base";
+import { v_flex, h_flex, ScrollHandle } from "gpui-base";
 import { exec, readTextFile, watchFolder, window, focused, home, checking, props, closeOverlay, run, theme } from "herdr";
 import { loadRepo, loadWorkers, loadBriefs, loadQueue, loadQuota, loadMachine, quotaTone, workerState } from "./data.js";
 
@@ -31,6 +31,8 @@ export default class SpaceBoard extends View {
     this.queue = fresh([]);
     this.machine = fresh(null);
     this.quota = fresh([]);
+    this.scroll = ScrollHandle.new();
+    this.rowIndex = {}; // worker address -> its child index in the scroll area
     this.armed = null; // the worker Enter was pressed on, opened when the key is released
     this.selected = null; // address of the worker row the keyboard is on
     this.tasks = [];
@@ -204,6 +206,8 @@ export default class SpaceBoard extends View {
     if (!rows.length) return;
     const i = Math.max(0, rows.findIndex((w) => w.address === this.current()?.address));
     this.selected = rows[Math.min(rows.length - 1, Math.max(0, i + step))].address;
+    const at = this.rowIndex[this.selected];
+    if (at != null) this.scroll.scroll_to_item(at);
     cx.notify();
   }
 
@@ -253,8 +257,10 @@ export default class SpaceBoard extends View {
     return null;
   }
 
-  section(t, name, body) {
-    return v_flex().gap(6).py(8).child(this.label(t, name)).children(body);
+  // A section is its label and rows as direct children of the scroll area (so a row can be scrolled to),
+  // with a divider before every section but the first.
+  section(t, name, body, first) {
+    return [...(first ? [] : [this.divider(t).mt(4)]), this.label(t, name), ...body];
   }
 
   briefBlock(t, b) {
@@ -334,29 +340,30 @@ export default class SpaceBoard extends View {
   render(cx) {
     if (visible() && !this.tasks.length) this.start(cx);
     const t = theme();
-    const body = [];
+    const kids = [];
 
     const briefNote = this.stateNote(t, this.briefs, "No live worker has a brief");
-    body.push(this.section(t, SECTIONS[0], briefNote ? [briefNote] : this.briefs.rows.map((b) => this.briefBlock(t, b))));
+    kids.push(...this.section(t, SECTIONS[0], briefNote ? [briefNote] : this.briefs.rows.map((b) => this.briefBlock(t, b)), true));
 
     const workerNote = this.stateNote(t, this.workers, "No workers in this repo");
-    body.push(this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address))));
+    const head = kids.length + 2; // the divider and label come before the first worker row
+    kids.push(...this.section(t, SECTIONS[1], workerNote ? [workerNote] : this.workers.rows.map((w) => this.workerRow(t, w, w.address === this.current()?.address))));
+    this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
-    body.push(this.section(t, SECTIONS[2], queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q))));
+    kids.push(...this.section(t, SECTIONS[2], queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q))));
 
     const machineNote = this.stateNote(t, this.machine, "No machine data");
     const quotaNote = this.stateNote(t, this.quota, "No quota data");
-    body.push(this.section(t, SECTIONS[3], [
+    kids.push(...this.section(t, SECTIONS[3], [
       ...(machineNote ? [machineNote] : this.machineRows(t)),
       ...(quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p))),
     ]));
 
-    const spaced = body.flatMap((s, i) => (i ? [this.divider(t), s] : [s]));
     return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_key_up((e, cx) => this.keyUp(e, cx))
-      .child(div().id("space-board-scroll").flex_1().overflow_y_scrollbar().children(spaced));
+      .child(v_flex().id("space-board-scroll").flex_1().gap(6).py(8).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
   }
 }
