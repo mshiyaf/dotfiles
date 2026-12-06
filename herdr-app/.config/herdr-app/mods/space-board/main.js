@@ -271,9 +271,9 @@ export function statusAge(statusMs, now = Date.now()) {
 export async function loadWorkers({ exec, space }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
-  if (output === null) return { workers: [], counts: null, errors };
+  if (output === null) return { workers: [], allWorkers: [], counts: null, errors };
   const listing = readHcListing(output);
-  if (listing === null) return { workers: [], counts: null, errors: ["hc ls: invalid terminal listing"] };
+  if (listing === null) return { workers: [], allWorkers: [], counts: null, errors: ["hc ls: invalid terminal listing"] };
 
   // The listing omits parent and labels, so every live terminal needs its detail for the total.
   const rows = await Promise.all(listing.map(async (terminal) => {
@@ -297,7 +297,7 @@ export async function loadWorkers({ exec, space }) {
     total: all.length,
     workingTotal: all.filter(working).length,
   };
-  return { workers, counts, errors };
+  return { workers, allWorkers: all, counts, errors };
 }
 
 export async function loadBriefs({ readText, repo, names = [] }) {
@@ -321,18 +321,31 @@ function localDate(date = new Date()) {
   return `${date.getFullYear()}-${month}-${day}`;
 }
 
+function worksIn(worker, path) {
+  return !!path && [worker.foregroundCwd, worker.cwd]
+    .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
+}
+
+export function queuedBriefs(briefs, workers, main, worktrees, space) {
+  const paths = [main, ...worktrees.map(({ path }) => path)].filter(Boolean);
+  const staffed = new Set(workers
+    .filter((worker) => (space && worker.space === space) || paths.some((path) => worksIn(worker, path)))
+    .map(({ brief }) => brief));
+  return briefs.filter((brief) => !brief.hasResult && !brief.merged && !staffed.has(brief.name))
+    .map(({ name }) => name);
+}
+
 export function mergeQueueState(row, workers) {
   if (row.merged) return row.mergedSha ? `merged · ${row.mergedSha}` : "merged";
   if (row.review === "FIX FIRST") return "review: FIX FIRST";
   if (row.review === "MERGE") return "ready";
-  const occupants = workers.filter((worker) => [worker.foregroundCwd, worker.cwd]
-    .some((cwd) => cwd === row.path || cwd?.startsWith(`${row.path}/`)));
+  const occupants = workers.filter((worker) => worksIn(worker, row.path));
   return occupants.length && occupants.every(isReviewer) ? "read-only" : "working";
 }
 
 export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const errors = [];
-  if (!repo?.main) return { queue: [], errors };
+  if (!repo?.main) return { queue: [], briefs: [], worktrees: [], errors };
   const options = { cwd: repo.main };
   const [output, files] = await Promise.all([
     commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], options),
@@ -356,7 +369,8 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
     const review = reviewVerdict(report ?? "") ?? briefReviewVerdict(catalog.get(worktree.task).text ?? "");
     return { ...worktree, review };
   }));
-  return { queue: [...merged, ...rows], errors };
+  const briefs = [...catalog.values()].map(({ brief }) => brief).filter(Boolean);
+  return { queue: [...merged, ...rows], briefs, worktrees, errors };
 }
 
 export async function loadQuota({ exec }) {
@@ -368,6 +382,12 @@ export async function loadQuota({ exec }) {
   const pools = readPools(output);
   if (pools === null) errors.push("ai-usage: invalid quota listing");
   return { pools: pools ?? [], errors };
+}
+
+export function workerRoom({ availableMb, load1, cpus }) {
+  if (![availableMb, load1, cpus].every(Number.isFinite) || cpus <= 0) return null;
+  if (load1 >= cpus) return 0;
+  return Math.max(0, Math.floor((availableMb - 2 * 1024) / (1.5 * 1024)));
 }
 
 export async function loadMachine({ exec }) {
@@ -388,7 +408,7 @@ export async function loadMachine({ exec }) {
 
 // ---- View ----
 
-const SECTIONS = ["Brief", "Workers", "Merge queue", "Machine and quota"];
+const SECTIONS = ["Brief", "Workers", "Merge queue"];
 
 // ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
 // Module scope: the last good answer outlives a hide and restore (and a reopened board).
@@ -426,8 +446,10 @@ export default class SpaceBoard extends View {
     this.workers = fresh([]);
     this.workerCounts = null;
     this.workerSpace = null;
+    this.allWorkers = [];
     this.briefs = fresh([]);
     this.queue = fresh([]);
+    this.queueData = null;
     this.machine = fresh(null);
     this.quota = fresh([]);
     this.scroll = ScrollHandle.new();
@@ -499,8 +521,10 @@ export default class SpaceBoard extends View {
     this.workers = fresh([]);
     this.workerCounts = null;
     this.workerSpace = null;
+    this.allWorkers = [];
     this.briefs = fresh([]);
     this.queue = fresh([]);
+    this.queueData = null;
     this.briefNames = null;
     this.selected = null;
   }
@@ -528,6 +552,7 @@ export default class SpaceBoard extends View {
       const w = await loadWorkers({ exec, space });
       if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
       this.workerCounts = w.counts;
+      this.allWorkers = w.allWorkers;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
       const names = [...new Set(w.workers.map((x) => x.brief).filter(Boolean))].sort();
@@ -558,6 +583,7 @@ export default class SpaceBoard extends View {
       if (!this.polling(runId) || repo !== this.repo) return;
       const q = await loadQueue({ exec, readText: readTextFile, repo });
       if (!this.polling(runId) || repo !== this.repo) return;
+      this.queueData = q;
       this.setSection("queue", q.queue, q.errors);
       cx.notify();
     });
@@ -739,7 +765,7 @@ export default class SpaceBoard extends View {
   }
 
   queueRow(t, q) {
-    const state = mergeQueueState(q, this.workers.rows);
+    const state = mergeQueueState(q, this.allWorkers);
     const color = q.merged || state === "ready" ? t.ansi2
       : state === "review: FIX FIRST" ? t.blocked : state === "working" ? t.working : t.dim;
     return h_flex().gap(6).items_center().py(2)
@@ -763,14 +789,28 @@ export default class SpaceBoard extends View {
       .child(this.bar(t, p.used ?? 0, tone));
   }
 
+  barRow(t, label, pct, value, tone = "grey") {
+    return h_flex().gap(10).items_center().py(2)
+      .child(div().w(94).flex_none().truncate().child(label))
+      .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
+      .child(this.note(t, value, t.muted).w(80).flex_none().text_right());
+  }
+
   machineRows(t) {
     const m = this.machine.rows;
-    const avail = m.availableMb;
-    const cpus = m.cpus;
-    const perCpu = cpus && m.load1 != null ? m.load1 / cpus : null;
+    const available = m?.availableMb;
+    const memoryUsed = m?.totalMb > 0 && available != null ? 100 * (1 - available / m.totalMb) : 0;
+    const loadPerCpu = m?.cpus && m.load1 != null ? 100 * m.load1 / m.cpus : 0;
+    const load = m?.load1 != null && m.cpus ? `${m.load1.toFixed(1)} / ${m.cpus}` : "–";
+    const backlog = this.queueData && this.workerCounts && !this.queueData.errors.length
+      ? queuedBriefs(this.queueData.briefs, this.allWorkers, this.repo?.main, this.queueData.worktrees, this.workerSpace)
+      : null;
     return [
-      h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Available memory")).child(div().text_size(11).child(avail == null ? "-" : gb(avail))),
-      h_flex().justify_between().child(div().text_size(11).text_color(t.muted).child("Load per CPU")).child(div().text_size(11).child(perCpu == null ? "-" : perCpu.toFixed(2))),
+      this.barRow(t, "Memory", memoryUsed, available == null ? "–" : `${gb(available)} free`),
+      this.barRow(t, "Load", loadPerCpu, load),
+      h_flex().gap(10).items_start().justify_between().py(2)
+        .child(div().child("Queue"))
+        .child(this.note(t, backlog?.join(", ") || (backlog ? "none" : "–"), t.muted).min_w(0).text_right()),
     ];
   }
 
@@ -797,11 +837,12 @@ export default class SpaceBoard extends View {
     kids.push(...this.section(t, SECTIONS[2], queueRows, false, "asks you only if critical"));
 
     const machineNote = this.stateNote(t, this.machine, "No machine data");
+    const room = this.machine.rows && workerRoom(this.machine.rows);
+    kids.push(...this.section(t, "Machine", [...(machineNote ? [machineNote] : []), ...this.machineRows(t)],
+      false, room == null ? null : `room for ${room} more`));
+
     const quotaNote = this.stateNote(t, this.quota, "No quota data");
-    kids.push(...this.section(t, SECTIONS[3], [
-      ...(machineNote ? [machineNote] : this.machineRows(t)),
-      ...(quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p))),
-    ]));
+    kids.push(...this.section(t, "Quota", quotaNote ? [quotaNote] : this.quota.rows.map((p) => this.poolRow(t, p))));
 
     return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)

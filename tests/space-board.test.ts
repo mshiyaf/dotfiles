@@ -64,6 +64,28 @@ describe("space board worker and resource parsers", () => {
     expect(data.workerState("toString")).toBe("idle");
   });
 
+  test("reserves 2 GB of memory and stops admitting workers at CPU capacity", () => {
+    const machine = { availableMb: 5 * 1024, load1: 1.1, cpus: 16 };
+    expect(data.workerRoom(machine)).toBe(2);
+    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb - 1 })).toBe(1);
+    expect(data.workerRoom({ ...machine, availableMb: 1 * 1024 })).toBe(0);
+    expect(data.workerRoom({ ...machine, load1: 16 })).toBe(0);
+    expect(data.workerRoom({ ...machine, cpus: null })).toBeNull();
+  });
+
+  test("queues only briefs awaiting a live worker, result, and merge", () => {
+    const briefs = ["todo", "elsewhere", "live", "in-other-space", "result", "merged"].map((name) => ({
+      name, hasResult: name === "result", merged: name === "merged",
+    }));
+    const worktrees = [{ path: "/worktrees/current/other" }];
+    const workers = [
+      { brief: "live", space: "sp1" },
+      { brief: "elsewhere", space: "sp2", cwd: "/some/other/repo" },
+      { brief: "in-other-space", space: "sp3", cwd: "/worktrees/current/other/src" },
+    ];
+    expect(data.queuedBriefs(briefs, workers, "/repo", worktrees, "sp1")).toEqual(["todo", "elsewhere"]);
+  });
+
   test("reads usable memory in MiB and the one-minute load", () => {
     expect(data.parseMeminfo("MemTotal:  32768000 kB\nMemFree: 123 kB\nMemAvailable:  1024000 kB\n")).toEqual({
       totalMb: 32000, availableMb: 1000,
@@ -288,11 +310,11 @@ describe("space board loaders", () => {
   test("returns an empty worker list and an error when hc fails or returns malformed JSON", async () => {
     const failed = stubExec(() => ({ code: 1, stdout: "", stderr: "core unavailable" }));
     expect(await data.loadWorkers({ exec: failed.exec, space: "sp1" })).toEqual({
-      workers: [], counts: null, errors: [expect.stringContaining("core unavailable")],
+      workers: [], allWorkers: [], counts: null, errors: [expect.stringContaining("core unavailable")],
     });
     const malformed = stubExec(() => "invalid JSON");
     expect(await data.loadWorkers({ exec: malformed.exec, space: "sp1" })).toEqual({
-      workers: [], counts: null, errors: [expect.stringContaining("hc ls")],
+      workers: [], allWorkers: [], counts: null, errors: [expect.stringContaining("hc ls")],
     });
   });
 
@@ -308,6 +330,7 @@ describe("space board loaders", () => {
     });
     expect(await data.loadWorkers({ exec, space: "sp1" })).toEqual({
       workers: [],
+      allWorkers: [],
       counts: null,
       errors: [expect.stringContaining(error)],
     });
