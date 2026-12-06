@@ -31,6 +31,7 @@ export default class SpaceBoard extends View {
     this.queue = fresh([]);
     this.machine = fresh(null);
     this.quota = fresh([]);
+    this.armed = null; // the worker Enter was pressed on, opened when the key is released
     this.selected = null; // address of the worker row the keyboard is on
     this.tasks = [];
     this.watch = null;
@@ -191,8 +192,17 @@ export default class SpaceBoard extends View {
     cx.stop_propagation();
     if (e.is_held) return;
     if (step) return this.move(step, cx);
-    if (e.key === "enter") return this.open(this.current()?.address);
+    // Enter acts on release, so the key is up before the terminal takes the keyboard.
+    if (e.key === "enter") { this.armed = this.current()?.address ?? null; return; }
     this.hide();
+  }
+
+  keyUp(e, cx) {
+    if (e.key !== "enter") return;
+    cx.stop_propagation();
+    const address = this.armed;
+    this.armed = null;
+    this.open(address);
   }
 
   hide() {
@@ -323,6 +333,7 @@ export default class SpaceBoard extends View {
     return v_flex().id("space-board").size_full().bg(t.surface).px(10).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
+      .on_key_up((e, cx) => this.keyUp(e, cx))
       .child(div().id("space-board-scroll").flex_1().overflow_y_scrollbar().children(spaced));
   }
 }
