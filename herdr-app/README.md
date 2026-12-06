@@ -33,12 +33,15 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 | `Ctrl+Shift+R` | `agent-resume` | Brings back agents that a reboot or core restart took from their terminals. |
 | `Ctrl+Shift+D` (or `Ctrl+B o`) | `agent-deck-overview` | A full-window board of agents by state, plus every terminal with its last lines. |
 | `Ctrl+Shift+A` (or `Ctrl+B a`) | `space-board` | Toggles the 340 px board column beside the terminals in the Workspace layout. Focus the Board header or use pane navigation, then press `j`/`k` or the arrow keys to move, `Enter` to open the worker's terminal, and `Esc` to hide the board. |
+| `Ctrl+Shift+U` (or `Ctrl+B u`) | `worker-strip` | Toggles the worker tabs and terminal preview beneath the terminal area in the Workspace layout. |
 
 - `Ctrl+B` waits for a second key, so press it twice for tmux or Claude Code's "run in background".
 - `Ctrl+B ;` (`last-pane` mod) jumps between the panes you press it in, since Herdr has no last-pane command.
   The first press in a new pair of panes only remembers where you are.
 - `float-space` opens with the keyboard in its header: `c` new terminal, `n`/`p` switch, `x` end, `z` size, `m` notes, `Esc` hide.
   Click a terminal to type in it, because commands can't focus a terminal in an overlay.
+- Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to open the worker in a split or focus its existing pane, and `Esc` to hide the strip.
+  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for the worker tabs and `hc read <terminal> --lines 6` for the selected worker's preview.
 - `agent-resume` learns sessions from hooks.
   Claude's hook is in `agents/.claude/settings.json`.
   Codex and Antigravity keep theirs in machine-local files, so add them with `python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py install-hooks`.
