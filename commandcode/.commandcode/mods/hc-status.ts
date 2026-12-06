@@ -44,15 +44,17 @@ export function createStatusReporter() {
       case "run_end":
         pending = { permission: 0, question: 0 };
         switch (event.result.stopReason) {
-          case "end_turn":
-          case "stop_hook":
-            state = "done";
+          case "run_error":
+          case "max_tokens":
+          case "refusal":
+          case "max_turns":
+            state = "error";
             break;
           case "interrupted":
             state = "idle";
             break;
           default:
-            state = "error";
+            state = "done";
         }
         break;
     }
