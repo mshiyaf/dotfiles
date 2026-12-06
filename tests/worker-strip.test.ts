@@ -117,6 +117,10 @@ describe("worker preview", () => {
       .toBe("codex personal · turn 3 · dotfiles");
     expect(strip.workerPlace("/home/me/.herdr/worktrees/repo/launcher-core/src/lib")).toBe("wt/launcher-core");
     expect(strip.workerPlace("/home/me/.herdr/worktrees/repo")).toBe("repo");
+    // A repo named "worktrees" must not move the worktree root.
+    expect(strip.workerPlace("/home/me/.herdr/worktrees/worktrees/strip-preview/")).toBe("wt/strip-preview");
+    expect(strip.workerPlace("/home/me/.herdr/worktrees/worktrees/strip-preview/src/lib")).toBe("wt/strip-preview");
+    expect(strip.workerPlace("C:\\Users\\me\\.herdr\\worktrees\\worktrees\\ui-check\\src")).toBe("wt/ui-check");
   });
 
   test("strips control sequences and numbers the last six lines, keeping a prompt intact", async () => {

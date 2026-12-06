@@ -121,7 +121,10 @@ export function workerPool(pool) {
 // subfolders included), else just the folder name, since the main checkout is not a worktree.
 export function workerPlace(cwd) {
   const parts = String(cwd ?? "").split(/[/\\]+/).filter(Boolean);
-  const at = parts.lastIndexOf("worktrees");
+  // Anchor on Herdr's own .herdr/worktrees, else the first "worktrees", so a repo or task that is
+  // itself named "worktrees" cannot move the root.
+  const herdr = parts.findIndex((part, i) => part === ".herdr" && parts[i + 1] === "worktrees");
+  const at = herdr >= 0 ? herdr + 1 : parts.indexOf("worktrees");
   if (at >= 0 && parts.length > at + 2) return "wt/" + parts[at + 2];
   return parts.at(-1) ?? null;
 }
