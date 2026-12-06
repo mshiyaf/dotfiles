@@ -130,12 +130,16 @@ export function stripAnsi(text) {
     // OSC supports BEL or ST. Other control strings terminate with ST.
     .replace(/(?:\x1b\]|\x9d)[\s\S]*?(?:\x07|\x1b\\|\x9c)/g, "")
     .replace(/(?:\x1b[P_X^]|[\x90\x98\x9e\x9f])[\s\S]*?(?:\x1b\\|\x9c)/g, "")
-    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x7f-\x9f]/g, "");
+    .replace(/(?:\x1b\[|\x9b)[0-?]*[ -/]*[@-~]|\x1b[ -/]*[0-~]|[\x7f-\x9f]/g, "")
+    .replace(/\r\n/g, "\n")
+    // A lone carriage return starts a new update on the same output line.
+    .replace(/(^|\n)[^\n]*\r/g, "$1")
+    .replace(/[\x00-\x08\x0b-\x1f]/g, "");
 }
 
 export function previewLines(text) {
   const output = stripAnsi(text).trimEnd();
-  return output ? output.split(/\r?\n/).slice(-PREVIEW_LINES)
+  return output ? output.split("\n").slice(-PREVIEW_LINES)
     .map((line, index) => ({ number: index + 1, text: line })) : [];
 }
 

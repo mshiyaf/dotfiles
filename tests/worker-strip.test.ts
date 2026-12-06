@@ -132,6 +132,16 @@ describe("worker preview", () => {
     expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "6"], { timeout: 2500 });
   });
 
+  test("keeps the last progress update and strips stray terminal controls", () => {
+    const output = "Waiting\r\n\x1b[2K0%\r50%\r\x1b[32m100%\x1b[0m\tcomplete\b\x07\x00\x0b\x0c\x1f\r\nNext";
+    expect(strip.stripAnsi(output)).toBe("Waiting\n100%\tcomplete\nNext");
+    expect(strip.previewLines(output)).toEqual([
+      { number: 1, text: "Waiting" },
+      { number: 2, text: "100%\tcomplete" },
+      { number: 3, text: "Next" },
+    ]);
+  });
+
   test("distinguishes an empty preview from a failed read", async () => {
     expect(strip.previewLines("\x1b[0m\n  \n")).toEqual([]);
     expect(await strip.loadPreview(async () => ({ code: 1, stderr: "gone", stdout: "" }), "t2"))
