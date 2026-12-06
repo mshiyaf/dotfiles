@@ -423,7 +423,9 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
     .map(({ brief }) => ({ task: brief.name, merged: true, mergedSha: brief.mergedSha }));
   const rows = await Promise.all(worktrees.filter(({ task }) => !catalog.get(task).brief?.merged).map(async (worktree) => {
     const report = await briefText(readText, errors, repo.main, `${worktree.task}.review.md`);
-    const review = reviewVerdict(report ?? "") ?? briefReviewVerdict(catalog.get(worktree.task).text ?? "");
+    // The coordinator records each review round in the brief after reading the report, so the
+    // brief's last round wins; a .review.md report only counts while the brief has no round yet.
+    const review = briefReviewVerdict(catalog.get(worktree.task).text ?? "") ?? reviewVerdict(report ?? "");
     return { ...worktree, review };
   }));
   const briefs = [...catalog.values()].map(({ brief }) => brief).filter(Boolean);

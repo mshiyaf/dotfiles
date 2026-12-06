@@ -449,8 +449,8 @@ describe("space board loaders", () => {
     expect(result.errors).toEqual([expect.stringContaining("missing.md"), expect.stringContaining("read denied")]);
   });
 
-  test("keeps today's merges after removal and maps review reports to queue states", async () => {
-    const tasks = ["old-merge", "review-file", "brief-review", "reader", "occupied", "unreviewed"];
+  test("keeps today's merges after removal and prefers the brief's last review round over a report", async () => {
+    const tasks = ["old-merge", "review-file", "report-only", "brief-review", "reader", "occupied", "unreviewed"];
     const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
       `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
     ))].join("\n\n");
@@ -459,14 +459,17 @@ describe("space board loaders", () => {
       if (command === "git" && args.join(" ") === "worktree list --porcelain -z") {
         return worktrees.replaceAll("\n", "\0") + "\0\0";
       }
-      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0brief-review.md\0review-file.review.md\0";
+      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0report-only.md\0brief-review.md\0review-file.review.md\0report-only.review.md\0";
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
     const files = {
       "old-merge.md": "## Merged\nFast-forwarded into main at abc1234 on 2026-12-05.",
       "today-merge.md": "## Merged\nFast-forwarded into main as a41c9e22 on 2026-12-06 (review ffffff1).",
       "review-file.md": "## Review round 1: MERGE",
+      // A stale round 1 report: the brief's later round says MERGE, so the brief wins.
       "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
+      "report-only.md": "## Acceptance\n- [x] 1. Done.",
+      "report-only.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
       "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE\n```md\n## Review round 3: FIX FIRST\n```",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;
@@ -478,7 +481,8 @@ describe("space board loaders", () => {
     expect(result.errors).toEqual([]);
     expect(result.queue.map((row) => [row.task, data.mergeQueueState(row, workers)])).toEqual([
       ["today-merge", "merged · a41c9e2"],
-      ["review-file", "review: FIX FIRST"],
+      ["review-file", "ready"],
+      ["report-only", "review: FIX FIRST"],
       ["brief-review", "ready"],
       ["reader", "read-only"],
       ["occupied", "working"],
