@@ -725,6 +725,9 @@ HC_AGENTS = {
     "claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
     "gemini", "gemini-cli", "kimi", "kimi-code",
 }
+# hc reports the current foreground program as the agent, and keeps the last status
+# after a nested agent exits back to a shell, so a shell is never an agent.
+HC_SHELLS = {"sh", "bash", "zsh", "fish", "dash", "ash", "ksh", "csh", "tcsh", "nu", "nushell", "elvish", "xonsh", "pwsh", "powershell"}
 HC_STATUS = {"working": "working", "blocked": "blocked", "idle": "idle", "done": "done", "error": "error"}
 SESSION_ORDER = {"blocked": 0, "error": 1, "working": 2, "idle": 3, "done": 4}
 
@@ -771,6 +774,8 @@ def hc_sessions() -> list:
         address, agent, status = row.get("address"), row.get("agent"), row.get("status")
         if not isinstance(address, str) or not address or not isinstance(agent, str) or not agent:
             continue
+        if agent in HC_SHELLS:
+            continue
         agent = HC_AGENT_ALIASES.get(agent, agent)
         status = HC_STATUS.get(status) if isinstance(status, str) else None
         # Status reports identify agents beyond the known CLI names.
@@ -796,6 +801,8 @@ def hc_sessions() -> list:
         if detail.get("state") == "finished":
             continue
         foreground = detail.get("foreground")
+        if isinstance(foreground, dict) and foreground.get("name") in HC_SHELLS:
+            continue
         cwd = foreground.get("cwd") if isinstance(foreground, dict) else None
         if not isinstance(cwd, str) or not cwd:
             cwd = row.get("cwd")

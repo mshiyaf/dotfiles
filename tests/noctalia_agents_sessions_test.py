@@ -67,6 +67,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             terminal("remote/t5", "agy", "error"),
             terminal("t6", "opencode", "idle"),
             terminal("t7", "zsh"),
+            terminal("t11", "bash", "done"),
             terminal("t8", "codex", "done", state="finished"),
             terminal("t9", "make"),
             terminal("t10", "new-agent", "working"),
@@ -100,8 +101,19 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         })
         self.assertNotIn("brief", sessions[1])
         self.assertNotIn("pool", sessions[1])
-        for address in ("t7", "t8", "t9"):
+        for address in ("t7", "t8", "t9", "t11"):
             self.assertNotIn(["hc", "get", address], self.calls())
+
+    def test_shell_with_stale_status_is_not_an_agent(self):
+        self.stub({
+            "hc ls --json": {"terminals": [
+                {"address": "t1", "agent": "zsh", "state": "live", "status": "done", "cwd": "/w"},
+                {"address": "t2", "agent": "claude-code", "state": "live", "status": "working", "cwd": "/w"},
+            ]},
+            "hc get t1": {"state": "live", "foreground": {"name": "zsh", "cwd": "/w"}},
+            "hc get t2": {"state": "live", "foreground": {"name": "zsh", "cwd": "/w"}},
+        }, commands=("hc", "herdr-app"))
+        self.assertEqual([s["address"] for s in USAGE.hc_sessions()], [])
 
     def test_missing_hc_is_empty(self):
         self.assertEqual(USAGE.hc_sessions(), [])
