@@ -61,7 +61,8 @@ role agents.
 It uses the shared skills and the native `coder`, `explore`, and `plan` subagents instead;
 workflows that require explicit K2.7 or K3 routing select that model explicitly in the launch command.
 
-Run `make agents-sync` after editing an OpenCode agent, `agents/models.json`, or the canonical skill set.
+Run `make agents-sync` after editing a role prompt in `agents/roles/`, `agents/models.json`, or the canonical skill set in `agents/skills/`.
+OpenCode reads the same role prompts through `{file:...}` entries in `opencode/.config/opencode/opencode.json`, which also holds its per-role permissions.
 Run `agents-sync --check` in verification to fail if generated files are stale.
 The sync also creates one directory symlink per shared user skill under `~/.agents/skills/` because Codex follows symlinked skill folders but not Stow's per-file links.
 It excludes `.system`, which Codex supplies separately as bundled skills.
@@ -95,7 +96,7 @@ Workers never push, so every agent's guard asks or denies every spelling of `git
   `ai-launch` links `hooks.json` into `codex-<account>` folders so Work workers get it.
   `default.rules` still prompts for `git push` and value-less global options as a second layer, but prefix rules cannot match an option value, so `git -C <dir> push` is caught only by the hook.
   Restowing must replace the real `~/.codex/hooks.json` with the tracked symlink.
-- Command Code: `push-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `AGENT_WORKER=1` (Gate fixes); interactive sessions are not guarded.
+- Command Code: `push-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `AGENT_WORKER=1` (hc workers); interactive sessions are not guarded.
 - OpenCode: the build agent asks for `git push` plus patterns for `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--no-pager`, `-P`, `--paginate` and a path-qualified git; `bash -c` falls to the catch-all ask.
 - Git-level backstop: every Herdr worker template starts its agent with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0=`, so any `git push` a worker manages to run fails while fetch still works; the coordinator session is not covered.
 - Amp: `gitSubcommand` in the workflow guardrails plugin parses global options and blocks `bash -c` and `bash -lc` wrappers.
@@ -148,6 +149,16 @@ make agents-sync && make stow
 
 # Existing machine after pulling changes: refresh the active package set.
 make agents-sync && make restow
+```
+
+When a pull moves or removes files inside a package, unstow that package before pulling so Stow can still find the old links, then restow after.
+For example, the move of shared skills to `agents/skills/` and roles to `agents/roles/` needs:
+
+```bash
+make unstow PKG="agents opencode"   # before pulling
+git pull
+make agents-sync && make restow     # after pulling
+find ~/.config/opencode -xtype l    # should print nothing
 ```
 
 `make stow` creates missing links.
