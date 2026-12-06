@@ -53,6 +53,7 @@ export function parseHcGet(json) {
     status: row.status?.state ?? null,
     msg: row.status?.msg ?? null,
     foreground: row.foreground?.name ?? null,
+    foregroundCwd: row.foreground?.cwd ?? null,
   };
 }
 
@@ -102,16 +103,27 @@ export function parseBrief(markdown, name) {
   const completed = new Set();
   let section = "";
   let merged = false;
+  let mergedDate = null;
+  let mergedSha = null;
   let hasResult = false;
 
   for (const line of briefLines(markdown)) {
     const heading = line.match(BRIEF_HEADING);
     if (heading) {
       section = heading[1] === "##" ? heading[2] : "";
-      if (section === "Merged") merged = true;
+      if (/^Merged\b/.test(section)) {
+        merged = true;
+        const meta = section.slice("Merged".length);
+        mergedDate ??= meta.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] ?? null;
+        mergedSha ??= meta.replace(/\b\d{4}-\d{2}-\d{2}\b/g, "").match(/\b[0-9a-f]{7,40}\b/i)?.[0].slice(0, 7) ?? null;
+      }
       continue;
     }
 
+    if (/^Merged\b/.test(section) && /^\s*(?:Merged|Fast-forwarded)\b/i.test(line)) {
+      mergedDate ??= line.match(/\b\d{4}-\d{2}-\d{2}\b/)?.[0] ?? null;
+      mergedSha ??= line.match(/\b(?:as|at)\s+`?([0-9a-f]{7,40})\b/i)?.[1].slice(0, 7) ?? null;
+    }
     if (/^Result\b/.test(section) && line.trim()) hasResult = true;
     if (section === "Progress" && line.trim()) {
       const entry = line.trim().replace(/^[-*+]\s+/, "");
@@ -137,7 +149,7 @@ export function parseBrief(markdown, name) {
     item.done ||= completed.has(item.n);
   }
 
-  return { name, items, progress, merged, hasResult };
+  return { name, items, progress, merged, mergedDate, mergedSha, hasResult };
 }
 
 export function reviewVerdict(text) {
@@ -303,37 +315,48 @@ export async function loadBriefs({ readText, repo, names = [] }) {
   return { briefs, errors };
 }
 
-export async function loadQueue({ exec, readText, repo }) {
+function localDate(date = new Date()) {
+  const month = String(date.getMonth() + 1).padStart(2, "0");
+  const day = String(date.getDate()).padStart(2, "0");
+  return `${date.getFullYear()}-${month}-${day}`;
+}
+
+export function mergeQueueState(row, workers) {
+  if (row.merged) return row.mergedSha ? `merged · ${row.mergedSha}` : "merged";
+  if (row.review === "FIX FIRST") return "review: FIX FIRST";
+  if (row.review === "MERGE") return "ready";
+  const occupants = workers.filter((worker) => [worker.foregroundCwd, worker.cwd]
+    .some((cwd) => cwd === row.path || cwd?.startsWith(`${row.path}/`)));
+  return occupants.length && occupants.every(isReviewer) ? "read-only" : "working";
+}
+
+export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const errors = [];
   if (!repo?.main) return { queue: [], errors };
-  const output = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: repo.main });
-  if (output === null) return { queue: [], errors };
-  const worktrees = parseWorktrees(output, repo.main);
-  if (!worktrees.length) return { queue: [], errors };
-
-  const baseRefs = ["refs/heads/main", "refs/heads/master"];
-  const refs = await commandOutput(exec, errors, "git", ["for-each-ref", "--format=%(refname)", ...baseRefs], { cwd: repo.main });
-  const availableRefs = (refs ?? "").split(/\r?\n/);
-  const baseRef = baseRefs.find((ref) => availableRefs.includes(ref));
-
-  const rows = await Promise.all(worktrees.map(async (worktree) => {
-    const { task, path } = worktree;
-    const brief = await briefText(readText, errors, repo.main, `${task}.md`);
-    if (brief !== null && parseBrief(brief, task).merged) return null;
-
-    const [counts, status, report] = await Promise.all([
-      baseRef ? commandOutput(exec, errors, "git", ["rev-list", "--count", `${baseRef}..HEAD`], { cwd: path }) : null,
-      commandOutput(exec, errors, "git", ["--no-optional-locks", "status", "--porcelain", "--untracked-files=normal"], { cwd: path }),
-      briefText(readText, errors, repo.main, `${task}.review.md`),
-    ]);
-    const ahead = nonnegativeInteger(counts?.trim());
-    if (counts !== null && ahead === null) errors.push(`git rev-list (${path}): invalid commit count`);
-    const dirty = status === null ? null : status.length > 0;
-    const review = reviewVerdict(report ?? "") ?? briefReviewVerdict(brief ?? "");
-    return { ...worktree, ahead, dirty, review };
+  const options = { cwd: repo.main };
+  const [output, files] = await Promise.all([
+    commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], options),
+    // N lets a repo without any briefs expand to zero files.
+    commandOutput(exec, errors, "zsh", ["-fc", 'for file in .agents/briefs/*.md(N.); do printf "%s\\0" "${file:t}"; done'], options),
+  ]);
+  const worktrees = parseWorktrees(output ?? "", repo.main);
+  const names = new Set([
+    ...(files ?? "").split("\0").filter((name) => name.endsWith(".md") && !name.endsWith(".review.md")).map((name) => name.slice(0, -3)),
+    ...worktrees.map(({ task }) => task),
+  ]);
+  const catalog = new Map(await Promise.all([...names].map(async (name) => {
+    const text = await briefText(readText, errors, repo.main, `${name}.md`);
+    return [name, { text, brief: text === null ? null : parseBrief(text, name) }];
+  })));
+  const merged = [...catalog.values()]
+    .filter(({ brief }) => brief?.mergedDate === today)
+    .map(({ brief }) => ({ task: brief.name, merged: true, mergedSha: brief.mergedSha }));
+  const rows = await Promise.all(worktrees.filter(({ task }) => !catalog.get(task).brief?.merged).map(async (worktree) => {
+    const report = await briefText(readText, errors, repo.main, `${worktree.task}.review.md`);
+    const review = reviewVerdict(report ?? "") ?? briefReviewVerdict(catalog.get(worktree.task).text ?? "");
+    return { ...worktree, review };
   }));
-
-  return { queue: rows.filter(Boolean), errors };
+  return { queue: [...merged, ...rows], errors };
 }
 
 export async function loadQuota({ exec }) {
@@ -696,7 +719,8 @@ export default class SpaceBoard extends View {
   }
 
   workerRow(t, w, selected) {
-    const state = workerDisplayState(w);
+    const merged = w.status === "done" && this.queue.rows.some((row) => row.merged && row.task === w.brief);
+    const state = merged ? "merged" : workerDisplayState(w);
     const color = this.workerColor(t, state);
     const pool = workerPool(w.pool);
     return v_flex().id(`w-${w.address}`).gap(2).px(6).py(4).rounded(3)
@@ -714,18 +738,15 @@ export default class SpaceBoard extends View {
       .when(needsYou(w), (el) => el.child(this.note(t, "Enter to open", t.blocked).pl(15)));
   }
 
-  verdict(t, review) {
-    if (review === "MERGE") return div().text_size(11).text_color(t.ansi2).child("MERGE");
-    if (review === "FIX FIRST") return div().text_size(11).text_color(t.blocked).child("FIX FIRST");
-    return div().text_size(11).text_color(t.dim).child("no review");
-  }
-
   queueRow(t, q) {
-    return h_flex().gap(6).items_center()
-      .child(div().text_size(12).flex_1().truncate().child(q.task))
-      .child(div().text_size(11).text_color(t.muted).child(q.ahead == null ? "-" : `+${q.ahead}`))
-      .when(q.dirty, (el) => el.child(div().text_size(11).text_color(t.working).child("dirty")))
-      .child(this.verdict(t, q.review));
+    const state = mergeQueueState(q, this.workers.rows);
+    const color = q.merged || state === "ready" ? t.ansi2
+      : state === "review: FIX FIRST" ? t.blocked : state === "working" ? t.working : t.dim;
+    return h_flex().gap(6).items_center().py(2)
+      .child(h_flex().w(14).flex_none().items_center()
+        .child(q.merged ? div().text_color(color).child("✓") : div().size(7).rounded(4).bg(color)))
+      .child(div().flex_1().truncate().child(`wt/${q.task}`))
+      .child(this.note(t, state).flex_none());
   }
 
   bar(t, pct, tone) {
@@ -772,7 +793,8 @@ export default class SpaceBoard extends View {
     this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge");
-    kids.push(...this.section(t, SECTIONS[2], queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q))));
+    const queueRows = queueNote ? [queueNote] : this.queue.rows.map((q) => this.queueRow(t, q));
+    kids.push(...this.section(t, SECTIONS[2], queueRows, false, "asks you only if critical"));
 
     const machineNote = this.stateNote(t, this.machine, "No machine data");
     const quotaNote = this.stateNote(t, this.quota, "No quota data");

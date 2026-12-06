@@ -47,7 +47,7 @@ describe("space board worker and resource parsers", () => {
     }));
     expect(detail).toEqual({
       address: "t7", name: "check", parent: "t2", template: "reviewer-codex", statusMs: 1796570000000,
-      brief: "space-board-data", pool: "codex-personal", space: "sp123", status: "blocked", msg: "Approval required", foreground: "codex",
+      brief: "space-board-data", pool: "codex-personal", space: "sp123", status: "blocked", msg: "Approval required", foreground: "codex", foregroundCwd: "/home/dev/dotfiles",
     });
     expect(data.parseHcGet("invalid JSON")).toBeNull();
     expect(data.parseHcGet('{"address":"t7"}')).toMatchObject({
@@ -115,6 +115,8 @@ describe("space board brief parsers", () => {
       ],
       progress: ["Item 2: fc0ceed, unittest passes.", "Item 6: 6154e17, unittest passes."],
       merged: true,
+      mergedDate: null,
+      mergedSha: "25ecfd1",
       hasResult: true,
     });
   });
@@ -156,7 +158,7 @@ describe("space board brief parsers", () => {
         { n: 1, text: "Top-level task", done: false },
         { n: 2, text: "Real second task", done: true },
         { n: 3, text: "Review task", done: false },
-      ], progress: [], merged: false, hasResult: false,
+      ], progress: [], merged: false, mergedDate: null, mergedSha: null, hasResult: false,
     });
   });
 
@@ -323,56 +325,39 @@ describe("space board loaders", () => {
     expect(result.errors).toEqual([expect.stringContaining("missing.md"), expect.stringContaining("read denied")]);
   });
 
-  test("skips merged worktrees and uses the review report or brief heading", async () => {
-    const tasks = ["merged", "review-file", "brief-review", "unreviewed"];
+  test("keeps today's merges after removal and maps review reports to queue states", async () => {
+    const tasks = ["old-merge", "review-file", "brief-review", "reader", "unreviewed"];
     const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
       `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
     ))].join("\n\n");
-    const { exec, calls } = stubExec(({ command, args, cwd }) => {
-      if (command !== "git") throw new Error(`unexpected command: ${command}`);
-      if (args.join(" ") === "worktree list --porcelain -z" && cwd === repo.main) return worktrees.replaceAll("\n", "\0") + "\0\0";
-      if (args[0] === "for-each-ref" && cwd === repo.main) return "refs/heads/master\nrefs/heads/main\n";
-      if (cwd === `${worktreeRoot}/merged`) throw new Error("merged worktree was queried");
-      if (args.join(" ") === "rev-list --count refs/heads/main..HEAD") return "2\n";
-      if (args.includes("status")) return cwd?.endsWith("/review-file") ? "?? untracked.txt\n" : "";
+    const { exec } = stubExec(({ command, args, cwd }) => {
+      expect(cwd).toBe(repo.main);
+      if (command === "git" && args.join(" ") === "worktree list --porcelain -z") {
+        return worktrees.replaceAll("\n", "\0") + "\0\0";
+      }
+      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0brief-review.md\0review-file.review.md\0";
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
     const files = {
-      "merged.md": "## Merged\nFast-forwarded into main.",
+      "old-merge.md": "## Merged\nFast-forwarded into main at abc1234 on 2026-12-05.",
+      "today-merge.md": "## Merged\nFast-forwarded into main as a41c9e22 on 2026-12-06 (review ffffff1).",
       "review-file.md": "## Review round 1: MERGE",
       "review-file.review.md": "Verdict FIX FIRST, 0 BLOCKING.",
       "brief-review.md": "## Review round 1: FIX FIRST\n## Review round 2: MERGE\n```md\n## Review round 3: FIX FIRST\n```",
-      "unreviewed.md": "## Next\nReport a verdict of MERGE or FIX FIRST.",
     };
     const readText = async (path: string) => files[path.split("/").at(-1)!] ?? null;
-
-    expect(await data.loadQueue({ exec, readText, repo })).toEqual({
-      queue: [
-        { task: "review-file", branch: "feat/review-file", path: `${worktreeRoot}/review-file`, ahead: 2, dirty: true, review: "FIX FIRST" },
-        { task: "brief-review", branch: "feat/brief-review", path: `${worktreeRoot}/brief-review`, ahead: 2, dirty: false, review: "MERGE" },
-        { task: "unreviewed", branch: "feat/unreviewed", path: `${worktreeRoot}/unreviewed`, ahead: 2, dirty: false, review: null },
-      ],
-      errors: [],
-    });
-    expect(calls.some(({ cwd }) => cwd === `${worktreeRoot}/merged`)).toBe(false);
-  });
-
-  test.each([
-    { name: "master", refs: "refs/heads/master\n", ahead: 3 },
-    { name: "neither branch", refs: "refs/heads/main/experimental\n", ahead: null },
-  ])("counts ahead with $name available", async ({ refs, ahead }) => {
-    const path = `${worktreeRoot}/feature`;
-    const { exec, calls } = stubExec(({ args }) => {
-      if (args[0] === "worktree") return `worktree ${path}\nbranch refs/heads/feat/feature\n`;
-      if (args[0] === "for-each-ref") return refs;
-      if (args.join(" ") === "rev-list --count refs/heads/master..HEAD") return "3\n";
-      if (args.includes("status")) return "";
-      throw new Error(`unexpected argument list: ${args.join(" ")}`);
-    });
-    expect(await data.loadQueue({ exec, readText: async () => null, repo })).toEqual({
-      queue: [{ task: "feature", branch: "feat/feature", path, ahead, dirty: false, review: null }], errors: [],
-    });
-    expect(calls.filter(({ args }) => args[0] === "rev-list")).toHaveLength(ahead === null ? 0 : 1);
+    const workers = [{ cwd: `${worktreeRoot}/reader/src`, template: "reviewer-claude" }];
+    const result = await data.loadQueue({ exec, readText, repo, today: "2026-12-06" });
+    expect(result.errors).toEqual([]);
+    expect(result.queue.map((row) => [row.task, data.mergeQueueState(row, workers)])).toEqual([
+      ["today-merge", "merged · a41c9e2"],
+      ["review-file", "review: FIX FIRST"],
+      ["brief-review", "ready"],
+      ["reader", "read-only"],
+      ["unreviewed", "working"],
+    ]);
+    const nextDay = await data.loadQueue({ exec, readText, repo, today: "2026-12-07" });
+    expect(nextDay.queue.some(({ task }) => task === "today-merge")).toBe(false);
   });
 
   test("returns quota and preserves machine readings when one command rejects", async () => {
