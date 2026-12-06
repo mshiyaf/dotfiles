@@ -28,11 +28,12 @@ Stow the `pi` package and complete the [OpenCode Go setup](../pi/README.md) befo
 
 The `implementer-pi` template fixes the model at `glm-5.3`.
 To select another model, launch Pi directly with the same worker environment.
+Check which thinking levels the selected model supports before choosing a level.
 
 ```sh
 hc run --bg --name pi-go --cwd /path/to/worktree -- env \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= \
-  GATE_MANAGED=1 pi --provider opencode-go --model glm-5.4 --thinking medium
+  GATE_MANAGED=1 pi --provider opencode-go --model glm-5.4 --thinking high
 ```
 
 When `hc get pi-go` reports `idle`, send the brief and coordinator address.

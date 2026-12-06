@@ -26,11 +26,12 @@ Pi stores its user settings, credentials, and sessions locally in `~/.pi/agent/`
 
 ## Launch a worker
 
-The `implementer-pi` template launches Pi interactively with GLM-5.3 and medium thinking.
+The `implementer-pi` template launches Pi interactively with GLM-5.3 and high thinking.
 
 ```sh
 hc run --bg --cwd /path/to/worktree implementer-pi 'Read /path/to/brief.md on branch feat/example. Report to t1wt.'
 ```
 
 Run `pi --list-models opencode-go` after login to see the model IDs available on your setup.
+Check which thinking levels the selected model supports before choosing a level.
 For another model, use the [direct Herdr launch](../herdr-core/README.md#start-pi-on-another-opencode-go-model).

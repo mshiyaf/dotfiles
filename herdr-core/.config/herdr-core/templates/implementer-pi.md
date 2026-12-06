@@ -1,7 +1,7 @@
 ---
 name: implementer-pi
 description: Implement bounded bulk changes with Pi and OpenCode Go.
-command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= GATE_MANAGED=1 pi --provider opencode-go --model glm-5.3 --thinking medium
+command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= GATE_MANAGED=1 pi --provider opencode-go --model glm-5.3 --thinking high
 ---
 Read the brief at the path given in the task before making changes.
 Use this template for bounded bulk work such as tests, docs, lint, and renames.
