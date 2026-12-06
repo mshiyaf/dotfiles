@@ -1,4 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
+import keys from "../herdr-app/.config/herdr-app/keys.json";
+import workspace from "../herdr-app/.config/herdr-app/layouts/workspace.json";
+import manifest from "../herdr-app/.config/herdr-app/mods/space-board/mod.json";
 
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
 // Bun shares module mocks across test files, so keep these three lines the same in every mod test.
@@ -17,6 +20,42 @@ test("polls only for a shown board in a visible window", () => {
   expect(data.boardVisible(layout(true), true)).toBe(false);
   expect(data.boardVisible(layout(false), false)).toBe(false);
   expect(data.boardVisible({ id: "root" }, true)).toBe(false);
+});
+
+test("both board shortcuts toggle the hidden column beside the terminals", () => {
+  expect(keys.global["ctrl-shift-a"]).toBe("layout.toggle:board");
+  expect(keys.global["ctrl-b a"]).toBe("layout.toggle:board");
+  expect(keys.terminal["ctrl-b a"]).toBe("layout.toggle:board");
+
+  const work = workspace.children.find(({ id }) => id === "work");
+  const body = work?.children?.find(({ id }) => id === "work-body");
+  const sheet = body?.children?.find(({ id }) => id === "sheet");
+  const board = sheet?.children?.at(-1);
+  expect(sheet?.type).toBe("row");
+  expect(sheet?.children?.[0]?.content).toMatchObject({ tab: "active" });
+  expect(sheet?.divider).toMatchObject({ width: 1, color: "border" });
+  expect(board).toMatchObject({
+    id: "board", type: "column", hidden: true, size: { px: 340 },
+    children: [{ content: { mod: "space-board" } }],
+  });
+  expect(data.boardVisible(workspace, true)).toBe(false);
+  expect(manifest).not.toHaveProperty("overlay");
+});
+
+test("stopping the board cancels its polling timers and folder watch", () => {
+  const board = new data.default();
+  const timer = { cancel: mock(() => {}) };
+  const watch = { cancel: mock(() => {}) };
+  Object.assign(board, { tasks: [timer], watch, runId: 1, watchGen: 1 });
+
+  board.stop();
+
+  expect(timer.cancel).toHaveBeenCalledTimes(1);
+  expect(watch.cancel).toHaveBeenCalledTimes(1);
+  expect(board.tasks).toEqual([]);
+  expect(board.watch).toBeNull();
+  expect(board.runId).toBe(2);
+  expect(board.watchGen).toBe(2);
 });
 
 describe("space board worker and resource parsers", () => {
