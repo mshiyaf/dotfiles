@@ -58,6 +58,8 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
   Outside Amp, Claude logins stay in the official Claude Code CLI; never reuse them in Pi or other tools.
 - Merge gate: a read-only reviewer on a different model checks the diff, you rerun the checks, and any open item in the brief blocks.
   When all pass, merge into the local branch yourself; this is the user's standing exception to "never auto-merge".
+  Then append `## Merged` to the brief, starting with `Fast-forwarded into main at <short sha> on <YYYY-MM-DD>`; the space board reads the commit and date from that line.
+  Record each review in the brief as `## Review round <n> (<reviewer>): MERGE` or `FIX FIRST`; the board takes the last round as the verdict.
   Ask the user only for critical cases: a blocking review finding still open after one fix round, a conflict you can't resolve safely, or changes to secrets, auth, payments, data migrations or data deletion.
   Never push or deploy.
 - Repo memory: after a merge, add durable lessons (conventions, gotchas, commands) to the repo's own `AGENTS.md`, so every agent and machine sees them.
