@@ -199,6 +199,7 @@ The user signs in to Pi with an OpenCode Go API key. [Pi setup](../pi/README.md)
 Pi reports native OSC 7501 status and registers OSC 7577 recovery commands for kept Herdr terminals.
 It stores JSONL sessions under `~/.pi/agent/sessions/` by default, and `pi --session <id>` resumes a saved session.
 The Stow package loads the shared push guard for worker shell calls.
+Recovered Herdr workers retain the shell-call guard and the extension restores the Git push URL backstop when `GIT_CONFIG_COUNT` is absent.
 Before automatic dispatch, verify one live turn, a resume by ID from a second shell, and recovery of a kept terminal.
 
 Oh My Pi (`omp`) stays out of the pilot and worker rotation.

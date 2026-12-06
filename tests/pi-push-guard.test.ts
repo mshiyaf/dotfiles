@@ -1,4 +1,5 @@
 import { afterEach, beforeEach, describe, expect, test } from "bun:test";
+import { execFileSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -6,7 +7,14 @@ import { join, resolve } from "node:path";
 import registerPushGuard from "../pi/.pi/agent/extensions/push-guard";
 
 const sharedHooks = resolve(import.meta.dir, "../agents/.claude/hooks");
-const envKeys = ["HOME", "GATE_MANAGED", "HC_TERMINAL_ID"] as const;
+const envKeys = [
+  "HOME",
+  "GATE_MANAGED",
+  "HC_TERMINAL_ID",
+  "GIT_CONFIG_COUNT",
+  "GIT_CONFIG_KEY_0",
+  "GIT_CONFIG_VALUE_0",
+] as const;
 type ToolCall = { type: "tool_call"; toolName: string; toolCallId: string; input: { command: string } };
 type ToolCallHandler = (event: ToolCall) => { block: boolean; reason?: string } | undefined;
 
@@ -23,6 +31,9 @@ describe("Pi push guard extension", () => {
     process.env.HOME = home;
     process.env.GATE_MANAGED = "1";
     delete process.env.HC_TERMINAL_ID;
+    delete process.env.GIT_CONFIG_COUNT;
+    delete process.env.GIT_CONFIG_KEY_0;
+    delete process.env.GIT_CONFIG_VALUE_0;
   });
 
   afterEach(() => {
@@ -80,17 +91,41 @@ describe("Pi push guard extension", () => {
     expect(check("git push", "powershell")?.block).toBe(true);
   });
 
-  test("also guards a Herdr terminal without GATE_MANAGED", () => {
+  test("restores both push guards in a recovered Herdr terminal", () => {
     delete process.env.GATE_MANAGED;
     process.env.HC_TERMINAL_ID = "t1";
     linkSharedGuard();
     expect(check("git push")?.block).toBe(true);
+    expect(process.env.GATE_MANAGED).toBe("1");
+
+    execFileSync("git", ["init", "-q", home]);
+    execFileSync("git", ["-C", home, "remote", "add", "origin", "https://example.invalid/pi.git"]);
+    const pushUrl = execFileSync("git", ["-C", home, "remote", "get-url", "--push", "origin"], {
+      encoding: "utf8",
+    });
+    expect(pushUrl.trim()).toBe("workers-never-push:///https://example.invalid/pi.git");
+  });
+
+  test.each(["", "1"])("preserves inherited Git settings with GIT_CONFIG_COUNT=%j", (count) => {
+    delete process.env.GATE_MANAGED;
+    process.env.HC_TERMINAL_ID = "t1";
+    process.env.GIT_CONFIG_COUNT = count;
+    process.env.GIT_CONFIG_KEY_0 = "user.name";
+    process.env.GIT_CONFIG_VALUE_0 = "Pi Test";
+    linkSharedGuard();
+
+    expect(check("git push")?.block).toBe(true);
+    expect(process.env.GIT_CONFIG_COUNT).toBe(count);
+    expect(process.env.GIT_CONFIG_KEY_0).toBe("user.name");
+    expect(process.env.GIT_CONFIG_VALUE_0).toBe("Pi Test");
+    expect(process.env.GATE_MANAGED).toBeUndefined();
   });
 
   test("is inactive outside a managed session", () => {
     process.env.GATE_MANAGED = "0";
     linkSharedGuard();
     expect(check("git push")).toBeUndefined();
+    expect(process.env.GIT_CONFIG_COUNT).toBeUndefined();
   });
 
   test("ignores other tools even when the guard is missing", () => {
