@@ -63,3 +63,17 @@ prefix_rule(
     decision = "prompt",
     justification = "Pushing publishes commits; ask the user to approve every push",
 )
+
+# Prefix rules match literal argv tokens, so git's value-taking global options
+# (-C <dir>, -c k=v, --git-dir <d>, --work-tree <d>, --namespace <n>) cannot be
+# expressed here: those spellings of `git push` are a known limit of this file.
+# The value-less global options can be, so cover them explicitly.
+prefix_rule(
+    pattern = [
+        "git",
+        ["--no-pager", "--paginate", "-P", "-p", "--no-optional-locks", "--no-replace-objects", "--literal-pathspecs", "--bare"],
+        "push",
+    ],
+    decision = "prompt",
+    justification = "Pushing publishes commits; ask the user to approve every push, even with git global options",
+)

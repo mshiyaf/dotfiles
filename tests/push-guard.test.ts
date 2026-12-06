@@ -72,3 +72,44 @@ describe("Claude Code push guard hook", () => {
     expect(entry.hooks[0].command).toContain("hooks/push-guard.sh");
   });
 });
+
+describe("Codex push guard rules", () => {
+  const rules = resolve(repo, "agents/.codex/rules/default.rules");
+  const hasCodex = Bun.spawnSync(["codex", "--version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
+  const decision = (argv: string[]) => {
+    const proc = Bun.spawnSync(["codex", "execpolicy", "check", "--rules", rules, "--resolve-host-executables", "--", ...argv]);
+    expect(proc.exitCode).toBe(0);
+    return JSON.parse(proc.stdout.toString()).decision ?? null;
+  };
+
+  test.skipIf(!hasCodex).each([
+    ["git", "push"],
+    ["git", "push", "origin", "main"],
+    ["/usr/bin/git", "push", "origin", "main"],
+    ["git", "--no-pager", "push"],
+    ["git", "-P", "push"],
+    ["git", "--paginate", "push"],
+  ])("prompts for %p", (...argv) => {
+    expect(decision(argv)).toBe("prompt");
+  });
+
+  test.skipIf(!hasCodex).each([
+    ["git", "status"],
+    ["git", "log", "--grep", "push"],
+    ["git", "commit", "-m", "push later"],
+    ["git", "stash", "push"],
+    ["git", "--no-pager", "log"],
+  ])("does not prompt for %p", (...argv) => {
+    expect(decision(argv)).not.toBe("prompt");
+  });
+
+  // Known limit: prefix rules cannot wildcard an option value, so these are not caught by the rules file.
+  test.skipIf(!hasCodex).each([
+    ["git", "-C", "/tmp/repo", "push"],
+    ["git", "-c", "k=v", "push"],
+    ["git", "--git-dir=/tmp/r/.git", "push"],
+    ["git", "--work-tree", "/tmp/r", "push"],
+  ])("documents the known limit for %p", (...argv) => {
+    expect(decision(argv)).toBeNull();
+  });
+});
