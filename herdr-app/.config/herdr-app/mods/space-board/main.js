@@ -326,6 +326,15 @@ export function statusAge(statusMs, now = Date.now()) {
   return `${Math.floor(seconds / 86400)}d`;
 }
 
+// hc reports the foreground program as `agent`, so a background build or a shell left after an
+// agent exits is not a worker. Same list as the Noctalia agents plugin (usage.py HC_AGENTS).
+const AGENT_ALIASES = { "claude-code": "claude", cmd: "commandcode", "command-code": "commandcode" };
+const AGENT_PROGRAMS = new Set(["claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
+  "gemini", "gemini-cli", "kimi", "kimi-code"]);
+export function isAgentProgram(name) {
+  return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
+}
+
 export async function loadWorkers({ exec, space }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
@@ -343,15 +352,15 @@ export async function loadWorkers({ exec, space }) {
     }
     return { ...terminal, ...detail, status: workerState(detail.status ?? terminal.status) };
   }));
-  const known = rows.filter(Boolean);
+  const known = rows.filter((row) => row && isAgentProgram(row.agent));
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
   const workers = all.filter((worker) => space && worker.space === space)
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   const working = (worker) => worker.status === "working";
   const counts = errors.length ? null : {
-    here: workers.length,
-    workingHere: workers.filter(working).length,
+    here: space ? workers.length : null,
+    workingHere: space ? workers.filter(working).length : null,
     total: all.length,
     workingTotal: all.filter(working).length,
   };
@@ -457,7 +466,9 @@ export function workerRoom({ availableMb, load1, cpus }, counts) {
   if (![availableMb, load1, cpus].every(Number.isFinite) || cpus <= 0) return null;
   if (!counts || ![counts.here, counts.total].every(Number.isFinite)) return null;
   if (load1 >= cpus) return 0;
-  const memory = Math.floor((availableMb - WORKER_LIMITS.keepFreeMb) / WORKER_LIMITS.perWorkerMb);
+  // MemAvailable must stay above the floor after the new workers, so a launch that lands exactly on it is refused.
+  const share = (availableMb - WORKER_LIMITS.keepFreeMb) / WORKER_LIMITS.perWorkerMb;
+  const memory = share > 0 ? Math.ceil(share) - 1 : 0;
   return Math.max(0, Math.min(memory, WORKER_LIMITS.perSpace - counts.here, WORKER_LIMITS.total - counts.total));
 }
 
@@ -517,6 +528,7 @@ export default class SpaceBoard extends View {
     this.repoLoad = null;
     this.workers = fresh([]);
     this.workerCounts = null;
+    this.roomCounts = null;
     this.workerSpace = null;
     this.allWorkers = [];
     this.briefs = fresh([]);
@@ -605,6 +617,7 @@ export default class SpaceBoard extends View {
   resetSections() {
     this.workers = fresh([]);
     this.workerCounts = null;
+    this.roomCounts = null;
     this.workerSpace = null;
     this.allWorkers = [];
     this.briefs = fresh([]);
@@ -631,12 +644,15 @@ export default class SpaceBoard extends View {
         this.briefs = fresh([]);
         this.briefNames = null;
         this.workerCounts = null;
+        this.roomCounts = null;
         this.selected = null;
         cx.notify();
       }
       const w = await loadWorkers({ exec, space });
       if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
       if (w.counts) this.workerCounts = w.counts;
+      // The header may keep the last good counts, but room is only claimed from this poll's counts.
+      this.roomCounts = w.counts;
       this.allWorkers = w.allWorkers;
       this.setSection("workers", w.workers, w.errors);
       cx.notify();
@@ -921,7 +937,8 @@ export default class SpaceBoard extends View {
     }
 
     const counts = this.workerCounts;
-    const workerSummary = counts && `${counts.workingHere} of ${counts.here} here · ${counts.workingTotal} of ${counts.total} total`;
+    const total = counts && `${counts.workingTotal} of ${counts.total} total`;
+    const workerSummary = counts && (counts.here == null ? total : `${counts.workingHere} of ${counts.here} here · ${total}`);
     const workerNote = this.stateNote(t, this.workers, "No workers in this space", "Could not load all worker details");
     const head = kids.length + 2; // the divider and label come before the first worker row
     const selected = this.current()?.address;
@@ -935,7 +952,7 @@ export default class SpaceBoard extends View {
     if (queueNote) queueRows.push(queueNote);
     kids.push(...this.section(t, "Merge queue", queueRows, { detail: "asks you only if critical" }));
 
-    const room = this.machine.rows && workerRoom(this.machine.rows, this.workerCounts);
+    const room = this.machine.rows && workerRoom(this.machine.rows, this.roomCounts);
     const machineNote = this.stateNote(t, this.machine, "No machine data", "Some machine readings are unavailable");
     const machineRows = this.machineRows(t);
     if (machineNote) machineRows.push(machineNote);

@@ -124,13 +124,21 @@ describe("space board worker and resource parsers", () => {
   test("applies the herdr-core resource gate: 3 GB free, 1.5 GB each, load and worker caps", () => {
     const machine = { availableMb: 6 * 1024, load1: 1.1, cpus: 16 };
     const none = { here: 0, total: 0 };
-    expect(data.workerRoom(machine, none)).toBe(2);
-    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb - 1 }, none)).toBe(1);
+    // MemAvailable must stay above 3 GB: landing exactly on it is refused.
+    expect(data.workerRoom({ ...machine, availableMb: 4.5 * 1024 }, none)).toBe(0);
+    expect(data.workerRoom({ ...machine, availableMb: 4.5 * 1024 + 1 }, none)).toBe(1);
+    expect(data.workerRoom(machine, none)).toBe(1);
+    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb + 1 }, none)).toBe(2);
+    expect(data.workerRoom(machine, { here: null, total: 0 })).toBeNull();
     expect(data.workerRoom({ ...machine, availableMb: 3 * 1024 }, none)).toBe(0);
     expect(data.workerRoom({ ...machine, availableMb: 2 * 1024 }, none)).toBe(0);
     expect(data.workerRoom({ ...machine, load1: 16 }, none)).toBe(0);
     const roomy = { ...machine, availableMb: 64 * 1024 };
     expect(data.workerRoom(roomy, none)).toBe(3);
+    expect(data.isAgentProgram("claude-code")).toBe(true);
+    expect(data.isAgentProgram("cmd")).toBe(true);
+    expect(data.isAgentProgram("bun")).toBe(false);
+    expect(data.isAgentProgram("zsh")).toBe(false);
     expect(data.workerRoom(roomy, { here: 2, total: 2 })).toBe(1);
     expect(data.workerRoom(roomy, { here: 3, total: 3 })).toBe(0);
     expect(data.workerRoom(roomy, { here: 0, total: 5 })).toBe(1);
@@ -374,7 +382,7 @@ describe("space board loaders", () => {
 
   test("scopes workers by space and counts working workers across spaces", async () => {
     const terminal = (address: string, status: string, space: string, extra = {}) => ({
-      address, state: "live", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
+      address, state: "live", agent: "codex", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
     });
     const terminals = [
       terminal("t1", "working", "sp1", { labels: { "herdr.space": "sp1", brief: "coordination" } }),
@@ -384,6 +392,7 @@ describe("space board loaders", () => {
       terminal("t5", "done", "sp2"),
       terminal("t6", "done", "sp1", { labels: { "herdr.space": "sp1", brief: "done", pool: "codex-work" } }),
       terminal("t7", "working", "sp1"), // neither a child nor a brief worker
+      terminal("t8", "working", "sp1", { parent: "t1", agent: "bun" }), // a background build, not an agent
     ];
     const { exec, calls } = stubExec(({ args }) => {
       if (args[0] === "ls") return JSON.stringify({ terminals });
@@ -399,6 +408,10 @@ describe("space board loaders", () => {
     expect(result.workers[1]).toMatchObject({ name: "check", template: "reviewer-codex" });
     expect(result.counts).toEqual({ here: 3, workingHere: 1, total: 4, workingTotal: 2 });
     expect(calls.some(({ args }) => args[0] === "read")).toBe(false);
+
+    // Without a known space there is no "here" count, so the board claims no room from it.
+    const unscoped = await data.loadWorkers({ exec, space: null });
+    expect(unscoped.counts).toEqual({ here: null, workingHere: null, total: 4, workingTotal: 2 });
   });
 
   test("formats worker pool labels and identifies reviewers by template", () => {
