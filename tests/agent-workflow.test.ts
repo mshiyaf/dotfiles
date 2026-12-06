@@ -29,7 +29,9 @@ describe("shared skill installation", () => {
     const legacySkill = resolve(home, ".codex/skills/code-review/SKILL.md");
     const systemMarker = resolve(home, ".codex/skills/.system/marker");
     const movedSkill = resolve(home, ".agents/skills/handoff");
+    const userAlias = resolve(home, ".agents/skills/my-review");
     mkdirSync(resolve(movedSkill, ".."), { recursive: true });
+    symlinkSync(resolve(repo, "agents/skills/code-review"), userAlias);
     symlinkSync(resolve(repo, "agents/.config/opencode/skills/handoff"), movedSkill);
     mkdirSync(thirdParty, { recursive: true });
     mkdirSync(resolve(legacySkill, ".."), { recursive: true });
@@ -49,6 +51,7 @@ describe("shared skill installation", () => {
       expect(readlinkSync(movedSkill)).toContain("agents/skills/handoff");
       expect(readlinkSync(movedSkill)).not.toContain(".config/opencode");
       expect(existsSync(thirdParty)).toBe(true);
+      expect(readlinkSync(userAlias)).toBe(resolve(repo, "agents/skills/code-review"));
       expect(existsSync(resolve(home, ".agents/skills/.system"))).toBe(false);
       expect(() => lstatSync(legacySkill)).toThrow();
       expect(existsSync(systemMarker)).toBe(true);
@@ -72,6 +75,21 @@ describe("OpenCode subagent permissions", () => {
       "git merge-base*": "allow",
       "git rev-parse*": "allow",
     });
+  });
+
+  test.each(["architect", "critic", "pr-writer", "refactor-planner", "researcher", "reviewer", "security-reviewer"])(
+    "%s cannot edit files",
+    (role) => {
+      expect(config.agent[role].permission.edit).toBe("deny");
+    },
+  );
+
+  test("every role prompt points at a shared role file", () => {
+    for (const [role, entry] of Object.entries(config.agent) as [string, { prompt?: string }][]) {
+      if (entry.prompt === undefined) continue;
+      expect(entry.prompt).toBe(`{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/${role}.md}`);
+      expect(existsSync(resolve(repo, "agents/roles", `${role}.md`))).toBe(true);
+    }
   });
 });
 

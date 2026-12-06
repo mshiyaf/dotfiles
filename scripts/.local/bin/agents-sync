@@ -102,7 +102,11 @@ function syncCodexSkillLinks(sourceDir: string, targetDir: string, legacyDir: st
     if (!entry.isSymbolicLink() || expected.has(entry.name)) continue;
     const file = path.join(targetDir, entry.name);
     const resolvedTarget = path.resolve(targetDir, fs.readlinkSync(file));
-    if (path.dirname(resolvedTarget) === sourceDir || path.dirname(resolvedTarget) === legacyDir) fs.unlinkSync(file);
+    // Only links this script made: same name as the skill folder they point at.
+    const managed = path.basename(resolvedTarget) === entry.name;
+    if (managed && (path.dirname(resolvedTarget) === sourceDir || path.dirname(resolvedTarget) === legacyDir)) {
+      fs.unlinkSync(file);
+    }
   }
 
   for (const [name, linkTarget] of expected) {
