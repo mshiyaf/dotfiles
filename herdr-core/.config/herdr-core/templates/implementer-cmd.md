@@ -1,7 +1,7 @@
 ---
 name: implementer-cmd
 description: Implement bounded bulk changes with Command Code.
-command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= GATE_MANAGED=1 cmd --yolo --model deepseek/deepseek-v4.1-flash
+command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= AGENT_WORKER=1 cmd --yolo --model deepseek/deepseek-v4.1-flash
 ---
 Read the brief at the path given in the task before making changes.
 Use this template for bounded bulk work such as tests, docs, lint, and renames.

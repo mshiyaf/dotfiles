@@ -182,12 +182,12 @@ describe("Codex push guard rules", () => {
   });
 });
 
-describe("Command Code gate guard hook", () => {
-  const hook = "commandcode/.commandcode/hooks/gate-guard.sh";
+describe("Command Code push guard hook", () => {
+  const hook = "commandcode/.commandcode/hooks/push-guard.sh";
   const run = (command: string) => {
     const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
-      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py") },
+      env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py") },
     });
     expect(proc.exitCode).toBe(0);
     return proc.stdout.toString().includes('"permissionDecision":"deny"');
@@ -196,7 +196,7 @@ describe("Command Code gate guard hook", () => {
   test("falls back to a coarse deny when the shared helper is missing", () => {
     const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git push>/dev/null" } })),
-      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
+      env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
     });
     expect(proc.stdout.toString()).toContain('"permissionDecision":"deny"');
   });
@@ -212,12 +212,12 @@ describe("Command Code gate guard hook", () => {
   test("fallback denies any git and push words, and the error path emits fixed JSON without jq", () => {
     const fallback = Bun.spawnSync(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git stash push" } })),
-      env: { ...process.env, GATE_MANAGED: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
+      env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
     });
     expect(fallback.stdout.toString()).toContain('"permissionDecision":"deny"');
     const noJq = Bun.spawnSync(["/bin/bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode("{}"),
-      env: { PATH: "/nonexistent", GATE_MANAGED: "1" },
+      env: { PATH: "/nonexistent", AGENT_WORKER: "1" },
     });
     expect(JSON.parse(noJq.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });

@@ -355,9 +355,9 @@ Full usage: [`scripts/README.md`](../scripts/README.md).
 | Codex `rules/default.rules` | Codex | Exec-policy allow/forbid rules for shell approvals |
 | `~/.config/amp/settings.json` | Amp | Runtime preferences and commit attribution |
 | `~/.config/amp/plugins/workflow-guardrails.ts` | Amp | Approval gate for risky shell commands plus Herdr agent-state reporting |
-| `~/.commandcode/settings.json` | CommandCode | Registers the `GATE_MANAGED`-gated PreToolUse guard hook (no-op for interactive use) |
+| `~/.commandcode/settings.json` | CommandCode | Registers the `AGENT_WORKER`-gated PreToolUse guard hook (no-op for interactive use) |
 | `~/.gemini/antigravity-cli/settings.json` | Antigravity | Machine-local trust state; seeded once by `agents-sync`, not stowed |
-| `~/.commandcode/hooks/gate-guard.sh` | CommandCode | Fail-closed push guard for `--yolo` workers (push/sudo/hard-reset/clean/rm) |
+| `~/.commandcode/hooks/push-guard.sh` | CommandCode | Fail-closed push guard for `--yolo` workers (push/sudo/hard-reset/clean/rm) |
 | project `AGENTS.md` (per repo) | all six tools | Project-specific stack, commands, conventions, pitfalls |
 
 `codex-status.ts` is a **local** OpenCode TUI plugin (needs `bun`) that renders your ChatGPT/Codex
@@ -405,7 +405,7 @@ readlink -f ~/.claude/settings.json ~/.claude/agents/reviewer.md ~/.codex/agents
 test -L ~/.claude/settings.json
 
 # CommandCode push guard is deployed and executable
-test -x ~/.commandcode/hooks/gate-guard.sh && echo "commandcode guard ok"
+test -x ~/.commandcode/hooks/push-guard.sh && echo "commandcode guard ok"
 
 # engines on PATH
 command -v hc pi claude-statusline cmd agy

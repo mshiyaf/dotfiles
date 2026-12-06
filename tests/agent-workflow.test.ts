@@ -127,8 +127,8 @@ describe("Amp workflow guardrails", () => {
 
 describe("Amp plugin integration", () => {
   test("registers shell policy for both shell tool shapes", async () => {
-    const previousGateManaged = process.env.GATE_MANAGED;
-    delete process.env.GATE_MANAGED;
+    const previousGateManaged = process.env.AGENT_WORKER;
+    delete process.env.AGENT_WORKER;
     try {
       let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
       const amp = {
@@ -163,12 +163,12 @@ describe("Amp plugin integration", () => {
       expect((await toolHandler?.(push, approve))?.action).toBe("allow");
       expect(prompts).toBe(1);
 
-      process.env.GATE_MANAGED = "1";
+      process.env.AGENT_WORKER = "1";
       expect((await toolHandler?.(push, approve))?.action).toBe("reject-and-continue");
       expect(prompts).toBe(1);
     } finally {
-      if (previousGateManaged === undefined) delete process.env.GATE_MANAGED;
-      else process.env.GATE_MANAGED = previousGateManaged;
+      if (previousGateManaged === undefined) delete process.env.AGENT_WORKER;
+      else process.env.AGENT_WORKER = previousGateManaged;
     }
   });
 
@@ -195,14 +195,14 @@ describe("Amp plugin integration", () => {
     expect(reports).toEqual(["working", "working", "working", "idle"]);
   });
 
-  test("keeps Gate activity out of the interactive Herdr reporter", () => {
-    expect(herdrReportingEnabled({ HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", GATE_MANAGED: "1" })).toBe(false);
+  test("keeps managed worker activity out of the interactive Herdr reporter", () => {
+    expect(herdrReportingEnabled({ HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1", AGENT_WORKER: "1" })).toBe(false);
     expect(herdrReportingEnabled({ HERDR_ENV: "1", HERDR_PANE_ID: "w1:p1" })).toBe(true);
   });
 });
 
 describe("CommandCode guard registration", () => {
-  const commandCodeGuard = ".commandcode/hooks/gate-guard.sh";
+  const commandCodeGuard = ".commandcode/hooks/push-guard.sh";
 
   test("registers the CommandCode guard for shell calls", () => {
     const settings = JSON.parse(readFileSync(resolve(repo, "commandcode/.commandcode/settings.json"), "utf8"));
@@ -216,11 +216,11 @@ describe("CommandCode guard registration", () => {
   });
 });
 
-describe("CommandCode gate guard hook", () => {
-  const hook = resolve(repo, "commandcode/.commandcode/hooks/gate-guard.sh");
+describe("CommandCode push guard hook", () => {
+  const hook = resolve(repo, "commandcode/.commandcode/hooks/push-guard.sh");
   const runHook = (payload: string, env: Record<string, string> = {}) => {
     const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
-    if (!("GATE_MANAGED" in env)) delete childEnv.GATE_MANAGED;
+    if (!("AGENT_WORKER" in env)) delete childEnv.AGENT_WORKER;
     const result = Bun.spawnSync(["bash", hook], {
       stdin: Buffer.from(payload),
       env: childEnv,
@@ -231,23 +231,23 @@ describe("CommandCode gate guard hook", () => {
   };
   const denied = (out: string) => out.includes('"permissionDecision":"deny"');
 
-  test("blocks outward/destructive commands under GATE_MANAGED", () => {
+  test("blocks outward/destructive commands under AGENT_WORKER", () => {
     for (const command of ["git push origin HEAD", "sudo rm -rf /etc", "git reset --hard HEAD~1", "git clean -fdx", "rm -rf build"]) {
-      expect(denied(runHook(JSON.stringify({ tool_input: { command } }), { GATE_MANAGED: "1" }))).toBe(true);
+      expect(denied(runHook(JSON.stringify({ tool_input: { command } }), { AGENT_WORKER: "1" }))).toBe(true);
     }
   });
 
-  test("allows ordinary commands under GATE_MANAGED", () => {
+  test("allows ordinary commands under AGENT_WORKER", () => {
     for (const command of ["git commit -m wip", "git add -A", "bun test", "npm run build"]) {
-      expect(denied(runHook(JSON.stringify({ tool_input: { command } }), { GATE_MANAGED: "1" }))).toBe(false);
+      expect(denied(runHook(JSON.stringify({ tool_input: { command } }), { AGENT_WORKER: "1" }))).toBe(false);
     }
   });
 
-  test("is a no-op outside GATE_MANAGED so interactive sessions are unaffected", () => {
+  test("is a no-op outside AGENT_WORKER so interactive sessions are unaffected", () => {
     expect(runHook(JSON.stringify({ tool_input: { command: "git push origin HEAD" } }))).toBe("");
   });
 
-  test("fails closed: malformed input under GATE_MANAGED is denied", () => {
-    expect(denied(runHook("not json at all", { GATE_MANAGED: "1" }))).toBe(true);
+  test("fails closed: malformed input under AGENT_WORKER is denied", () => {
+    expect(denied(runHook("not json at all", { AGENT_WORKER: "1" }))).toBe(true);
   });
 });

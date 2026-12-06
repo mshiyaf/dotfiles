@@ -2,7 +2,7 @@
 #
 # CommandCode PreToolUse push guard for managed workers.
 #
-# The shell hook runs only with GATE_MANAGED=1, which the hc worker templates set.
+# The shell hook runs only with AGENT_WORKER=1, which the hc worker templates set.
 # Workers run --yolo, so this hook is what stops pushes and other outward or
 # destructive commands. Parse or runtime errors deny the tool call.
 #
@@ -11,18 +11,18 @@
 set -euo pipefail
 
 # Leave interactive CommandCode sessions alone.
-[ "${GATE_MANAGED:-}" = "1" ] || exit 0
+[ "${AGENT_WORKER:-}" = "1" ] || exit 0
 
 deny() {
 	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' \
-		"$(printf '%s' "${1:-gate guard: blocked}" | jq -Rs .)"
+		"$(printf '%s' "${1:-push guard: blocked}" | jq -Rs .)"
 	exit 0
 }
 
 # Fail closed: any error below denies instead of proceeding.
 # Fixed JSON, no jq: the error path must work even when jq or the parsing failed.
 fail_closed() {
-	printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"gate guard: internal error - denying to stay bounded"}}'
+	printf '%s\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"push guard: internal error - denying to stay bounded"}}'
 	exit 0
 }
 trap fail_closed ERR
@@ -30,7 +30,7 @@ trap fail_closed ERR
 input=$(cat)
 cmd=$(printf '%s' "$input" | jq -r '.tool_input.command // .tool_input.shell_command // ""')
 
-# Block outward-facing or destructive operations during Gate fixes.
+# Block outward-facing or destructive operations in managed workers.
 danger='(^|[;&|[:space:]])sudo([[:space:]]|$)'
 danger+='|git[[:space:]]+reset[[:space:]]+--hard'
 danger+='|git[[:space:]]+clean'
@@ -50,11 +50,11 @@ else
 	if printf '%s' "$cmd" | grep -qw git && printf '%s' "$cmd" | grep -qw push; then push_out='"permissionDecision": "deny"'; fi
 fi
 case "$push_out" in
-*'"permissionDecision": "deny"'*) deny "gate guard blocks git push: $(printf '%s' "$cmd" | cut -c1-100)" ;;
+*'"permissionDecision": "deny"'*) deny "push guard blocks git push: $(printf '%s' "$cmd" | cut -c1-100)" ;;
 esac
 
 if printf '%s' "$cmd" | grep -qE "$danger"; then
-	deny "gate guard blocks outward/destructive command: $(printf '%s' "$cmd" | cut -c1-100)"
+	deny "push guard blocks outward/destructive command: $(printf '%s' "$cmd" | cut -c1-100)"
 fi
 
 exit 0

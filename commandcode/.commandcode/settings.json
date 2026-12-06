@@ -6,7 +6,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "$HOME/.commandcode/hooks/gate-guard.sh",
+            "command": "$HOME/.commandcode/hooks/push-guard.sh",
             "timeout": 10
           }
         ]

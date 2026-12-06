@@ -8,7 +8,7 @@ shell tool payload without a recognised command field, a tokenizer error)
 prints the chosen decision as well, so the guard fails closed.
 
 Shared by Claude Code (ask), Codex (deny, workers run --yolo) and the Command
-Code gate guard (deny). Standard library only, no network.
+Code push guard (deny). Standard library only, no network.
 
 The command is tokenized with shlex (quoting aware), split into simple
 commands, and each one is checked structurally: leading VAR=value words and

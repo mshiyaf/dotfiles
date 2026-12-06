@@ -102,7 +102,7 @@ Workers never push, so every agent's guard asks or denies every spelling of `git
   `ai-launch` links `hooks.json` into `codex-<account>` folders so Work workers get it.
   `default.rules` still prompts for `git push` and value-less global options as a second layer, but prefix rules cannot match an option value, so `git -C <dir> push` is caught only by the hook.
   Restowing must replace the real `~/.codex/hooks.json` with the tracked symlink.
-- Command Code: `gate-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `GATE_MANAGED=1` (Gate fixes); interactive sessions are not guarded.
+- Command Code: `push-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `AGENT_WORKER=1` (Gate fixes); interactive sessions are not guarded.
 - OpenCode: the build agent asks for `git push` plus patterns for `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--no-pager`, `-P`, `--paginate` and a path-qualified git; `bash -c` falls to the catch-all ask.
 - Git-level backstop: every Herdr worker template starts its agent with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0=`, so any `git push` a worker manages to run fails while fetch still works; the coordinator session is not covered.
 - Amp: `gitSubcommand` in the workflow guardrails plugin parses global options and blocks `bash -c` and `bash -lc` wrappers.
