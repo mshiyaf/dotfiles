@@ -139,14 +139,3 @@ load_secrets() {
     #     echo "✅ Secrets already loaded"
     fi
 }
-
-# ---------------------------------------------------------------
-# Auto-load secrets for opencode only
-# ---------------------------------------------------------------
-# opencode() {
-#     # Load secrets if not already loaded
-#     [[ -z "$SECRETS_LOADED" ]] && load_secrets
-#
-#     # Run the actual opencode command
-#     command opencode "$@"
-# }

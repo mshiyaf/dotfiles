@@ -727,7 +727,7 @@ HC_AGENT_ALIASES = {"claude-code": "claude", "cmd": "commandcode", "command-code
 # a nested agent exits back to a shell, so only known agent programs are listed, whatever
 # their status. An unknown program (any shell included) is never an agent.
 HC_AGENTS = {
-    "claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
+    "claude", "codex", "amp", "commandcode", "agy", "antigravity", "pi",
     "gemini", "gemini-cli", "kimi", "kimi-code",
 }
 # Extra guard on the `hc get` foreground program.

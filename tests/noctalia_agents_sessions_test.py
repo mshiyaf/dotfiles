@@ -69,7 +69,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             terminal("t3", "amp", "done"),
             terminal("t4", "cmd"),
             terminal("remote/t5", "agy", "error"),
-            terminal("t6", "opencode", "idle"),
+            terminal("t6", "pi", "idle"),
             terminal("t7", "zsh"),
             terminal("t11", "bash", "done"),
             terminal("t12", "mksh", "working"),
@@ -96,7 +96,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             ("remote/t5", "agy", "error"),
             ("t1", "claude", "working"),
             ("t4", "commandcode", "idle"),
-            ("t6", "opencode", "idle"),
+            ("t6", "pi", "idle"),
             ("t3", "amp", "done"),
         ])
         self.assertEqual(sessions[0], {

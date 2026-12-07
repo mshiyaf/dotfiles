@@ -95,9 +95,6 @@ fi
 export PATH="/home/mshiyaf/.config/herd-lite/bin:$PATH"
 export PHP_INI_SCAN_DIR="/home/mshiyaf/.config/herd-lite/bin:$PHP_INI_SCAN_DIR"
 
-# opencode
-export PATH=/home/mshiyaf/.opencode/bin:$PATH
-
 export GPG_TTY=$(tty)
 
 # ROCm - tell ROCm to treat RX 6800S (gfx1032) as compatible gfx1030

@@ -5,11 +5,11 @@
 #   make check                     # report linked packages and missing apps
 #   make list                      # show all available packages
 #   make agents-sync && make stow  # install default packages into $HOME
-#   make stow PKG="opencode nvim"  # stow only the named packages
-#   make stow-opencode             # stow a single package (per-package target)
+#   make stow PKG="nvim tmux"      # stow only the named packages
+#   make stow-nvim                 # stow a single package (per-package target)
 #   make agents-sync && make restow # refresh default packages after pulling
-#   make restow PKG="opencode"     # re-sync only named packages
-#   make unstow PKG="opencode"     # remove a package's symlinks
+#   make restow PKG="nvim"         # re-sync only named packages
+#   make unstow PKG="nvim"         # remove a package's symlinks
 #   make TARGET=/tmp/test stow     # override the install target (default: $HOME)
 #
 # Notes:
@@ -28,11 +28,11 @@ STOW_FLAGS ?= --no-folding -v
 ALL_PACKAGES := $(filter-out codex,$(patsubst %/,%,$(wildcard */)))
 
 # Packages installed by `make stow` and `make restow`.
-DEFAULT_PACKAGES := agents alacritty amp antigravity commandcode fastfetch git herdr herdr-app herdr-core kitty mimeapps mpv nautilus niri noctalia nvim opencode pi scripts tmux zprofile zsh zshenv
+DEFAULT_PACKAGES := agents alacritty amp antigravity commandcode fastfetch git herdr herdr-app herdr-core kitty mimeapps mpv nautilus niri noctalia nvim pi scripts tmux zprofile zsh zshenv
 
 # Packages to act on. Defaults to the active, tested package set. Override on
 # the command line for a targeted operation, e.g.
-#   make stow PKG="opencode nvim tmux"
+#   make stow PKG="alacritty nvim tmux"
 PKG ?= $(DEFAULT_PACKAGES)
 
 .PHONY: help list stow restow unstow bootstrap check agents-sync amp-global-sync verify-agent-workflow
@@ -48,7 +48,7 @@ help:
 	@echo "  make agents-sync                Regenerate Claude/Codex subagents and Codex skill links"
 	@echo "  make amp-global-sync            Sync orb-safe skills/plugins to local Personal repo checkouts"
 	@echo "  make verify-agent-workflow      Validate agent config, scripts, and safety tests"
-	@echo "  make stow-<pkg>                Stow a single package (e.g. stow-opencode)"
+	@echo "  make stow-<pkg>                Stow a single package (e.g. stow-nvim)"
 	@echo "  make unstow-<pkg>              Unstow a single package"
 	@echo "  make restow-<pkg>             Restow a single package"
 	@echo ""
@@ -109,7 +109,7 @@ amp-global-sync:
 verify-agent-workflow:
 	./scripts/.local/bin/verify-agent-workflow
 
-# Per-package convenience targets: make stow-opencode / unstow-nvim / restow-tmux
+# Per-package convenience targets: make stow-git / unstow-nvim / restow-tmux
 stow-%:
 	$(call run_stow,-S,$*)
 
