@@ -46,11 +46,13 @@ function terminalState(s, address) {
 
 // Drop tabs whose terminal ended while the window wasn't looking.
 async function reconcile() {
+  // A listing cannot rule out terminals whose tabs were saved after it started.
+  const listedTabs = new Set(state().tabs.map((t) => t.address));
   const r = await hc(["ls", "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc ls exited ${r.code}`);
   const alive = new Set(JSON.parse(r.stdout).terminals.map((t) => t.address));
   return (s) => {
-    const tabs = s.tabs.filter((t) => alive.has(t.address));
+    const tabs = s.tabs.filter((t) => !listedTabs.has(t.address) || alive.has(t.address));
     const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
     return { ...s, tabs, active, page: active ? s.page : "notes" };
   };

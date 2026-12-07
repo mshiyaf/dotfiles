@@ -100,7 +100,7 @@ test("reopening retains an addition that completes while the terminal list loads
   const herdr = await import("herdr");
   const start = deferred();
   const list = deferred();
-  let stored: any = { tabs: [], active: null, page: "terminal", notes: "", size: 1, sequence: 0, started: true };
+  let stored: any = tabState(1);
   const spies = [
     spyOn(herdr, "shared").mockImplementation(() => stored),
     spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
@@ -114,21 +114,26 @@ test("reopening retains an addition that completes while the terminal list loads
   ];
   const live = (globalThis as any).__floatSpace;
   const previousLive = { ...live };
-  Object.assign(live, { window: null, generation: 0, returnPane: null });
+  Object.assign(live, { window: "float-window", generation: 0, returnPane: null });
   const pending: Promise<void>[] = [];
   const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
 
   try {
     new FloatSpace().add(cx);
+    new FloatSpace().init({}, cx); // hide
+    await pending[1];
+    expect(live.window).toBeNull();
     new FloatSpace().init({}, cx);
+    expect(herdr.hc).toHaveBeenCalledWith(["ls", "--json"]);
 
     start.resolve({ code: 0, stdout: JSON.stringify({ address: "t201" }), stderr: "" });
     await pending[0];
-    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t201"]);
+    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t1", "t201"]);
 
-    list.resolve({ code: 0, stdout: JSON.stringify({ terminals: [{ address: "t201" }] }), stderr: "" });
-    await pending[1];
-    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t201"]);
+    list.resolve({ code: 0, stdout: JSON.stringify({ terminals: [{ address: "t1" }] }), stderr: "" });
+    await pending[2];
+    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t1", "t201"]);
+    expect(stored.active).toBe("t201");
   } finally {
     for (const spy of spies) spy.mockRestore();
     Object.assign(live, previousLive);
