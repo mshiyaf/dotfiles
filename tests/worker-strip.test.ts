@@ -125,6 +125,32 @@ describe("worker tabs", () => {
     expect(result.errors).toEqual([]);
     expect(result.workers.map(({ address }) => address)).toEqual(["t2", "t3", "t4", "t6"]);
   });
+
+  test("reuses the worktree list across folders in the same repo until it expires", async () => {
+    const main = "/home/me/repos/dotfiles";
+    const tree = "/home/me/.herdr/worktrees/dotfiles/board-fixes";
+    const terminal = { address: "t2", cwd: tree, agent: "codex", state: "live", labels: { brief: "board-fixes" } };
+    let exists = true;
+    const exec = mock(async (_command: string, [subcommand]: string[]) => {
+      if (subcommand === "rev-parse") return ok(`${main}/.git\n`);
+      if (subcommand === "worktree") return ok(`worktree ${main}\0\0` + (exists ? `worktree ${tree}\0\0` : ""));
+      if (subcommand === "ls") return ok(JSON.stringify({ terminals: [terminal] }));
+      return ok(JSON.stringify(terminal));
+    });
+    const repoCache = { roots: new Map(), paths: new Map() };
+    const poll = (now: number, cwd = main) => strip.loadWorkers({ exec, space: "sp1", cwd, repoCache, now });
+    const reads = (subcommand: string) => exec.mock.calls.filter(([, args]) => args[0] === subcommand).length;
+
+    expect((await poll(100_000)).workers).toHaveLength(1);
+    expect((await poll(103_000)).workers).toHaveLength(1);
+    expect(reads("rev-parse")).toBe(1);
+    expect((await poll(106_000, `${tree}/src`)).workers).toHaveLength(1);
+    expect(reads("worktree")).toBe(1);
+
+    exists = false;
+    expect((await poll(112_000)).workers).toEqual([]);
+    expect(reads("worktree")).toBe(2);
+  });
 });
 
 describe("worker preview", () => {

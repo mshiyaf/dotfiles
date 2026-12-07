@@ -524,6 +524,33 @@ describe("space board loaders", () => {
     expect(briefs.briefs[0]).toEqual(data.parseBrief(brief, "board-fixes"));
   });
 
+  test("shares worktrees between worker and queue polls and refreshes after the cache expires", async () => {
+    const tree = `${worktreeRoot}/board-fixes`;
+    const terminal = { address: "t10", cwd: tree, agent: "codex", state: "live", labels: { brief: "board-fixes" } };
+    let exists = true;
+    const { exec, calls } = stubExec(({ args, cwd }) => {
+      if (args[0] === "worktree") return `worktree ${cwd}\0\0` + (exists ? `worktree ${tree}\0\0` : "");
+      if (args[0] === "ls") return JSON.stringify({ terminals: [terminal] });
+      if (args[0] === "get") return JSON.stringify(terminal);
+      return "";
+    });
+    const worktreeCache = new Map();
+    const poll = (now: number) => data.loadWorkers({ exec, space: "sp1", repo, worktreeCache, now });
+    const reads = () => calls.filter(({ args }) => args[0] === "worktree").length;
+    const [first] = await Promise.all([
+      poll(100_000),
+      data.loadQueue({ exec, repo, readText: async () => null, worktreeCache, now: 100_000 }),
+    ]);
+    expect(first.counts?.here).toBe(1);
+    expect(reads()).toBe(1);
+
+    exists = false;
+    expect((await poll(103_000)).counts?.here).toBe(1);
+    expect(reads()).toBe(1);
+    expect((await poll(112_000)).counts?.here).toBe(0);
+    expect(reads()).toBe(2);
+  });
+
   test("subtracts the hc status_ms epoch timestamp from now to find worker age", () => {
     const now = Date.parse("2026-12-06T16:00:00Z");
     const changed = data.parseHcGet(JSON.stringify({

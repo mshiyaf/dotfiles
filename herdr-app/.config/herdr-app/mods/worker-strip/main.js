@@ -4,6 +4,7 @@ import { checking, exec, focused, layout, nextCommand, panes, run, theme, window
 
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
+const WORKTREE_TTL = 10_000;
 const PREVIEW_LINES = 6;
 // Read more than we show, so blank screen lines can be dropped and six real ones remain.
 const READ_LINES = PREVIEW_LINES * 2;
@@ -72,15 +73,33 @@ export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
 }
 
-async function repoPaths(exec, errors, cwd) {
-  // A space can be outside Git and still have workers labelled with its space ID.
-  const output = await commandOutput(exec, [], "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
-  const commonDir = output?.trimEnd();
-  if (!commonDir?.endsWith("/.git")) return [];
-  const main = commonDir.slice(0, -5) || "/";
-  const listing = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main });
-  const paths = (listing ?? "").split("\0").filter((field) => field.startsWith("worktree "));
-  return [main, ...paths.map((field) => field.slice("worktree ".length))];
+async function cachedRepoLookup(cache, key, now, read) {
+  let entry = cache?.get(key);
+  if (!entry || now >= entry.expiresAt) {
+    entry = { result: read(), expiresAt: now + WORKTREE_TTL };
+    cache?.set(key, entry);
+  }
+  const result = await entry.result;
+  if (result.errors?.length && cache?.get(key) === entry) cache.delete(key);
+  return result;
+}
+
+async function repoPaths(exec, errors, cwd, cache, now) {
+  const { main } = await cachedRepoLookup(cache?.roots, cwd, now, async () => {
+    // A space can be outside Git and still have workers labelled with its space ID.
+    const output = await commandOutput(exec, [], "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+    const commonDir = output?.trimEnd();
+    return { main: commonDir?.endsWith("/.git") ? commonDir.slice(0, -5) || "/" : null };
+  });
+  if (!main) return [];
+  const result = await cachedRepoLookup(cache?.paths, main, now, async () => {
+    const errors = [];
+    const listing = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main });
+    const fields = (listing ?? "").split("\0").filter((field) => field.startsWith("worktree "));
+    return { errors, paths: [main, ...fields.map((field) => field.slice("worktree ".length))] };
+  });
+  errors.push(...result.errors);
+  return result.paths;
 }
 
 function worksIn(worker, path) {
@@ -88,7 +107,7 @@ function worksIn(worker, path) {
     .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
 }
 
-export async function loadWorkers({ exec, space, cwd, isCurrent = () => true }) {
+export async function loadWorkers({ exec, space, cwd, repoCache, now = Date.now(), isCurrent = () => true }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null || !isCurrent()) return { workers: [], errors };
@@ -109,7 +128,7 @@ export async function loadWorkers({ exec, space, cwd, isCurrent = () => true }) 
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
   const paths = space && cwd && all.some((worker) => !worker.space)
-    ? await repoPaths(exec, errors, cwd) : [];
+    ? await repoPaths(exec, errors, cwd, repoCache, now) : [];
   const workers = all.filter((worker) => space && (worker.space ? worker.space === space : paths.some((path) => worksIn(worker, path))))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   return { workers, errors };
@@ -192,6 +211,7 @@ const visible = () => stripVisible(layout(), window()?.visible);
 export default class WorkerStrip extends View {
   init(_props, cx) {
     this.workerSpace = null;
+    this.repoCache = { roots: new Map(), paths: new Map() };
     this.workers = null;
     this.workerError = false;
     this.workerRequest = null;
@@ -247,7 +267,7 @@ export default class WorkerStrip extends View {
     cx.spawn(async (cx) => {
       try {
         if (!isCurrent()) return;
-        const { workers, errors } = await loadWorkers({ exec, space, cwd, isCurrent });
+        const { workers, errors } = await loadWorkers({ exec, space, cwd, repoCache: this.repoCache, isCurrent });
         if (!isCurrent()) return;
         const previousIndex = this.workers?.findIndex((worker) => worker.address === this.selected);
         this.workers = workers;

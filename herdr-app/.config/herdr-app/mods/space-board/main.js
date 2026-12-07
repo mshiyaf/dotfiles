@@ -287,6 +287,7 @@ export function parsePools(json) {
 
 const COMMAND_TIMEOUT = 2500;
 const QUOTA_TIMEOUT = 30_000;
+const WORKTREE_TTL = 10_000;
 
 async function commandOutput(exec, errors, command, args, options = {}) {
   const label = [command, ...args].join(" ");
@@ -358,7 +359,7 @@ export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
 }
 
-export async function loadWorkers({ exec, space, repo }) {
+export async function loadWorkers({ exec, space, repo, worktreeCache, now = Date.now() }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null) return { workers: [], allWorkers: [], counts: null, errors };
@@ -379,7 +380,7 @@ export async function loadWorkers({ exec, space, repo }) {
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
   const worktrees = space && repo?.main && all.some((worker) => !worker.space)
-    ? await loadWorktrees(exec, errors, repo.main) : [];
+    ? await loadWorktrees(exec, errors, repo.main, worktreeCache, now) : [];
   const paths = [repo?.main, ...worktrees.map(({ path }) => path)];
   const workers = all.filter((worker) => space && belongsToSpace(worker, space, paths))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
@@ -450,9 +451,19 @@ export function mergeQueueState(row, workers) {
   return occupants.every(isReviewer) ? "read-only" : "working";
 }
 
-async function loadWorktrees(exec, errors, main) {
-  const output = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main });
-  return parseWorktrees(output ?? "", main);
+async function loadWorktrees(exec, errors, main, cache, now) {
+  let entry = cache?.get(main);
+  if (!entry || now >= entry.expiresAt) {
+    const lookupErrors = [];
+    const result = commandOutput(exec, lookupErrors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main })
+      .then((output) => ({ worktrees: parseWorktrees(output ?? "", main), lookupErrors }));
+    entry = { result, expiresAt: now + WORKTREE_TTL };
+    cache?.set(main, entry);
+  }
+  const { worktrees, lookupErrors } = await entry.result;
+  if (lookupErrors.length && cache?.get(main) === entry) cache.delete(main);
+  errors.push(...lookupErrors);
+  return worktrees;
 }
 
 // zsh supplies mtimes in seconds without depending on the platform's stat flags.
@@ -507,7 +518,7 @@ async function gitMerges({ exec, history, reflog, catalog, today, options }) {
   return merges;
 }
 
-export async function loadQueue({ exec, readText, repo, today = localDate() }) {
+export async function loadQueue({ exec, readText, repo, worktreeCache, now = Date.now(), today = localDate(new Date(now)) }) {
   const errors = [];
   if (!repo?.main) return { queue: [], briefs: [], worktrees: [], errors };
   const options = { cwd: repo.main };
@@ -515,7 +526,7 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const mainRef = "--branches=mai[n]";
   const since = `--since=${today} 00:00:00`;
   const [worktrees, files, history, reflog] = await Promise.all([
-    loadWorktrees(exec, errors, repo.main),
+    loadWorktrees(exec, errors, repo.main, worktreeCache, now),
     commandOutput(exec, errors, "zsh", ["-fc", LIST_BRIEFS], options),
     commandOutput(exec, errors, "git", ["log", "--first-parent", "--merges", since, mainRef, "--format=%H%x00%ct%x00%s", "--"], options),
     commandOutput(exec, errors, "git", ["reflog", "show", since, mainRef, "--date=unix", "--format=%H%x00%gD%x00%gs", "--"], options),
@@ -640,6 +651,7 @@ export default class SpaceBoard extends View {
     this.cwd = focused()?.cwd ?? null;
     this.repo = null;
     this.repoLoad = null;
+    this.worktreeCache = new Map();
     this.workers = fresh([]);
     this.workerCounts = null;
     this.roomCounts = null;
@@ -762,7 +774,7 @@ export default class SpaceBoard extends View {
         this.selected = null;
         cx.notify();
       }
-      const w = await loadWorkers({ exec, space, repo });
+      const w = await loadWorkers({ exec, space, repo, worktreeCache: this.worktreeCache });
       if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
       if (w.counts) this.workerCounts = w.counts;
       // The header may keep the last good counts, but room is only claimed from this poll's counts.
@@ -798,7 +810,7 @@ export default class SpaceBoard extends View {
       if (!this.polling(runId)) return;
       const repo = await this.ensureRepo(cx);
       if (!this.polling(runId) || repo !== this.repo) return;
-      const q = await loadQueue({ exec, readText: readTextFile, repo });
+      const q = await loadQueue({ exec, readText: readTextFile, repo, worktreeCache: this.worktreeCache });
       if (!this.polling(runId) || repo !== this.repo) return;
       const errors = [...(repo?.errors ?? []), ...q.errors];
       this.queueData = { ...q, errors };
