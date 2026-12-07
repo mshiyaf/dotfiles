@@ -101,6 +101,9 @@ export const deepPushCommands = [
   "unset x; git -c alias.publish=push publish$x",
   "git -c alias.publish=push pub${x}",
   "git -c 'alias.publish=!git push' publish$x",
+  // A brace word after env -S still runs the split string.
+  "env -S 'git push' {origin,HEAD}",
+  "env -S 'git push' {a,b} c",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.

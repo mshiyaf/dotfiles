@@ -463,7 +463,11 @@ def scan_words(words, heres, depth):
             continue
         if is_brace(words[0]):
             # {git,push} expands to several words: fail closed on any git ... push text.
-            return bool(re.search(r"git.*push", " ".join(words), re.S))
+            # Then still scan what env -S queued before it.
+            if re.search(r"git.*push", " ".join(words), re.S):
+                return True
+            words = []
+            break
         if len(words[0]) > 1 and words[0][0] in "!{}":
             # A keyword glued to the next word, such as !git: read it as the keyword.
             words = [words[0][1:]] + words[1:]
