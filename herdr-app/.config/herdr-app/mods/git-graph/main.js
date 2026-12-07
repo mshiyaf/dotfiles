@@ -18,6 +18,11 @@ export function gitArgs(...args) {
   return ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "color.ui=false", ...args];
 }
 
+// One file's diff in a commit. The path is literal, so names like `report[1]` match only themselves.
+export function diffArgs(hash, path) {
+  return gitArgs("show", "--format=", "--no-ext-diff", hash, "--", `:(literal)${path}`);
+}
+
 // All branches is `glola`, Current is `glol`.
 export function logArgs({ all, remotes, limit }) {
   const refs = all
@@ -238,7 +243,7 @@ export default class GitGraph extends View {
   openDiff(path, cx) {
     const hash = this.selected;
     cx.spawn(async (cx) => {
-      const r = await this.git(...gitArgs("show", "--format=", "--no-ext-diff", hash, "--", path));
+      const r = await this.git(...diffArgs(hash, path));
       if (this.selected !== hash) return;
       this.diff = { path, lines: r.stdout.split("\n") };
       cx.notify();

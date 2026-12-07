@@ -6,7 +6,7 @@ mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}
 mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, Textarea: {}, TextareaState: class {}, v_flex: () => {}, v_virtual_list: () => {}, VirtualListScrollHandle: class { static new() { return new this(); } } }));
 mock.module("herdr", () => ({ agents() {}, checking() {}, closeOverlay() {}, exec() {}, focused() {}, hc() {}, home() {}, layout() {}, nextCommand() {}, notify() {}, openOverlay() {}, panes() {}, props() {}, readTextFile() {}, run() {}, setShared() {}, settings() {}, shared() {}, spaces() {}, terminals() {}, theme() {}, watchFolder() {}, window() {} }));
 
-const { default: GitGraph, age, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
+const { default: GitGraph, age, diffArgs, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
 
 const commit = (hash: string, ...parents: string[]) => ({ hash, parents });
 
@@ -100,5 +100,32 @@ describe("git graph parsing", () => {
     ["a plain rename", "7\t8\t\0dir/a/f\0dir/b/f\0", { added: "7", removed: "8", path: "dir/b/f" }],
   ])("reads %s from NUL numstat", (_name, stdout, file) => {
     expect(parseNumstat(stdout)).toEqual([file]);
+  });
+});
+
+describe("git graph file diff", () => {
+  test("passes the selected path as a literal pathspec", () => {
+    expect(diffArgs("abc", "report[1] => 2026.txt").slice(-3)).toEqual(["abc", "--", ":(literal)report[1] => 2026.txt"]);
+  });
+
+  test("a literal pathspec selects only that file in a real repo", () => {
+    const { spawnSync } = require("node:child_process");
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "git-graph-literal-"));
+    try {
+      const git = (...args: string[]) => spawnSync("git", ["-C", repo, ...args], { encoding: "utf8" });
+      git("init", "-q");
+      fs.writeFileSync(path.join(repo, "report[1].txt"), "a\n");
+      fs.writeFileSync(path.join(repo, "report1.txt"), "b\n");
+      git("add", ".");
+      git("-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init");
+      const out = git(...diffArgs("HEAD", "report[1].txt")).stdout;
+      expect(out).toContain("report[1].txt");
+      expect(out).not.toContain("report1.txt");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
   });
 });
