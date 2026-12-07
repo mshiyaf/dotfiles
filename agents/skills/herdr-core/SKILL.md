@@ -32,10 +32,11 @@ To change what the person sees (spaces, tabs, panes), run `herdr-app --skill` in
 - Clean up only terminals you started: `hc kill <t>; hc rm <t>`.
 - Never `hc server stop` or `restart` unless the user asks.
 - Codex children must run with `--no-daemon`.
-- The user's standing choice, and the exception to the global "never enable yolo" rule: start Codex workers as `codex --yolo --no-daemon` and Command Code workers as `cmd --yolo`.
+- The user's standing choice, and the exception to the global "never enable yolo" rule: start Codex workers as `codex --yolo --no-daemon`, Command Code workers as `cmd --yolo` and agy workers as `agy --dangerously-skip-permissions`.
   Workers still never push; pushing stays with the user.
-- Antigravity (`agy`): only the official, unmodified binary, one account, never an account switcher.
-  Never read its quota or local server from outside agy, and leave its permission prompts to the user.
+- Antigravity (`agy`): only the official, unmodified binary, one account, never an account switcher, and never its login tokens in another tool (Google's terms, section 6).
+  The user's decision of 2026-12-07: start agy workers like any other, run them as `agy --dangerously-skip-permissions` (`implementer-agy`), and review with `reviewer-agy` (`--mode plan`).
+  Read its quota only through its own `agy usage --json` (`ai-usage` does this); never through its local server or files.
 - Without `$HC_TERMINAL_ID`, or if `hc` is missing, say so and fall back to normal tools.
 
 ## Coordinating a space
@@ -46,10 +47,11 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
   Number the Acceptance items and ask for one commit and one Progress line per item, so a fresh worker can resume from the brief alone.
   Give workers its absolute path.
 - Pick the model and effort by task size, using each role's default template and model.
-  Before each launch, check the default pool's pace with `ai-usage --json` (never for agy).
+  Before each launch, check the default pool's pace with `ai-usage --json`.
   A pool is ahead of pace when its used share of a window is larger than the share of that window already elapsed, or when its 5-hour window is above 80%.
   Then use the role's backup instead, and keep the default once it is back on pace:
   bulk work `implementer-pi` (Kimi) -> Codex Work -> `implementer-claude` -> `implementer-cmd`; hard work Claude <-> Codex; one-shot text DeepSeek -> GLM-5.3 on Go.
+  UI, large-context reading and research go to `implementer-agy`, with Claude or Codex as backup; `reviewer-agy` adds a third model family for reviews.
   Use `ai-usage --json` for OpenCode Go's 5-hour, weekly and monthly percentages after the user configures the dedicated key documented in `pi/README.md`.
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
   Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.

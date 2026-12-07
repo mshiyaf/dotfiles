@@ -30,6 +30,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 13 | 12-05 | Local launches are gated on free memory and load; overflow goes to Amp orbs or waits | 16 cores but 14 GB RAM: memory is the limit |
 | 14 | 12-05 | Codex workers run `codex --yolo --no-daemon`, Command Code workers `cmd --yolo`; workers never push | Your standing choice |
 | 15 | 12-05 | agy: official binary, one account, never switched, quota never read from outside; `ai-usage` skips it | Google's Antigravity terms |
+| 16 | 12-07 | agy runs like other workers: started without asking, `implementer-agy` with `--dangerously-skip-permissions`, `reviewer-agy` in plan mode, quota read only through its own `agy usage --json`; token reuse, proxying and pooling stay banned | Google's 2026-12 statement: a violation disables only Antigravity, after a warning |
 | 16 | 12-05 | Worker auto memory stays off; durable lessons go into each repo's `AGENTS.md` after merges | Repo memory that every agent and machine sees |
 | 17 | 12-05 | Space board look approved: a dense working tool in the Herdr theme, colour only for status, no taglines or decoration | It is a daily tool, not a showcase |
 
@@ -94,7 +95,7 @@ Test before relying on it: a fresh session given only the brief should name the 
 | Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
 | Command Code | `implementer-cmd` template | Bulk edits: tests, docs, lint, renames | The `hc-status` mod reports worker status to `hc` |
 | Pi | `implementer-pi` template | Evaluate OpenCode Go models on bounded worker tasks | Defaults to Kimi K3.1 Pro and reports status to `hc` directly |
-| agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
+| agy | `implementer-agy`, `reviewer-agy` | UI, large-context reading, research; third review model | Auto-approves in its worktree; quota from `agy usage --json` |
 
 **Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
 It links an explicit list of author files and the transcript directory.

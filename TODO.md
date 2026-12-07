@@ -24,7 +24,8 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Verify the pilot on a live task after stowing both packages.
   agy: UI, large-context reading and research on its own Google quota.
   Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
-  So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.
+  So: official binary only, no login-folder launcher or account switching, and never its tokens in another tool.
+  Decided 2026-12-07: agy workers start like any other with `implementer-agy` (`--dangerously-skip-permissions`), review with `reviewer-agy`, and quota comes from `agy usage --json`.
 - [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
   Pi is installed and the template defaults to Kimi K3.1 Pro (model evaluation, 2026-12-07).
   Verified 2026-12-07: a live turn, and a resume by session ID from a second shell (`pi -p --session <id>`).
