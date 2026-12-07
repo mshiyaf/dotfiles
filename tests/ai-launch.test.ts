@@ -541,6 +541,8 @@ describe("ai-launch", () => {
     for (const entry of [root, path.dirname(resources), resources, bundled]) fs.chmodSync(entry, 0o755);
 
     function preload(userOwned?: string) {
+      // Fixed so the case stays non-root when the tests themselves run as root.
+      const nonRootUid = 65534;
       const file = path.join(root, "fake-owner.ts");
       fs.writeFileSync(file, `import fs from "node:fs";
 const root = ${JSON.stringify(root)};
@@ -550,7 +552,7 @@ fs.lstatSync = ((file, options) => {
   const name = String(file);
   const above = name === "/" || root.startsWith(name + "/");
   if (stat && (above || name === root || name.startsWith(root + "/"))) {
-    const uid = name === ${JSON.stringify(userOwned ?? "")} ? ${process.getuid!()} : 0;
+    const uid = name === ${JSON.stringify(userOwned ?? "")} ? ${nonRootUid} : 0;
     Object.defineProperty(stat, "uid", { value: uid });
     if (above) Object.defineProperty(stat, "mode", { value: Number(stat.mode) & ~0o022 });
   }
@@ -592,7 +594,7 @@ fs.lstatSync = ((file, options) => {
     ["file", "chatgpt/resources/codex"],
     ["folder", "chatgpt/resources"],
     ["higher folder", "chatgpt"],
-  ])("refuses a bundled codex when the %s is owned by the user", (_, name) => {
+  ])("refuses a bundled codex when the %s is not owned by root", (_, name) => {
     const packaged = packagedFixture();
     const { launch, link } = packaged.launcher(path.join(packaged.root, name));
     expectRefused(launch, link);
@@ -607,10 +609,21 @@ fs.lstatSync = ((file, options) => {
     expectRefused(launch, link);
   });
 
+  test.each(["absolute", "relative"])("refuses a helper link (%s) naming a bundled path that links to the PATH codex", (spelling) => {
+    const bundled = path.join(fs.realpathSync(temporaryHome()), "codex");
+    const { aliases, bin, launch } = bundledFixture(bundled);
+    fs.symlinkSync(path.join(bin, "codex"), bundled);
+    const link = path.join(aliases, "apply_patch");
+    fs.symlinkSync(spelling === "absolute" ? bundled : path.relative(fs.realpathSync(aliases), bundled), link);
+    expectRefused(launch, link);
+  });
+
   test("applies only the bundled guard when the PATH codex is at the bundled path", () => {
     const bundled = path.join(fs.realpathSync(temporaryHome()), "codex");
     const { aliases, bin, extraEnv, launch } = bundledFixture(bundled);
     fs.copyFileSync(path.join(bin, "codex"), bundled);
+    // Writable by others, so the guard refuses it whoever runs the tests.
+    fs.chmodSync(bundled, 0o757);
     extraEnv.PATH = `${path.dirname(bundled)}:${process.env.PATH}`;
     const link = path.join(aliases, "apply_patch");
     fs.symlinkSync(bundled, link);

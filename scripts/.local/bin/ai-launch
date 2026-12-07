@@ -308,9 +308,11 @@ function codexExecutableAlias(entry: string, folder: string, link: string, resol
   if (!/^tmp\/arg0-linux\/codex-arg0[A-Za-z0-9]+\/(?:apply_patch|applypatch|codex-linux-sandbox)$/.test(
     path.relative(folder, entry),
   )) return false;
-  // The bundled path has its own guard even when it is also the PATH codex.
-  // Its link must name it directly: an intermediate link could be redirected after this check.
-  if (resolved === chatgptCodex) return link === chatgptCodex && isPackagedExecutable(resolved);
+  // A link that names or reaches the bundled path never falls back to the PATH rule.
+  // It must do both directly: an intermediate link could be redirected after this check.
+  if (path.resolve(path.dirname(entry), link) === chatgptCodex || resolved === chatgptCodex) {
+    return link === chatgptCodex && resolved === chatgptCodex && isPackagedExecutable(resolved);
+  }
   return resolved === executable;
 }
 
