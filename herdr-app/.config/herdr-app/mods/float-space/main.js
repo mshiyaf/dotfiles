@@ -63,7 +63,7 @@ async function launchTab() {
   }
   // A launch can outlast Esc. Reopening the hidden window must record where to return
   // focus, the same way show() does before it opens.
-  if (!live.window) live.returnPane = focused()?.pane ?? null;
+  if (!live.window) live.returnPane = focused()?.pane ?? live.returnPane ?? null;
   changeWindow((s) => {
     const sequence = s.sequence + 1;
     const tabs = [...s.tabs, { address, title: `Terminal ${sequence}` }];

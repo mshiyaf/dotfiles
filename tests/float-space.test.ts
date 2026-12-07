@@ -192,6 +192,34 @@ test("a launch that finishes after hiding keeps the pane to return to", async ()
   }
 });
 
+test("a launch that finishes as the window closes keeps a known return pane", async () => {
+  const start = deferred();
+  const list = deferred();
+  const mod = await setup(tabState(1), [start.promise], list.promise);
+  Object.assign(mod.live, { window: "float-window", generation: 1, returnPane: "A" });
+  mod.props.mockReturnValue({ role: "bar", generation: 1 });
+  // Right after the overlay closes there may be no focused pane.
+  mod.focused.mockReturnValue(null);
+  const view = new FloatSpace();
+
+  try {
+    view.init({}, mod.cx);
+    view.add(mod.cx);
+    const closing = view.close(); // clears live.window, then waits for the terminal list
+    expect(mod.live.window).toBeNull();
+
+    start.resolve(launched("t801"));
+    await mod.pending[0];
+    // The known pane survives a null focus instead of being cleared.
+    expect(mod.live.returnPane).toBe("A");
+
+    list.resolve(listed(["t1", "t801"]));
+    await closing;
+  } finally {
+    mod.restore();
+  }
+});
+
 test("a failed launch releases its reserved tab", async () => {
   const first = deferred();
   const second = deferred();
