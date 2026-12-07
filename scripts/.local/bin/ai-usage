@@ -66,6 +66,27 @@ function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[]
   return [{ agent, account, pool: "default", limit: "-", used: null, resetAt: null, note: lastError!, ...info }];
 }
 
+const isRecord = (value: unknown): value is Record<string, unknown> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+const finiteNumber = (value: unknown): value is number => typeof value === "number" && Number.isFinite(value);
+const numberOrNull = (value: unknown) => value === null || finiteNumber(value);
+
+function validSnapshotEntry(id: string, value: unknown): value is SnapshotEntry {
+  if (!isRecord(value)) return false;
+  const { rows, fetchedAt, lastError, retryAt, failures } = value;
+  return numberOrNull(fetchedAt) && numberOrNull(retryAt)
+    && (lastError === null || typeof lastError === "string")
+    && (failures === undefined || (typeof failures === "number" && Number.isSafeInteger(failures) && failures >= 0))
+    && Array.isArray(rows) && (fetchedAt === null ? rows.length === 0 && Boolean(lastError) : rows.length > 0)
+    && rows.every((row: unknown) => isRecord(row)
+      && typeof row.agent === "string" && typeof row.account === "string" && sourceKey(row.agent, row.account) === id
+      && typeof row.pool === "string" && typeof row.limit === "string"
+      && numberOrNull(row.used) && numberOrNull(row.resetAt)
+      && (row.windowMs === undefined || (finiteNumber(row.windowMs) && row.windowMs > 0))
+      && (row.id === undefined || typeof row.id === "string")
+      && (row.note === undefined || typeof row.note === "string"));
+}
+
 async function sharedRows(maxAgeMs: number, refresh: boolean) {
   const requestedAt = Date.now();
   const dir = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "ai-usage");
@@ -78,10 +99,16 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
     const locker = Bun.spawn([flock, "-x", "3"], { stdio: ["ignore", "ignore", "inherit", lock] });
     if (await locker.exited !== 0) throw new Error("could not lock the usage snapshot");
 
-    const previous = readJson(file);
-    const snapshot: Record<string, SnapshotEntry> = previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {};
+    const previous: unknown = readJson(file);
+    const snapshot: Record<string, SnapshotEntry> = Object.create(null);
     const accounts = new Map<string, AccountMetadata>();
     let changed = false;
+    if (isRecord(previous)) {
+      for (const [id, entry] of Object.entries(previous)) {
+        if (validSnapshotEntry(id, entry)) snapshot[id] = entry;
+        else changed = true;
+      }
+    }
     const getRows: GetRows = async (agent, account, load, metadata) => {
       if (account !== null && metadata) accounts.set(sourceKey(agent, account), metadata);
       // Amp reports its current account in the CLI output.
@@ -90,11 +117,11 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         : sourceKey(agent, account);
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
       const now = Date.now();
-      const cachedAccount = account ?? cached?.rows?.[0]?.account ?? "default";
+      const cachedAccount = account ?? cached?.rows[0]?.account ?? "default";
       if (cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
         return failedRows(agent, cachedAccount, cached);
       }
-      if (cached && !cached.lastError && cached.fetchedAt !== null && Array.isArray(cached.rows)
+      if (cached && !cached.lastError && cached.fetchedAt !== null
         && (cached.fetchedAt >= requestedAt || (!refresh && now - cached.fetchedAt < maxAgeMs))) {
         return cached.rows;
       }
@@ -130,7 +157,13 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
     if (changed) {
       const tmp = path.join(fs.mkdtempSync(path.join(dir, ".snapshot-")), "snapshot.json");
       try {
-        fs.writeFileSync(tmp, JSON.stringify(snapshot), { mode: 0o600 });
+        const fd = fs.openSync(tmp, "wx", 0o600);
+        try {
+          fs.writeFileSync(fd, JSON.stringify(snapshot));
+          fs.fsyncSync(fd);
+        } finally {
+          fs.closeSync(fd);
+        }
         fs.renameSync(tmp, file);
       } finally {
         fs.rmSync(path.dirname(tmp), { recursive: true, force: true });

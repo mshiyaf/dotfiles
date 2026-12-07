@@ -166,6 +166,27 @@ test("refreshes only older account entries at the requested max age", () => {
   expect(env.requests()).toHaveLength(2);
 });
 
+test.each([
+  ["a non-array with an active backoff", { rows: { length: 1 }, lastError: "HTTP 429", retryAt: 1_771_113_900_000 }],
+  ["a null row", { rows: [null] }],
+  ["an invalid retry timestamp", { lastError: "HTTP 429", retryAt: "1771113900000" }],
+] as const)("refetches a corrupt snapshot entry with %s", (_name, invalid) => {
+  const env = fixture();
+  env.writeKey();
+  env.writeClaudeAccounts();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  env.run({ now, body: { ...rollingUsage(25), five_hour: { utilization: 30 } } });
+  const goKey = JSON.stringify([pool.agent, pool.account]);
+  env.editSnapshot((snapshot) => Object.assign(snapshot[goKey], invalid));
+
+  const { stdout } = env.run({ now: now + 1, body: rollingUsage(50) });
+  expect(goPool(stdout).left).toBe(50);
+  expect(env.requests().slice(3).map((request) => request.url)).toEqual([endpoint]);
+  const saved = JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"));
+  expect(saved[goKey].fetchedAt).toBe(now + 1);
+  expect(saved[goKey].rows[0].used).toBe(50);
+});
+
 test("concurrent callers share one refresh", async () => {
   const env = fixture();
   env.writeKey();
