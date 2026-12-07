@@ -188,6 +188,20 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 self.assertEqual(data["tokensToday"]["total"], 6)
                 self.assertEqual(data["sessions"], [])
 
+    def test_claude_quota_restores_plan_labels(self):
+        for plan, note, error, expected in (
+            ("max_20x", "max", "HTTP 429", "Max 20x"),
+            ("max_5x", "max", None, "Max 5x"),
+            (None, "pro", None, "Pro"),
+            (None, "max", None, "Max"),
+        ):
+            with self.subTest(plan=plan, note=note, error=error):
+                pools = [{"agent": "Claude", "plan": plan, "rows": [
+                    {"limit": "5h", "used": 0.25, "note": note, "lastError": error},
+                ]}]
+                data = USAGE.quota_sections(pools, [], False)
+                self.assertEqual(data["claude"]["accounts"][0]["plan"], expected)
+
     def test_sessions_command_distinguishes_failed_listing_from_no_sessions(self):
         for responses, exit_code in [({}, 1), ({"hc ls --json": {"terminals": []}}, 0)]:
             with self.subTest(exit_code=exit_code):

@@ -83,12 +83,14 @@ function fixture(useXdg = false) {
       edit(snapshot);
       fs.writeFileSync(snapshotFile, JSON.stringify(snapshot));
     },
-    writeClaudeAccounts() {
+    writeClaudeAccounts(rateLimitTiers: Record<string, string> = {}) {
       const dir = path.join(home, ".local/share/ai-accounts/claude");
       fs.mkdirSync(dir, { recursive: true });
       for (const account of ["personal", "work"]) {
-        fs.writeFileSync(path.join(dir, `${account}.json`),
-          JSON.stringify({ claudeAiOauth: { accessToken: `test-claude-${account}` } }));
+        const rateLimitTier = rateLimitTiers[account];
+        fs.writeFileSync(path.join(dir, `${account}.json`), JSON.stringify({
+          claudeAiOauth: { accessToken: `test-claude-${account}`, subscriptionType: "max", rateLimitTier },
+        }));
       }
     },
     writeExpiredCodex() {
@@ -291,6 +293,20 @@ test.each([401, 403, 429, 500])("offers Claude login only for authentication err
     [JSON.stringify(["Claude", "personal"])]: { lastError: `HTTP ${status}` },
     [JSON.stringify(["Claude", "work"])]: { lastError: `HTTP ${status}` },
   });
+});
+
+test("reports each Claude Max tier alongside cached quota", () => {
+  const env = fixture();
+  env.writeClaudeAccounts({ work: "default_claude_max_20x", personal: "default_claude_max_5x" });
+  env.run({ body: { five_hour: { utilization: 25 } } });
+  const { stdout } = env.run({ status: 429, args: ["--refresh"] });
+  const pools = JSON.parse(stdout);
+  for (const [account, plan] of [["work", "max_20x"], ["personal", "max_5x"]]) {
+    const quota = pools.find((entry: any) => entry.agent === "Claude" && entry.account === account);
+    expect(quota.plan).toBe(plan);
+    expect(quota.rows[0]).toMatchObject({ stale: true, lastError: "HTTP 429" });
+  }
+  expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain("default_claude_max");
 });
 
 test("queries quota for the native Codex login without renewing or writing credentials", () => {

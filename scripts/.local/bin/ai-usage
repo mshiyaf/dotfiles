@@ -35,7 +35,7 @@ type SnapshotEntry = {
   retryAt: number | null;
   failures?: number;
 };
-type AccountMetadata = { active: boolean; email?: string };
+type AccountMetadata = { active: boolean; email?: string; plan?: string };
 type GetRows = (agent: string, account: string | null, load: () => Promise<Row[]>, metadata?: AccountMetadata) => Promise<Row[]>;
 const sourceKey = (agent: string, account: string) => JSON.stringify([agent, account]);
 const retryDelays = [5, 10, 20, 40, 60].map((minutes) => minutes * 60_000);
@@ -241,6 +241,15 @@ function planNote(value: unknown): string | undefined {
     ? value : undefined;
 }
 
+function claudePlan(auth?: { rateLimitTier?: unknown; subscriptionType?: unknown }): string | undefined {
+  const tier = auth?.rateLimitTier;
+  if (typeof tier === "string") {
+    if (tier.endsWith("20x")) return "max_20x";
+    if (tier.endsWith("5x")) return "max_5x";
+  }
+  return planNote(auth?.subscriptionType);
+}
+
 function duration(ms: number): string {
   const minutes = Math.max(0, Math.ceil(ms / 60_000));
   const days = Math.floor(minutes / 1440);
@@ -378,7 +387,7 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
     }));
     if (!rows.some((row) => row.used !== null)) throw new UsageError("no limits returned");
     return rows;
-  }, { active: isActive })));
+  }, { active: isActive, plan: claudePlan(auth) })));
   return results.flat();
 }
 

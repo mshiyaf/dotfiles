@@ -498,7 +498,14 @@ def quota_entry(profile="", label="", active=False, email="") -> dict:
     }
 
 
+def claude_plan_label(plan: str) -> str:
+    return {"max_20x": "Max 20x", "max_5x": "Max 5x"}.get(plan, plan.capitalize())
+
+
 def apply_quota(entry: dict, pool: dict) -> None:
+    claude_plan = pool.get("plan") if pool["agent"] == "Claude" else None
+    if isinstance(claude_plan, str) and claude_plan:
+        entry["plan"] = claude_plan_label(claude_plan)
     rows = pool["rows"]
     for index, row in enumerate(rows):
         note = row.get("note")
@@ -516,7 +523,9 @@ def apply_quota(entry: dict, pool: dict) -> None:
             if pool["pool"] in ("default", "agent", "daily") and index == pool.get("binding"):
                 entry["binding"] = w["id"]
         if isinstance(note, str) and not error:
-            if pool["agent"] in ("Claude", "Codex"):
+            if pool["agent"] == "Claude" and not claude_plan:
+                entry["plan"] = claude_plan_label(note)
+            elif pool["agent"] == "Codex":
                 entry["plan"] = note
             elif pool["agent"] in ("Amp", "CommandCode"):
                 balance = re.fullmatch(r"\$(-?\d+(?:\.\d+)?) (?:left|credits)", note)
