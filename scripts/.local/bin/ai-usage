@@ -298,7 +298,8 @@ async function openCodeGoRows(): Promise<Row[]> {
     const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
     const rows = windows.map(([window, limit]) => {
       const quota = data?.usage?.[window];
-      const used = typeof quota?.percent === "number" ? percent(quota.percent) : null;
+      const reported = typeof quota?.percent === "number" ? percent(quota.percent) : null;
+      const used = quota?.status === "rate-limited" ? 100 : reported;
       const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
       return { ...pool, limit, used, resetAt };
     });

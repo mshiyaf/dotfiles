@@ -43,6 +43,7 @@ bash -c '
 ```
 
 Check that the file shows `-rw-------`.
+To rotate the key, remove the old file with `rm -- "${XDG_CONFIG_HOME:-$HOME/.config}/ai-usage/opencode-go.key"`, then rerun the setup block.
 `ai-usage --json` and the space board show the 5-hour, weekly, and monthly quota windows once the key is saved.
 
 ## Launch a worker

@@ -113,6 +113,31 @@ test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usa
   expect(env.run({ body, json: false }).stdout).toContain("OpenCode Go");
 });
 
+test("treats a rate-limited window as exhausted even when reported usage is below 100 percent", () => {
+  const env = fixture();
+  env.writeKey();
+  const rollingReset = new Date(Date.now() + 3600_000);
+  const weeklyReset = new Date(Date.now() + 1800_000);
+  const monthlyReset = new Date(Date.now() + 15 * 86400_000);
+  const body = { usage: {
+    rolling: { status: "rate-limited", percent: 0, resetsAt: rollingReset.toISOString() },
+    weekly: { status: "ok", percent: 87, resetsAt: weeklyReset.toISOString() },
+    monthly: { status: "ok", percent: 42, resetsAt: monthlyReset.toISOString() },
+  } };
+
+  const { stdout } = env.run({ body });
+  expect(goPool(stdout)).toMatchObject({
+    left: 0,
+    nextResetAt: rollingReset.getTime(),
+    status: "blocked",
+    rows: [
+      { limit: "5h", used: 100, resetAt: rollingReset.getTime() },
+      { limit: "7d", used: 87, resetAt: weeklyReset.getTime() },
+      { limit: "monthly", used: 42, resetAt: monthlyReset.getTime() },
+    ],
+  });
+});
+
 test.each(["640", "604"])("refuses a key file with mode %s", (mode) => {
   const env = fixture();
   env.writeKey(Number.parseInt(mode, 8));
