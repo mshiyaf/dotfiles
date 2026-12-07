@@ -20,7 +20,7 @@ export function gitArgs(...args) {
 
 // One file's diff in a commit. The path is literal (names like `report[1]` match only themselves) and from the repo root, so it works when Herdr opened a subfolder.
 export function diffArgs(hash, path) {
-  return gitArgs("show", "--format=", "--no-ext-diff", hash, "--", `:(top,literal)${path}`);
+  return gitArgs("show", "--format=", "--no-ext-diff", "--no-relative", hash, "--", `:(top,literal)${path}`);
 }
 
 // All branches is `glola`, Current is `glol`.
@@ -225,7 +225,7 @@ export default class GitGraph extends View {
     cx.spawn(async (cx) => {
       const [body, files] = await Promise.all([
         this.git(...gitArgs("show", "-s", "--format=%b", hash)),
-        this.git(...gitArgs("show", "--format=", "--numstat", "-M", "-z", hash)),
+        this.git(...gitArgs("show", "--format=", "--no-relative", "--numstat", "-M", "-z", hash)),
       ]);
       if (this.selected !== hash) return;
       this.details = { body: body.stdout.trim(), files: parseNumstat(files.stdout) };

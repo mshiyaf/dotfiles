@@ -127,6 +127,8 @@ describe("git graph file diff", () => {
       fs.mkdirSync(path.join(repo, "sub"));
       const fromSub = spawnSync("git", diffArgs("HEAD", "report[1].txt"), { cwd: path.join(repo, "sub"), encoding: "utf8" }).stdout;
       expect(fromSub).toContain("report[1].txt");
+      const relative = spawnSync("git", ["-c", "diff.relative=true", ...diffArgs("HEAD", "report[1].txt")], { cwd: path.join(repo, "sub"), encoding: "utf8" }).stdout;
+      expect(relative).toContain("report[1].txt");
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }
