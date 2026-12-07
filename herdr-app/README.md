@@ -9,10 +9,11 @@ Only files that belong to you are tracked:
 - `settings.json` - zoom, sounds, contrast, and the theme name.
 - `themes/noctalia-tui.json` - the TUI's colors from `herdr/.config/herdr/config.toml`, on kitty's Noctalia background and ANSI palette.
   It is a snapshot, so it does not follow later Noctalia theme changes.
-- `mods/sessionizer/` - opens `zsh/.config/zsh/herdr-sessionizer.sh` in a popup on `Ctrl+B f`, the GUI's version of the TUI's `prefix+f`.
+- `mods/sessionizer/` - opens `zsh/.config/zsh/herdr-sessionizer.sh` in a modal dialog on `Ctrl+B f`, the GUI's version of the TUI's `prefix+f`.
 - `mods/git-graph/` - opens a read-only `glola`-style history graph for the focused terminal's repository on `Ctrl+Shift+G` or `Ctrl+B g`.
   It shows 300 commits at a time across all branches and remotes by default, with controls to show only the current branch, toggle remotes, reload, and load more.
   Click a commit or use `j`/`k` or the arrow keys for its message and changed files, then click a file for its diff.
+  Click the selected commit again to hide its details; `Esc` steps back from a diff, commit details, then the graph.
   It runs read-only `git log` when opened or reloaded and watches the repository's common Git directory for `HEAD`, `packed-refs`, and ref changes, with no timer.
   Selecting a commit reads its body and numstat with `git show`, and selecting a file reads its diff with `git show`.
 - `mods/last-pane/` - on `Ctrl+B ;`, remembers the current pane in `last-pane.pane` and focuses the pane where the binding was last used, if it still exists.
@@ -22,17 +23,20 @@ Only files that belong to you are tracked:
   Hiding the window keeps its shells running, while ending a tab kills that terminal.
   It reads the terminal list with `hc ls --json` when opening the window and when the window closes to drop ended tabs, with no periodic polling.
   It stores its state under `float-space.v1` and saves notes 400 ms after the latest edit.
+- `mods/agent-resume/` - restores hook-recorded agent sessions after a reboot or core restart on `Ctrl+Shift+R`.
+- `mods/space-board/` - shows worker briefs and states, the merge queue, machine capacity, and quotas on `Ctrl+Shift+A` or `Ctrl+B a`.
+- `mods/worker-strip/` - shows worker tabs and the selected worker's terminal preview on `Ctrl+Shift+U` or `Ctrl+B u`.
 - `mods/prefix/` - lists the terminal's `Ctrl+B` two-step bindings on `Ctrl+B ?` or `Ctrl+B Shift+/`, and any key closes the popup.
   It reads the `terminal` section of the app's `keys.json` once each time it opens and filters entries beginning with `ctrl-b `, with no background reads.
-- `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as the spaces list and `workspace-tabs` as the tab row.
+- `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as spaces, `workspace-tabs` as tabs, `pane-header` on panes, hidden `worker-strip` and `space-board` blocks, and a `window_buttons` option.
   Switch with `ctrl-shift-l`.
   Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and reapply the Workspace layout changes, including the pane header override.
-- `mods/workspace-tabs/` - a copy of the shipped `sheet-tabs` mod plus keyboard tab reordering (`Alt+Shift+[` / `]`).
+- `mods/workspace-tabs/` - a copy of the shipped `sheet-tabs` mod with keyboard tab reordering on `Alt+Shift+[` / `]` and the `Alt+{` / `}` key variants, plus the `window_buttons` option check.
   Mods cannot import across folders, so its blocks marked "Local" must be re-applied when taking a newer `sheet-tabs`.
 - `mods/pane-header/` - a copy of the shipped `sheet-pane` mod with Claude model, account, quota and context details.
   Reapply its blocks marked "Local" when taking a newer `sheet-pane`.
   While the window is visible, the header checks a Claude terminal's `agent-resume` label via `hc get` when its address changes and at most once every 60 seconds afterward.
-  It reads `~/.cache/claude-statusline/<session_id>.json` at most once every 5 seconds and displays snapshots younger than 10 minutes.
+  It reads `~/.cache/claude-statusline/<session_id>.json` on the terminal's host for remote spaces at most once every 5 seconds and displays snapshots younger than 10 minutes.
 
 Everything else in `~/.config/herdr-app` is written by the app, so it stays out of this package.
 That includes shipped mods and layouts, which the app restores on start if edited.
@@ -47,47 +51,35 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 |---|---|---|
 | `Ctrl+B`, then a key | `keys.json` | The TUI's prefix keys as two-step bindings with no popup, while `Ctrl+B Ctrl+B` sends a literal `Ctrl+B`. |
 | `Ctrl+B ?` (or `Ctrl+B Shift+/`) | `prefix` | Lists the terminal prefix bindings from `keys.json`, and any key closes the popup. |
+| `Ctrl+B f` | `sessionizer` | Opens the sessionizer script in a modal dialog. |
 | `Ctrl+B ;` | `last-pane` | Focuses the pane where this binding was last used, with the first press in a new pair only recording the current pane. |
-| `Ctrl+Shift+G` (or `Ctrl+B g`) | `git-graph` | A live, read-only `glola` where clicking a row or pressing `j`/`k` shows details. |
+| `Alt+Shift+[` / `]` (or `Alt+{` / `}`) | `workspace-tabs` | Moves the current tab left or right. |
+| `Ctrl+Shift+G` (or `Ctrl+B g`) | `git-graph` | A live, read-only `glola` where clicking a row or pressing `j`/`k` or the arrow keys shows details, and `Esc` steps back. |
 | `Ctrl+Shift+Space` | `float-space` | A floating window with its own terminals and shared notes. |
 | `Ctrl+Shift+R` | `agent-resume` | Brings back agents that a reboot or core restart took from their terminals. |
-| `Ctrl+Shift+D` (or `Ctrl+B o`) | `agent-deck-overview` | A full-window board of agents by state, plus every terminal with its last lines. |
-| `Ctrl+Shift+A` (or `Ctrl+B a`) | `space-board` | Toggles the 340 px board column beside the terminals in the Workspace layout. Focus the Board header or use pane navigation, then press `j`/`k` or the arrow keys to move, `Enter` to open the worker's terminal, and `Esc` to hide the board. |
+| `Ctrl+Shift+D` (or `Ctrl+B o`) | `agent-deck-overview` | A full-window board of agents by state, plus every terminal with the last two lines for non-agents or the last report for agents. |
+| `Ctrl+Shift+A` (or `Ctrl+B a`) | `space-board` | Toggles the 340 px board column beside the terminals in the Workspace layout; focus the Board header or use pane navigation, then press `j`/`k` or the arrow keys to move, `Enter` to open the worker's terminal, and `Esc` to hide the board. |
 | `Ctrl+Shift+U` (or `Ctrl+B u`) | `worker-strip` | Toggles the worker tabs and terminal preview beneath the terminal area in the Workspace layout. |
 
 - `Ctrl+B` waits for a second key, so press it twice for tmux or Claude Code's "run in background".
 - `Ctrl+B ;` (`last-pane` mod) jumps between the panes you press it in, since Herdr has no last-pane command.
   The first press in a new pair of panes only remembers where you are.
-- `float-space` opens with the keyboard in its header: `c` new terminal, `n`/`p` switch, `x` end, `z` size, `m` notes, `Esc` hide.
+- `float-space` starts one shell on first open and keeps keyboard focus in its header: `c` new terminal, `n`/`p` switch, `x` end, `z` size, `m` type in notes, `Esc` hide.
   Click a terminal to type in it, because commands can't focus a terminal in an overlay.
 - Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to show the worker, and `Esc` to hide the strip.
   Enter focuses an existing pane or opens a peek over the tab.
   Closing the peek leaves the worker running.
-  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for the worker tabs and `hc read <terminal> --lines 12` for the selected worker's preview, which shows its last six lines with text.
+  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for worker tabs, uses 10-second cached Git repository and worktree lookups for unlabelled workers, and runs `hc read <terminal> --lines 12` for the selected worker's preview, which shows its last six lines with text.
 - `agent-resume` learns sessions from hooks.
   Claude's hook is in `agents/.claude/settings.json`.
   Codex and Antigravity keep theirs in machine-local files, so add them with `python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py install-hooks`.
   It resumes without the original launch flags, so a permission bypass is never turned back on.
-
-## Vendored mods
-
-These were read in full, then copied at a pinned commit with their licenses.
-They do not update on their own, so take a new version by copying it over and reading the diff.
-
-| Mod | Source | Commit | License | Local changes |
-|---|---|---|---|---|
-| `agent-deck-overview` | [zztalker/herdr-agent-deck](https://github.com/zztalker/herdr-agent-deck) | `eb7b7d4` | Apache-2.0 | Redesigned layout and cards, keyboard navigation |
-| `worktree-support` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | Refreshes worktrees on focus and while the window is active |
-| `worktree-actions` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | "Reveal in Finder" is now "Open folder", using `xdg-open` |
-
-- `agent-deck-overview` opens on the most urgent agent: arrows or `hjkl` move, `Enter` goes to it, `T` switches tab and `Esc` closes.
-- `agent-deck-overview` runs `hc machine ls` and, on its Terminals tab, `hc read` on non-agent terminals every 8 seconds.
 - `space-board` starts hidden in the Workspace layout and takes the repo from the focused terminal's folder (`git rev-parse --git-common-dir`).
-  The board shows full checklists for briefs assigned to live workers, along with worker states and counts of working and blocked workers for the active space and across spaces.
+  The board shows full checklists for briefs assigned to live workers in the active space, along with worker states and counts of working and blocked workers for the active space and across spaces.
   Both worker views use the space label when present and check the launch and foreground folders for unlabelled workers.
   It polls `hc ls --json`, `hc get`, memory, and load every 3 seconds and uses Herdr Core's status message on blocked or error rows.
-  It watches the repo's `.agents/briefs` folder and refreshes worktrees, briefs, and review reports every 10 seconds.
-  The merge queue shows today's named Git merges on main and merge records from active briefs.
+  It watches the repo's `.agents/briefs` folder to refresh active brief checklists, and polls worktrees, the brief catalog, merges, and review reports every 10 seconds.
+  The merge queue shows today's merges on main from named Git merges, the reflog, and brief merge records, along with active worktrees and their review or worker state.
   It shows up to five merged rows, newest first, with a count for any additional merges and a row for every unmerged worktree.
   It matches archived brief filenames under `.agents/briefs/done/` to today's named Git merges.
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start or which limit prevents a launch.
@@ -100,10 +92,26 @@ They do not update on their own, so take a new version by copying it over and re
   The board pauses polling and cancels its brief watcher while its column or the app window is hidden.
 - `worker-strip` uses one line when the space has no workers and expands to show tabs and a preview when workers appear.
   The toggle and Escape control whether the strip is visible.
-- `worktree-support` runs read-only `git` in your repos, and `gh pr list` at most once a minute per GitHub repo.
-  It refreshes worktree lists when focus changes, when a terminal ends, and every three seconds while the window is active.
-- `worktree-actions` runs your editor or `xdg-open` when you pick those items.
-  If a repo sets `git config herdr.worktreeRemove`, its "Remove worktree" runs that command with `sh -c`, after a confirm that shows it.
+
+## Vendored mods
+
+These were read in full, then copied at a pinned commit with their licenses.
+They do not update on their own, so take a new version by copying it over and reading the diff.
+
+| Mod | Source | Commit | License | Local changes |
+|---|---|---|---|---|
+| `agent-deck-overview` | [zztalker/herdr-agent-deck](https://github.com/zztalker/herdr-agent-deck) | `eb7b7d4` | Apache-2.0 | Redesigned layout and cards, keyboard navigation |
+| `worktree-support` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | Refreshes worktrees on space changes and while the window is active |
+| `worktree-actions` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | "Reveal in Finder" is now "Open folder", using `xdg-open` |
+
+- `agent-deck-overview` remembers the last tab, defaulting to Agents with the most urgent agent selected: arrows or `hjkl` move, `Enter` goes to it, `T` switches tab and `Esc` closes.
+- `agent-deck-overview` refreshes `hc machine ls --json` every 30 seconds and, on its Terminals tab, runs `hc read` on non-agent terminals every 8 seconds.
+- `worktree-support` runs read-only `git`, watches local `.git` folders, and polls `hc machine ls --json` every 15 seconds.
+  It probes for VS Code and Cursor at startup and runs `gh pr list` at most once a minute per GitHub repo.
+  It refreshes worktree lists when the window activates, when the active space changes, when a terminal or command ends, on `.git/worktrees` changes, and every three seconds while the window is active.
+- `worktree-actions` opens VS Code or Cursor and uses `xdg-open` for local folders alongside space, tab, and pull request actions.
+  If a repo sets `git config herdr.worktreeRemove`, "Remove worktree…" confirms and runs that command via `sh -c` in a new tab.
+  Otherwise a worktree space offers Herdr's built-in "Remove worktree" dialog.
 
 ## Verify board and strip changes
 
