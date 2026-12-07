@@ -27,6 +27,9 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   So: official binary only, no login-folder launcher or account switching, and never its tokens in another tool.
   Decided 2026-12-07: agy workers start like any other with `implementer-agy` (`--dangerously-skip-permissions`), review with `reviewer-agy`, and quota comes from `agy usage --json`.
   Verified 2026-12-07 on a live task (Herdr README audit): accurate findings, but 41% of the Starter weekly limit, so large-context jobs only. Each new worktree asks the user to trust the folder before the first task arrives.
+  Amp orb overflow: verified 2026-12-07 with `amp -ox --orb-size a1.small` and the task on stdin.
+  A read-only check came back in under 3 minutes; a code task pushed one `orb/<task>` branch (user approved), which the coordinator fetched, scanned with gitleaks, reviewed and merged like any worker branch.
+  Orbs run on Amp's default mode (Opus on the Claude Personal subscription), so they add machine capacity, not quota; they see only pushed commits, and Amp's commit hook adds `Amp-Thread-ID` and `Co-authored-by` trailers that the coordinator strips before merging.
 - [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
   Pi is installed and the template defaults to Kimi K3.1 Pro (model evaluation, 2026-12-07).
   Verified 2026-12-07: a live turn, and a resume by session ID from a second shell (`pi -p --session <id>`).

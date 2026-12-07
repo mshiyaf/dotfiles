@@ -263,5 +263,5 @@ Each phase starts only after the one before works in daily use.
    Built 2026-12-07: Noctalia "needs you" alert and a push guard every worker shares (a git-level block in the templates plus a PreToolUse hook), run as two workers on different pools at once.
    All Phase 2 features are built.
    Gate (a testing period after the features, not feature work): two weeks of daily use without lost approvals or overlapping writes.
-4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi.
+4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi; all four verified on live tasks 2026-12-07.
    Adopt only what saves time; keep the rest as fallbacks.
