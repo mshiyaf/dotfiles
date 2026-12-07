@@ -36,15 +36,15 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 
 ## Current setup
 
-| Layer | What is there (checked 2026-12-05) | Gap |
+| Layer | What is there (checked 2026-12-07) | Gap |
 | --- | --- | --- |
 | Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
-| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; Kimi configured | Pi: you try it standalone first, then decide (2026-12-05) |
+| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy, Pi on OpenCode Go | Pi recovery after SIGKILL waits on herdr-core#565 |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Six roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
-| Quota | `ai-usage --json` ranks Claude, Codex, Amp (tier, orbs, linked subscriptions) and Command Code | agy is deliberately not read |
+| Quota | `ai-usage --json` ranks Claude, Codex, Amp, Command Code, OpenCode Go and agy (`agy usage --json`) | One shared cache with rate-limit backoff is being built |
 
 The Phase 3 pilot updates decision 12 for Command Code.
 With the `commandcode` package stowed, its user mod reports status to `hc` and bounded workers can run interactively.
@@ -130,7 +130,7 @@ GOAT credits are per model; the best value for bulk work:
 **Terms.**
 
 - Anthropic: its Claude Code legal page bars third-party apps from offering Claude.ai login or routing plan credentials, but its help article on the Agent SDK (updated 2026-10-07) says third-party apps built on the SDK draw from your plan limits.
-  Amp's Claude support runs through the Agent SDK and works in orbs, so the linked Claude subscriptions stay (checked 2026-12-05).
+  Amp's Claude support runs through the Agent SDK and works in orbs, so the linked Claude subscriptions stay (checked 2026-12-07).
   They add no extra quota: Amp's Claude use counts against the same 5-hour and weekly limits as Claude Code.
   Pi has no such route, so Claude logins never go into Pi.
 - Antigravity (section 6 of Google's terms): calling the unmodified harness from another agent and headless `agy -p` are allowed; reusing its OAuth tokens, modifying or proxying it, and pooling access are not.
