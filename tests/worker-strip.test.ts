@@ -126,7 +126,10 @@ test("resizes at worker-count transitions while respecting manual heights and hi
 });
 
 test.each([
-  [210, true, []], [150, false, []], [32, true, [["layout.resize", { id: "strip", px: 150 }]]],
+  [210, true, []],
+  [150, false, [["layout.resize", { id: "strip", px: 32 }]]],
+  [150, true, []],
+  [32, true, [["layout.resize", { id: "strip", px: 150 }]]],
 ] as const)("starts a shown strip at %i px with workers present: %s", async (px, hasWorkers, calls) => {
   const herdr = await import("herdr");
   const run = spyOn(herdr, "run").mockImplementation(() => {});

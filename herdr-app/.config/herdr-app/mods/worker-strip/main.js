@@ -307,10 +307,11 @@ export default class WorkerStrip extends View {
     if (!strip) return;
     const firstPoll = this.stripHasWorkers === null;
     this.stripHasWorkers = hasWorkers;
-    // Only the compact height is part of the layout definition. Preserve saved heights on startup.
-    if (firstPoll && strip.size?.px != null && strip.size.px !== COMPACT_HEIGHT) return;
+    const savedHeight = strip.size?.px;
+    // Preserve heights set by dragging the strip before startup.
+    if (firstPoll && savedHeight != null && savedHeight !== COMPACT_HEIGHT && savedHeight !== PREVIEW_HEIGHT) return;
     const px = hasWorkers ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
-    if (strip.size?.px !== px) run("layout.resize", { id: strip.id, px });
+    if (savedHeight !== px) run("layout.resize", { id: strip.id, px });
   }
 
   refreshWorkers(cx) {
