@@ -45,6 +45,7 @@ function fixture(useXdg = false) {
   fs.writeFileSync(fetchLog, "");
 
   return {
+    root,
     writeAgy(command: string) {
       fs.writeFileSync(path.join(bin, "agy"), [
         "#!/bin/sh",
@@ -220,7 +221,6 @@ test.each([
   ["unsuccessful exit with a SUCCESS status", `printf '%s\\n' '{"status":"SUCCESS"}'; exit 3`, "agy usage exited with code 3"],
   ["bad JSON", "printf 'not JSON'", "agy usage returned invalid JSON"],
   ["missing buckets", `printf '%s\\n' '{"status":"SUCCESS"}'`, "no quota buckets returned"],
-  ["timeout", "exec /bin/sleep 30", "agy usage timed out after 10s"],
 ] as const)("reports unknown Antigravity usage for %s", (_scenario, command, note) => {
   const env = fixture();
   if (command) env.writeAgy(command);
@@ -231,4 +231,30 @@ test.each([
     rows: [{ ...agyPool, limit: "-", used: null, resetAt: null, note }],
   });
   expect(stderr).toBe("");
+});
+
+test("kills the Antigravity child holding stdout open on timeout", () => {
+  const env = fixture();
+  const pidFile = path.join(env.root, "agy-child.pid");
+  env.writeAgy('/bin/sleep 45 &\nprintf "%s\\n" "$!" > agy-child.pid\nwait');
+
+  try {
+    const { stdout, stderr } = env.run();
+    expect(agyUsage(stdout)).toMatchObject({
+      status: "unknown",
+      rows: [{ ...agyPool, limit: "-", used: null, resetAt: null, note: "agy usage timed out after 10s" }],
+    });
+    expect(stderr).toBe("");
+
+    const pid = fs.readFileSync(pidFile, "utf8").trim();
+    const status = Bun.spawnSync(["ps", "-o", "stat=", "-p", pid]).stdout.toString().trim();
+    expect(status).toMatch(/^(?:$|Z)/);
+  } finally {
+    if (fs.existsSync(pidFile)) {
+      const pid = Number(fs.readFileSync(pidFile, "utf8"));
+      try { process.kill(pid, "SIGKILL"); } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      }
+    }
+  }
 }, 15_000);

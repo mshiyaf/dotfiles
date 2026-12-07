@@ -1,10 +1,9 @@
 #!/usr/bin/env bun
 
-import { execFile, execFileSync } from "node:child_process";
+import { execFileSync, spawn } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { promisify } from "node:util";
 
 type Row = {
   agent: string;
@@ -347,23 +346,51 @@ async function ampRows(): Promise<Row[]> {
   }
 }
 
+type AntigravityUsageResult = { stdout: string; code: number } | { note: string };
+
+function runAntigravityUsage(): Promise<AntigravityUsageResult> {
+  return new Promise((resolve) => {
+    const detached = process.platform !== "win32";
+    const child = spawn("agy", ["usage", "--json"], { detached, stdio: ["ignore", "pipe", "ignore"] });
+    const chunks: Buffer[] = [];
+    let bytes = 0;
+    const finish = (result: AntigravityUsageResult) => {
+      clearTimeout(timer);
+      resolve(result);
+    };
+    const stop = (note: string) => {
+      // A descendant can keep stdout open even after agy exits.
+      try {
+        if (detached && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
+        else child.kill("SIGKILL");
+      } catch (error) {
+        if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
+      }
+      finish({ note });
+      child.stdout.destroy();
+    };
+    const timer = setTimeout(() => stop(`agy usage timed out after ${timeoutMs / 1000}s`), timeoutMs);
+    child.stdout.on("data", (chunk: Buffer) => {
+      bytes += chunk.length;
+      if (bytes > 1024 * 1024) stop("agy usage returned too much output");
+      else chunks.push(chunk);
+    });
+    child.on("error", (error: NodeJS.ErrnoException) => {
+      finish({ note: error.code === "ENOENT" ? "agy not found" : "agy usage failed" });
+    });
+    child.once("close", (code) => {
+      finish(code === null ? { note: "agy usage failed" } : { stdout: Buffer.concat(chunks).toString("utf8"), code });
+    });
+  });
+}
+
 async function antigravityRows(): Promise<Row[]> {
   const identity = { agent: "Antigravity", account: "default", pool: "default" };
   const unavailable = (note: string): Row[] => [{ ...identity, limit: "-", used: null, resetAt: null, note }];
-  let stdout: string;
-  let exitNote: string | undefined;
-  try {
-    ({ stdout } = await promisify(execFile)("agy", ["usage", "--json"], {
-      encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
-    }));
-  } catch (error) {
-    const { code, killed, stdout: output } = error as { code?: string | number; killed?: boolean; stdout?: string };
-    if (code === "ENOENT") return unavailable("agy not found");
-    if (killed && !code) return unavailable(`agy usage timed out after ${timeoutMs / 1000}s`);
-    if (typeof code !== "number") return unavailable("agy usage failed");
-    stdout = output ?? "";
-    exitNote = `agy usage exited with code ${code}`;
-  }
+  const result = await runAntigravityUsage();
+  if ("note" in result) return unavailable(result.note);
+  const { stdout, code } = result;
+  const exitNote = code === 0 ? undefined : `agy usage exited with code ${code}`;
 
   let usage;
   try {
