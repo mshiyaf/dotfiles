@@ -3,10 +3,10 @@ import { describe, expect, mock, test } from "bun:test";
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
 // Bun shares module mocks across test files, so keep these three lines the same in every mod test.
 mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}, svg: () => {}, View: class {} }));
-mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
-mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, Textarea: {}, TextareaState: class {}, v_flex: () => {}, v_virtual_list: () => {}, VirtualListScrollHandle: class { static new() { return new this(); } } }));
+mock.module("herdr", () => ({ agents() {}, checking() {}, closeOverlay() {}, exec() {}, focused() {}, hc() {}, home() {}, layout() {}, nextCommand() {}, notify() {}, openOverlay() {}, panes() {}, props() {}, readTextFile() {}, run() {}, setShared() {}, settings() {}, shared() {}, spaces() {}, terminals() {}, theme() {}, watchFolder() {}, window() {} }));
 
-const { age, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
+const { default: GitGraph, age, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
 
 const commit = (hash: string, ...parents: string[]) => ({ hash, parents });
 
@@ -34,6 +34,26 @@ describe("git graph lanes", () => {
   test("a closed lane is reused", () => {
     const rows = layoutLanes([commit("x", "base"), commit("y", "base"), commit("base", "root"), commit("z", "root"), commit("root")]);
     expect(rows[3].lane).toBe(1);
+  });
+});
+
+describe("git graph navigation", () => {
+  test.each([
+    ["first", -1, "a"],
+    ["last", 1, "b"],
+  ])("keeps the %s commit selected at a boundary", (_boundary, by, selected) => {
+    const view = new GitGraph();
+    const select = mock(() => {});
+    Object.assign(view, {
+      rows: [{ commit: commit("a") }, { commit: commit("b") }],
+      selected,
+      select,
+    });
+
+    view.move(by, {});
+
+    expect(select).not.toHaveBeenCalled();
+    expect(view.selected).toBe(selected);
   });
 });
 
@@ -67,6 +87,14 @@ describe("git graph parsing", () => {
     expect(parseNumstat("1\t2\tsrc/a b.js\n-\t-\timg.png\n")).toEqual([
       { added: "1", removed: "2", path: "src/a b.js" },
       { added: "-", removed: "-", path: "img.png" },
+    ]);
+  });
+
+  test("uses the new path for renamed files", () => {
+    expect(parseNumstat("1\t2\tdir/{a => b}/f\n3\t4\told.js => new.js\n5\t6\t{old => new}/f\n")).toEqual([
+      { added: "1", removed: "2", path: "dir/b/f" },
+      { added: "3", removed: "4", path: "new.js" },
+      { added: "5", removed: "6", path: "new/f" },
     ]);
   });
 });
