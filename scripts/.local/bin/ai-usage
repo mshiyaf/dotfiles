@@ -39,6 +39,9 @@ type AccountMetadata = { active: boolean; email?: string };
 type GetRows = (agent: string, account: string | null, load: () => Promise<Row[]>, metadata?: AccountMetadata) => Promise<Row[]>;
 const sourceKey = (agent: string, account: string) => JSON.stringify([agent, account]);
 const retryDelays = [5, 10, 20, 40, 60].map((minutes) => minutes * 60_000);
+const networkErrorNote = "usage request failed";
+const canBackOff = (message: string | null | undefined) =>
+  message === networkErrorNote || /^HTTP (429|5\d\d)$/.test(message ?? "");
 
 // Keep upstream bodies and exception messages out of the snapshot.
 class UsageError extends Error {
@@ -56,7 +59,7 @@ function httpError(response: Response): UsageError {
 
 function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[] {
   const { rows, fetchedAt, lastError, retryAt } = entry;
-  const info = { lastError: lastError!, retryAt: retryAt! };
+  const info = { lastError: lastError!, retryAt: retryAt ?? undefined };
   if (fetchedAt !== null && rows.length) {
     return rows.map((row) => ({ ...row, ...info, stale: true, fetchedAt }));
   }
@@ -88,7 +91,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
       const now = Date.now();
       const cachedAccount = account ?? cached?.rows?.[0]?.account ?? "default";
-      if (cached?.lastError && cached.retryAt !== null && now < cached.retryAt) {
+      if (cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
         return failedRows(agent, cachedAccount, cached);
       }
       if (cached && !cached.lastError && cached.fetchedAt !== null && Array.isArray(cached.rows)
@@ -104,13 +107,14 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
         return rows;
       } catch (error) {
-        const failure = error instanceof UsageError ? error : new UsageError("usage request failed");
-        const failures = Math.min((cached?.failures ?? 0) + 1, retryDelays.length);
+        const failure = error instanceof UsageError ? error : new UsageError("invalid usage response");
+        const previousFailures = canBackOff(cached?.lastError) ? cached?.failures ?? 0 : 0;
+        const failures = canBackOff(failure.message) ? Math.min(previousFailures + 1, retryDelays.length) : 0;
         const entry = {
           rows: cached?.rows ?? [],
           fetchedAt: cached?.fetchedAt ?? null,
           lastError: failure.message,
-          retryAt: Math.max(failure.retryAt ?? 0, Date.now() + retryDelays[failures - 1]!),
+          retryAt: failures ? Math.max(failure.retryAt ?? 0, Date.now() + retryDelays[failures - 1]!) : null,
           failures,
         };
         snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
@@ -172,11 +176,18 @@ function codexEmail(auth: any): string | undefined {
   const email = claims.email ?? claims["https://api.openai.com/profile"]?.email;
   return typeof email === "string" && /^[^\s@]+@[^\s@]+$/.test(email) ? email.toLowerCase() : undefined;
 }
-async function getJson(url: string, headers: Record<string, string>): Promise<any> {
+async function getJson(url: string, headers: Record<string, string>, redirect?: RequestRedirect): Promise<any> {
   const signal = AbortSignal.timeout(timeoutMs);
-  const response = await fetch(url, { headers, signal });
-  if (!response.ok) throw httpError(response);
-  return await response.json();
+  let body: string;
+  try {
+    const response = await fetch(url, { headers, signal, redirect });
+    if (!response.ok) throw httpError(response);
+    body = await response.text();
+  } catch (error) {
+    if (error instanceof UsageError) throw error;
+    throw new UsageError(networkErrorNote);
+  }
+  return JSON.parse(body);
 }
 
 function epoch(value: unknown): number | null {
@@ -399,13 +410,9 @@ async function openCodeGoRows(): Promise<Row[]> {
   }
   if (!key) throw new UsageError("not logged in");
 
-  const response = await fetch("https://opencode.ai/inference/go/v1/usage", {
-    headers: { Authorization: `Bearer ${key}`, accept: "application/json" },
-    redirect: "error",
-    signal: AbortSignal.timeout(timeoutMs),
-  });
-  if (!response.ok) throw httpError(response);
-  const data = await response.json();
+  const data = await getJson("https://opencode.ai/inference/go/v1/usage", {
+    Authorization: `Bearer ${key}`, accept: "application/json",
+  }, "error");
   const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
   const rows = windows.map(([window, limit]) => {
     const quota = data?.usage?.[window];

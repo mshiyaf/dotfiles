@@ -231,6 +231,35 @@ test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", 
   expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain(key);
 });
 
+test.each([undefined, 0o640])("recovers from a local key error immediately (mode %s)", (mode) => {
+  const env = fixture();
+  if (mode !== undefined) env.writeKey(mode);
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const failed = goPool(env.run({ now }).stdout);
+  expect(failed.rows[0].note).toBe(mode === undefined ? "not logged in" : "key file must have mode 600 or stricter");
+  expect(failed.rows[0].retryAt).toBeUndefined();
+  const goKey = JSON.stringify([pool.agent, pool.account]);
+  env.editSnapshot((snapshot) => { snapshot[goKey].retryAt = now + hour; });
+  env.writeKey();
+  const recovered = env.run({ body: rollingUsage(25), now: now + 1, args: mode === undefined ? [] : ["--refresh"] });
+  expect(goPool(recovered.stdout).left).toBe(75);
+  expect(env.requests()).toHaveLength(1);
+});
+
+test.each([400, 401, 403, 500, 503])("backs off only transient HTTP failures (HTTP %i)", (status) => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  env.run({ now, body: rollingUsage(25) });
+  const { stdout } = env.run({ now: now + 1, status, args: ["--refresh"], retryAfter: "480" });
+  const retryAt = status >= 500 ? now + 1 + 480_000 : undefined;
+  expect(goPool(stdout).rows[0]).toMatchObject({ stale: true, lastError: `HTTP ${status}` });
+  expect(goPool(stdout).rows[0].retryAt).toBe(retryAt);
+  const recovered = env.run({ now: now + 2, body: rollingUsage(50) });
+  expect(goPool(recovered.stdout).left).toBe(status >= 500 ? 75 : 50);
+  expect(env.requests()).toHaveLength(status >= 500 ? 2 : 3);
+});
+
 test.each([401, 403, 429, 500])("offers Claude login only for authentication errors (HTTP %i)", (status) => {
   const env = fixture();
   env.writeClaudeAccounts();
