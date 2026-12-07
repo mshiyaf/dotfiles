@@ -66,6 +66,33 @@ export const deepPushCommands = [
   "bash <<'EOF'\ngit push\nEOF",
   "bash <<-EOF\n\tgit push\n\tEOF",
   'x="$(bash <<\'EOF\'\ngit push\nEOF\n)"',
+  // Assignments with expansions before git, and expansions in command position.
+  "PATH=/usr/bin:$PATH git push",
+  "A=$B git push",
+  'A="$B" git push',
+  "A=${B:-x} git push",
+  "A=${B:- x} git push",
+  "A=$B C=${D}:e git push",
+  "env PATH=$PATH git push",
+  "env A=$B C=${D:-x} git push",
+  "$x git push",
+  "${x} git push",
+  '"$x" git push',
+  "$(echo) git push",
+  "`true` git push",
+  "$x env git push",
+  "sudo $x git push",
+  "git -C $dir push",
+  "git -c k=$v push",
+  "!git push",
+  // Words that stay whole once split only at blanks, but still expand to a push.
+  "git push$x",
+  "git$x push",
+  "git-push$x",
+  "git $x push",
+  "{git,push}",
+  "$x -c 'git push'",
+  "$x 'git push'",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -93,6 +120,9 @@ export const safeCommands = [
   "git pushd",
 ];
 
+// Safe commands with expansions the tokenizer-based hooks must still pass.
+export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", "$EDITOR notes.txt", "env A=$B git status", "ls *.txt", "[ -f $x ]", "git checkout $(git rev-parse HEAD)", "echo {a,b}"];
+
 // Safe because the text is only quoted; hooks that match the whole command string may differ.
 export const quotedPushText = ["echo git push", "printf '%s\\n' 'git push origin main'"];
 
@@ -113,7 +143,7 @@ describe("Claude Code push guard hook", () => {
     expect(runHook(hook, command)?.permissionDecision).toBe("ask");
   });
 
-  test.each([...safeCommands, ...quotedPushText, ...dataPushText])("leaves %s alone", (command) => {
+  test.each([...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...dataPushText])("leaves %s alone", (command) => {
     expect(runHook(hook, command)).toBeNull();
   });
 
@@ -205,7 +235,7 @@ describe("Command Code push guard hook", () => {
     expect(run(command)).toBe(true);
   });
 
-  test.each([...safeCommands, ...dataPushText])("allows %s", (command) => {
+  test.each([...safeCommands, ...expansionSafeCommands, ...dataPushText])("allows %s", (command) => {
     expect(run(command)).toBe(false);
   });
 
@@ -264,7 +294,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(run({ command: argv })).toBe("deny");
   });
 
-  test.each([...safeCommands, ...quotedPushText, ...dataPushText])("passes %s", (command) => {
+  test.each([...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...dataPushText])("passes %s", (command) => {
     expect(run({ command })).toBeNull();
   });
 

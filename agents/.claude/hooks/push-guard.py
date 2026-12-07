@@ -15,7 +15,9 @@ commands, and each one is checked structurally: leading VAR=value words and
 wrappers (sudo, env, command, exec, nohup, time, nice, xargs, timeout, ...) are
 skipped, git's global options are parsed so the first non-option word is the
 real subcommand, and strings handed to a shell (`bash -c`, eval, here-strings,
-`$(...)`, backticks, `find -exec`) are scanned recursively.
+`$(...)`, backticks, `find -exec`) are scanned recursively. A command word with
+an expansion ($x, ${x}, `...`, braces, globs) is unknown: it is matched against
+git and the shells as a wildcard, and any later word that starts a push denies.
 
 Known limit: a push fed to a shell through a pipe (`echo 'git push' | sh`) is
 not seen, because only the shell's own arguments are scanned.
@@ -37,11 +39,34 @@ PUNCT = ";()<>|&\n"
 ATOMS = re.compile(r"<<<|<<-?|<>|>>|>&|<&|&>>|&>|>\||\|&|&&|\|\||;;&|;;|;&|[();|&\n<>]")
 REDIRECTS = {"<<<", "<<", "<<-", "<>", ">>", ">&", "<&", "&>>", "&>", ">|", "<", ">"}
 
+# A word with an expansion, brace or glob could become other text, or vanish.
+UNKNOWN_WORD = re.compile(r"[$`{}*?\[]")
+EXPANSION = re.compile(r"\$\{[^}]*\}?|\$\([^)]*\)?|`[^`]*`?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]?|[*?\[\]{}]")
+
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
 
 
 class GuardError(Exception):
     pass
+
+
+def is_brace(word):
+    return "{" in word and ("," in word or ".." in word)
+
+
+def could_be(word, name):
+    """True if word, after expansion, could be name (or a path ending in name)."""
+    for text in (word, word.rsplit("/", 1)[-1]):
+        if is_brace(text):
+            return True  # brace expansion: any text
+        parts, pos = [], 0
+        for m in EXPANSION.finditer(text):
+            parts += [re.escape(text[pos : m.start()]), ".*"]
+            pos = m.end()
+        parts.append(re.escape(text[pos:]))
+        if re.fullmatch("".join(parts), name, re.S):
+            return True
+    return False
 
 
 def lex(text):
@@ -50,6 +75,10 @@ def lex(text):
     lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
     lexer.whitespace = " \t\r"
     lexer.commenters = ""
+    # Split words only at blanks and operators, as a shell does. Without this, shlex
+    # also splits at characters such as $ and :, so PATH=$PATH:/x or $x became
+    # several words and the real command word was misread.
+    lexer.whitespace_split = True
     out = []
     for token in lexer:
         if token and all(c in PUNCT for c in token):
@@ -392,6 +421,12 @@ def git_is_push(args, depth):
     if i >= len(args):
         return False
     sub = args[i]
+    if UNKNOWN_WORD.search(sub):
+        # push$x could be push itself; any expansion could be an option or nothing,
+        # so the next word may be the real subcommand. A bare $x is not read as push
+        # itself, matching the command word rule.
+        partial = EXPANSION.sub("", sub) != ""
+        return (partial and could_be(sub, "push")) or git_is_push(args[:i] + args[i + 1 :], depth)
     for _ in range(5):
         if sub not in aliases:
             break
@@ -412,6 +447,13 @@ def scan_words(words, heres, depth):
         if ASSIGN.match(words[0]) or words[0] in KEYWORDS:
             words = words[1:]
             continue
+        if is_brace(words[0]):
+            # {git,push} expands to several words: fail closed on any git ... push text.
+            return bool(re.search(r"git.*push", " ".join(words), re.S))
+        if len(words[0]) > 1 and words[0][0] in "!{}":
+            # A keyword glued to the next word, such as !git: read it as the keyword.
+            words = [words[0][1:]] + words[1:]
+            continue
         rest, more = unwrap(os.path.basename(words[0]), words[1:])
         if rest is None:
             break
@@ -423,6 +465,25 @@ def scan_words(words, heres, depth):
             return True
     if not words:
         return False
+    if words[0] not in ("[", "[[") and UNKNOWN_WORD.search(words[0]):
+        # Unknown program. It could be git or something that runs its arguments as code.
+        # A bare expansion ($x) is not read as git itself, or every $EDITOR call would be denied.
+        args, partial = words[1:], EXPANSION.sub("", words[0]) != ""
+        if partial and could_be(words[0], "git") and git_is_push(args, depth):
+            return True
+        if partial and could_be(words[0], "git-push"):
+            return True
+        if could_be(words[0], "bash") and scan_words(["bash"] + args, heres, depth + 1):
+            return True
+        if could_be(words[0], "su") and scan_words(["su"] + args, [], depth + 1):
+            return True
+        # eval of plain words runs those words, which the scan below covers.
+        if could_be(words[0], "eval") and any(re.search(r"[\s;&|()<>'\"]", a) for a in args):
+            if scan_string(" ".join(args), depth + 1):
+                return True
+        # Or it vanishes or is a wrapper: deny if any later word could start a push.
+        # Later unknown words are skipped: the scan that starts after them covers them.
+        return any(not UNKNOWN_WORD.search(words[k]) and scan_words(words[k:], heres, depth) for k in range(1, len(words)))
     prog, args = os.path.basename(words[0]), words[1:]
     if prog == "git-push":
         return True
