@@ -13,6 +13,10 @@ type Row = {
   used: number | null;
   resetAt: number | null;
   note?: string;
+  stale?: true;
+  fetchedAt?: number;
+  lastError?: string;
+  retryAt?: number;
 };
 
 const home = os.homedir();
@@ -20,8 +24,38 @@ const timeoutMs = 10_000;
 const antigravityTimeoutMs = 20_000;
 const defaultMaxAgeMs = 5 * 60_000;
 
-type SnapshotEntry = { rows: Row[]; fetchedAt: number; lastError: string | null; retryAt: number | null };
+type SnapshotEntry = {
+  rows: Row[];
+  fetchedAt: number | null;
+  lastError: string | null;
+  retryAt: number | null;
+  failures?: number;
+};
 type GetRows = (agent: string, account: string | null, load: () => Promise<Row[]>) => Promise<Row[]>;
+const retryDelays = [5, 10, 20, 40, 60].map((minutes) => minutes * 60_000);
+
+// Keep upstream bodies and exception messages out of the snapshot.
+class UsageError extends Error {
+  constructor(message: string, readonly retryAt: number | null = null) {
+    super(message);
+  }
+}
+
+function httpError(response: Response, prefix = ""): UsageError {
+  const header = response.headers.get("Retry-After")?.trim();
+  const now = Date.now();
+  const retryAt = !header ? NaN : /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
+  return new UsageError(`${prefix}HTTP ${response.status}`, Number.isFinite(retryAt) ? Math.max(now, retryAt) : null);
+}
+
+function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[] {
+  const { rows, fetchedAt, lastError, retryAt } = entry;
+  const info = { lastError: lastError!, retryAt: retryAt! };
+  if (fetchedAt !== null && rows.length) {
+    return rows.map((row) => ({ ...row, ...info, stale: true, fetchedAt }));
+  }
+  return [{ agent, account, pool: "default", limit: "-", used: null, resetAt: null, note: lastError!, ...info }];
+}
 
 async function sharedRows(maxAgeMs: number, refresh: boolean): Promise<Row[]> {
   const requestedAt = Date.now();
@@ -42,22 +76,39 @@ async function sharedRows(maxAgeMs: number, refresh: boolean): Promise<Row[]> {
       const key = (name: string) => JSON.stringify([agent, name]);
       // Amp reports its current account in the CLI output.
       const cachedKey = account === null
-        ? Object.keys(snapshot).find((id) => snapshot[id]?.rows?.[0]?.agent === agent)
+        ? Object.keys(snapshot).find((id) => id.startsWith(`[${JSON.stringify(agent)},`))
         : key(account);
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
-      if (Array.isArray(cached?.rows) && Number.isFinite(cached.fetchedAt)
-        && (cached.fetchedAt >= requestedAt || (!refresh && Date.now() - cached.fetchedAt < maxAgeMs))) {
+      const now = Date.now();
+      const cachedAccount = account ?? cached?.rows?.[0]?.account ?? "default";
+      if (cached?.lastError && cached.retryAt !== null && now < cached.retryAt) {
+        return failedRows(agent, cachedAccount, cached);
+      }
+      if (cached && !cached.lastError && cached.fetchedAt !== null && Array.isArray(cached.rows)
+        && (cached.fetchedAt >= requestedAt || (!refresh && now - cached.fetchedAt < maxAgeMs))) {
         return cached.rows;
       }
 
-      const rows = await load();
-      if (rows.length) {
+      changed = true;
+      try {
+        const rows = await load();
         const id = key(account ?? rows[0]!.account);
         if (cachedKey !== undefined && cachedKey !== id) delete snapshot[cachedKey];
         snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
-        changed = true;
+        return rows;
+      } catch (error) {
+        const failure = error instanceof UsageError ? error : new UsageError("usage request failed");
+        const failures = Math.min((cached?.failures ?? 0) + 1, retryDelays.length);
+        const entry = {
+          rows: cached?.rows ?? [],
+          fetchedAt: cached?.fetchedAt ?? null,
+          lastError: failure.message,
+          retryAt: failure.retryAt ?? Date.now() + retryDelays[failures - 1]!,
+          failures,
+        };
+        snapshot[cachedKey ?? key(cachedAccount)] = entry;
+        return failedRows(agent, cachedAccount, entry);
       }
-      return rows;
     };
 
     const rows = (await Promise.all([
@@ -119,7 +170,7 @@ function jwtExpiresSoon(token: string): boolean {
 async function getJson(url: string, headers: Record<string, string>): Promise<any> {
   const signal = AbortSignal.timeout(timeoutMs);
   const response = await fetch(url, { headers, signal });
-  if (!response.ok) throw new Error(`HTTP ${response.status}`);
+  if (!response.ok) throw httpError(response);
   return await response.json();
 }
 
@@ -131,8 +182,13 @@ function epoch(value: unknown): number | null {
 }
 
 function percent(value: unknown): number | null {
-  const parsed = typeof value === "number" ? value : Number(value);
+  const parsed = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
   return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : null;
+}
+
+function planNote(value: unknown): string | undefined {
+  return typeof value === "string" && /^(?:free|pro|plus|go|team|business|enterprise|edu|max(?:_5x|_20x)?|unknown)$/.test(value)
+    ? value : undefined;
 }
 
 function duration(ms: number): string {
@@ -199,48 +255,44 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
     let token = auth?.tokens?.access_token;
     let refreshToken = auth?.tokens?.refresh_token;
     const accountId = auth?.tokens?.account_id;
-    if (!token || !accountId) return [{ agent: "Codex", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
-    try {
-      if (refreshToken && jwtExpiresSoon(token)) {
-        const response = await fetch("https://auth.openai.com/oauth/token", {
-          method: "POST",
-          headers: { "Content-Type": "application/x-www-form-urlencoded" },
-          body: new URLSearchParams({
-            grant_type: "refresh_token",
-            refresh_token: refreshToken,
-            client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
-          }),
-          signal: AbortSignal.timeout(timeoutMs),
-        });
-        if (!response.ok) throw new Error(`token refresh HTTP ${response.status}`);
-        const refreshed: any = await response.json();
-        token = refreshed.access_token;
-        refreshToken = refreshed.refresh_token ?? refreshToken;
-        auth.tokens = { ...auth.tokens, access_token: token, refresh_token: refreshToken, id_token: refreshed.id_token ?? auth.tokens.id_token };
-        auth.last_refresh = new Date().toISOString();
-        writeJson(file, auth);
-      }
-      const data = await getJson("https://chatgpt.com/backend-api/wham/usage", {
-        Authorization: `Bearer ${token}`,
-        "chatgpt-account-id": accountId,
-        "OpenAI-Beta": "responses=experimental",
-        originator: "codex_cli_rs",
-        accept: "application/json",
+    if (!token || !accountId) throw new UsageError("not logged in");
+    if (refreshToken && jwtExpiresSoon(token)) {
+      const response = await fetch("https://auth.openai.com/oauth/token", {
+        method: "POST",
+        headers: { "Content-Type": "application/x-www-form-urlencoded" },
+        body: new URLSearchParams({
+          grant_type: "refresh_token",
+          refresh_token: refreshToken,
+          client_id: "app_EMoamEEZ73f0CkXaXp7hrann",
+        }),
+        signal: AbortSignal.timeout(timeoutMs),
       });
-      const windows = [data.rate_limit?.secondary_window, data.rate_limit?.primary_window].filter(Boolean);
-      if (!windows.length) return [{ agent: "Codex", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: data.plan_type ?? "no limits returned" }];
-      return windows.map((window: any) => ({
-        agent: "Codex",
-        account: name,
-        pool: "default",
-        limit: windowLabel(window.limit_window_seconds, "quota"),
-        used: percent(window.used_percent),
-        resetAt: epoch(window.reset_at) ?? (window.reset_after_seconds ? Date.now() + Number(window.reset_after_seconds) * 1000 : null),
-        note: data.plan_type,
-      }));
-    } catch (error) {
-      return [{ agent: "Codex", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: (error as Error).message }];
+      if (!response.ok) throw httpError(response, "token refresh ");
+      const refreshed: any = await response.json();
+      token = refreshed.access_token;
+      refreshToken = refreshed.refresh_token ?? refreshToken;
+      auth.tokens = { ...auth.tokens, access_token: token, refresh_token: refreshToken, id_token: refreshed.id_token ?? auth.tokens.id_token };
+      auth.last_refresh = new Date().toISOString();
+      writeJson(file, auth);
     }
+    const data = await getJson("https://chatgpt.com/backend-api/wham/usage", {
+      Authorization: `Bearer ${token}`,
+      "chatgpt-account-id": accountId,
+      "OpenAI-Beta": "responses=experimental",
+      originator: "codex_cli_rs",
+      accept: "application/json",
+    });
+    const windows = [data.rate_limit?.secondary_window, data.rate_limit?.primary_window].filter(Boolean);
+    if (!windows.some((window) => percent(window.used_percent) !== null)) throw new UsageError("no limits returned");
+    return windows.map((window: any) => ({
+      agent: "Codex",
+      account: name,
+      pool: "default",
+      limit: windowLabel(window.limit_window_seconds, "quota"),
+      used: percent(window.used_percent),
+      resetAt: epoch(window.reset_at) ?? (window.reset_after_seconds ? Date.now() + Number(window.reset_after_seconds) * 1000 : null),
+      note: planNote(data.plan_type),
+    }));
   })));
   return results.flat();
 }
@@ -260,31 +312,29 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
   if (!profiles.length) profiles.push({ name: active ?? "default", auth: readJson(live)?.claudeAiOauth });
 
   const results = await Promise.all(profiles.map(({ name, auth }) => getRows("Claude", name, async () => {
-    if (!auth?.accessToken) return [{ agent: "Claude", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
-    try {
-      const data = await getJson("https://api.anthropic.com/api/oauth/usage", {
-        Authorization: `Bearer ${auth.accessToken}`,
-        "anthropic-beta": "oauth-2025-04-20",
-        accept: "application/json",
-      });
-      const limits: Array<[string, any]> = [
-        ["5h", data.five_hour],
-        ["7d", data.seven_day],
-        ["7d Opus", data.seven_day_opus],
-        ["7d Sonnet", data.seven_day_sonnet],
-      ];
-      return limits.filter(([, value]) => value).map(([label, value]) => ({
-        agent: "Claude",
-        account: name,
-        pool: label.startsWith("7d ") ? label.slice(3) : "default",
-        limit: label,
-        used: percent(value.utilization),
-        resetAt: epoch(value.resets_at),
-        note: auth.subscriptionType,
-      }));
-    } catch (error) {
-      return [{ agent: "Claude", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: `${(error as Error).message}; run claude /login` }];
-    }
+    if (!auth?.accessToken) throw new UsageError("not logged in");
+    const data = await getJson("https://api.anthropic.com/api/oauth/usage", {
+      Authorization: `Bearer ${auth.accessToken}`,
+      "anthropic-beta": "oauth-2025-04-20",
+      accept: "application/json",
+    });
+    const limits: Array<[string, any]> = [
+      ["5h", data.five_hour],
+      ["7d", data.seven_day],
+      ["7d Opus", data.seven_day_opus],
+      ["7d Sonnet", data.seven_day_sonnet],
+    ];
+    const rows = limits.filter(([, value]) => value).map(([label, value]) => ({
+      agent: "Claude",
+      account: name,
+      pool: label.startsWith("7d ") ? label.slice(3) : "default",
+      limit: label,
+      used: percent(value.utilization),
+      resetAt: epoch(value.resets_at),
+      note: planNote(auth.subscriptionType),
+    }));
+    if (!rows.some((row) => row.used !== null)) throw new UsageError("no limits returned");
+    return rows;
   })));
   return results.flat();
 }
@@ -295,38 +345,35 @@ async function commandCodeRows(getRows: GetRows): Promise<Row[]> {
 }
 
 async function loadCommandCodeRows(auth: any): Promise<Row[]> {
-  if (!auth?.apiKey) return [{ agent: "CommandCode", account: "default", pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
-  try {
-    const data = await getJson("https://api.commandcode.ai/alpha/billing/credits", {
-      Authorization: `Bearer ${auth.apiKey}`,
-      "Content-Type": "application/json",
-      "User-Agent": "command-code-cli",
-      "x-command-code-cli-version": "ai-usage",
-      "x-command-code-cli-environment": "production",
+  if (!auth?.apiKey) throw new UsageError("not logged in");
+  const data = await getJson("https://api.commandcode.ai/alpha/billing/credits", {
+    Authorization: `Bearer ${auth.apiKey}`,
+    "Content-Type": "application/json",
+    "User-Agent": "command-code-cli",
+    "x-command-code-cli-version": "ai-usage",
+    "x-command-code-cli-environment": "production",
+  });
+  const limits = data.windowLimits;
+  const rows: Row[] = [];
+  for (const [label, value] of [["5h", limits?.fiveHour], ["7d", limits?.weekly]] as Array<[string, any]>) {
+    if (!value) continue;
+    rows.push({
+      agent: "CommandCode",
+      account: auth.userName ?? "default",
+      pool: "default",
+      limit: label,
+      used: value.cap > 0 ? percent(value.used / value.cap * 100) : null,
+      resetAt: epoch(value.resetAt),
+      note: `$${Number(data.credits?.monthlyCredits ?? 0).toFixed(2)} credits`,
     });
-    const limits = data.windowLimits;
-    const rows: Row[] = [];
-    for (const [label, value] of [["5h", limits?.fiveHour], ["7d", limits?.weekly]] as Array<[string, any]>) {
-      if (!value) continue;
-      rows.push({
-        agent: "CommandCode",
-        account: auth.userName ?? "default",
-        pool: "default",
-        limit: label,
-        used: value.cap > 0 ? percent(value.used / value.cap * 100) : null,
-        resetAt: epoch(value.resetAt),
-        note: `$${Number(data.credits?.monthlyCredits ?? 0).toFixed(2)} credits`,
-      });
-    }
-    return rows.length ? rows : [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "monthly", used: null, resetAt: null, note: `$${Number(data.credits?.monthlyCredits ?? 0).toFixed(2)} credits` }];
-  } catch (error) {
-    return [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "-", used: null, resetAt: null, note: (error as Error).message }];
   }
+  if (rows.some((row) => row.used !== null)) return rows;
+  if (typeof data.credits?.monthlyCredits !== "number") throw new UsageError("no usage returned");
+  return rows.length ? rows : [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "monthly", used: null, resetAt: null, note: `$${data.credits.monthlyCredits.toFixed(2)} credits` }];
 }
 
 async function openCodeGoRows(): Promise<Row[]> {
   const pool = { agent: "OpenCode Go", account: "default", pool: "default" };
-  const unavailable = (note: string): Row[] => [{ ...pool, limit: "-", used: null, resetAt: null, note }];
   const config = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
   const file = path.join(config, "ai-usage", "opencode-go.key");
   let key: string;
@@ -334,50 +381,47 @@ async function openCodeGoRows(): Promise<Row[]> {
     const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
     try {
       const stat = fs.fstatSync(fd);
-      if (!stat.isFile()) return unavailable("key path must be a regular file");
+      if (!stat.isFile()) throw new UsageError("key path must be a regular file");
       if ((stat.mode & 0o777) & ~0o600) {
         const note = "key file must have mode 600 or stricter";
         console.warn(`ai-usage: ${pool.agent} ${note}`);
-        return unavailable(note);
+        throw new UsageError(note);
       }
       key = fs.readFileSync(fd, "utf8").split("\n", 1)[0]!.trim();
     } finally {
       fs.closeSync(fd);
     }
   } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ENOENT") return unavailable("not logged in");
+    if (error instanceof UsageError) throw error;
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") throw new UsageError("not logged in");
     const note = "could not read key file";
     console.warn(`ai-usage: ${pool.agent} ${note}`);
-    return unavailable(note);
+    throw new UsageError(note);
   }
-  if (!key) return unavailable("not logged in");
+  if (!key) throw new UsageError("not logged in");
 
-  try {
-    const response = await fetch("https://opencode.ai/inference/go/v1/usage", {
-      headers: { Authorization: `Bearer ${key}`, accept: "application/json" },
-      redirect: "error",
-      signal: AbortSignal.timeout(timeoutMs),
-    });
-    if (!response.ok) return unavailable(`HTTP ${response.status}`);
-
-    const data = await response.json();
-    const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
-    const rows = windows.map(([window, limit]) => {
-      const quota = data?.usage?.[window];
-      const reported = typeof quota?.percent === "number" ? percent(quota.percent) : null;
-      const used = quota?.status === "rate-limited" ? 100 : reported;
-      const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
-      return { ...pool, limit, used, resetAt };
-    });
-    return rows.some((row) => row.used !== null) ? rows : unavailable("no usage returned");
-  } catch {
-    return unavailable("usage request failed");
-  }
+  const response = await fetch("https://opencode.ai/inference/go/v1/usage", {
+    headers: { Authorization: `Bearer ${key}`, accept: "application/json" },
+    redirect: "error",
+    signal: AbortSignal.timeout(timeoutMs),
+  });
+  if (!response.ok) throw httpError(response);
+  const data = await response.json();
+  const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
+  const rows = windows.map(([window, limit]) => {
+    const quota = data?.usage?.[window];
+    const reported = typeof quota?.percent === "number" ? percent(quota.percent) : null;
+    const used = quota?.status === "rate-limited" ? 100 : reported;
+    const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
+    return { ...pool, limit, used, resetAt };
+  });
+  if (!rows.some((row) => row.used !== null)) throw new UsageError("no usage returned");
+  return rows;
 }
 
 async function ampRows(): Promise<Row[]> {
   try {
-    const output = execFileSync("amp", ["usage"], { encoding: "utf8", timeout: timeoutMs });
+    const output = execFileSync("amp", ["usage"], { encoding: "utf8", timeout: timeoutMs, stdio: ["ignore", "pipe", "ignore"] });
     const account = output.match(/Signed in as\s+([^\s]+)/)?.[1] ?? "default";
     const rows: Row[] = [];
     const daily = output.match(/Amp Free:\s+(\d+)% remaining today/);
@@ -401,14 +445,17 @@ async function ampRows(): Promise<Row[]> {
     for (const sub of output.matchAll(/(Claude|ChatGPT) Subscription(?: \(Legacy\))? "([^"]+)":(?:\*\*)?\s+(.+)/g)) {
       const pool = `${sub[1].toLowerCase()}:${sub[2]}`;
       const windows = [...sub[3].matchAll(/(5-hour|weekly) limit (\d+)% remaining, resets in [^(]*\(([^)]+)\)/g)];
-      if (!windows.length) rows.push({ agent: "Amp", account, pool, limit: "-", used: null, resetAt: null, note: sub[3].replace(/ - https:\S+/, "") });
+      if (!windows.length) rows.push({ agent: "Amp", account, pool, limit: "-", used: null, resetAt: null, note: "no limits returned" });
       for (const window of windows) rows.push({ agent: "Amp", account, pool, limit: window[1] === "5-hour" ? "5h" : "7d", used: 100 - Number(window[2]), resetAt: Date.parse(window[3]) || null });
     }
     const credits = output.match(/Individual credits:\s+\$([\d.]+) remaining/);
     if (credits) rows.push({ agent: "Amp", account, pool: "credits", limit: "credits", used: null, resetAt: null, note: `$${credits[1]} left` });
-    return rows.length ? rows : [{ agent: "Amp", account, pool: "default", limit: "-", used: null, resetAt: null, note: "no usage returned" }];
+    if (!rows.length) throw new UsageError("no usage returned");
+    return rows;
   } catch (error) {
-    return [{ agent: "Amp", account: "default", pool: "default", limit: "-", used: null, resetAt: null, note: (error as Error).message }];
+    if (error instanceof UsageError) throw error;
+    const code = (error as NodeJS.ErrnoException).code;
+    throw new UsageError(code === "ENOENT" ? "amp not found" : "amp usage failed");
   }
 }
 
@@ -452,9 +499,8 @@ function runAntigravityUsage(): Promise<AntigravityUsageResult> {
 
 async function antigravityRows(): Promise<Row[]> {
   const identity = { agent: "Antigravity", account: "default", pool: "default" };
-  const unavailable = (note: string): Row[] => [{ ...identity, limit: "-", used: null, resetAt: null, note }];
   const result = await runAntigravityUsage();
-  if ("note" in result) return unavailable(result.note);
+  if ("note" in result) throw new UsageError(result.note);
   const { stdout, code } = result;
   const exitNote = code === 0 ? undefined : `agy usage exited with code ${code}`;
 
@@ -462,15 +508,15 @@ async function antigravityRows(): Promise<Row[]> {
   try {
     usage = JSON.parse(stdout);
   } catch {
-    return unavailable(exitNote ?? "agy usage returned invalid JSON");
+    throw new UsageError(exitNote ?? "agy usage returned invalid JSON");
   }
   if (usage?.status !== "SUCCESS") {
-    if (typeof usage?.status === "string" && usage.status) return unavailable(`agy usage status: ${usage.status}`);
-    return unavailable(exitNote ?? "agy usage did not return a status");
+    if (["ERROR", "UNAUTHENTICATED"].includes(usage?.status)) throw new UsageError(`agy usage status: ${usage.status}`);
+    throw new UsageError(exitNote ?? "agy usage did not return a status");
   }
-  if (exitNote) return unavailable(exitNote);
+  if (exitNote) throw new UsageError(exitNote);
   const groups = usage.command?.data?.groups;
-  if (!Array.isArray(groups)) return unavailable("no quota buckets returned");
+  if (!Array.isArray(groups)) throw new UsageError("no quota buckets returned");
   const rows: Row[] = [];
   for (const group of groups) {
     if (!Array.isArray(group?.buckets)) continue;
@@ -486,7 +532,8 @@ async function antigravityRows(): Promise<Row[]> {
       });
     }
   }
-  return rows.length ? rows : unavailable("no quota buckets returned");
+  if (!rows.some((row) => row.used !== null)) throw new UsageError("no quota buckets returned");
+  return rows;
 }
 
 const colors = !("NO_COLOR" in process.env)
@@ -503,6 +550,19 @@ const resetColor = (resetAt: number | null) => {
 };
 const isErrorNote = (note?: string) => /(?:HTTP \d+|not logged in|no .* returned|open .* rerun)/i.test(note ?? "");
 
+function fetchStatus(row: Row): string {
+  if (!row.lastError) return "";
+  if (row.lastError.endsWith("HTTP 429") && row.retryAt !== undefined) {
+    return `rate limited, retry in ${Math.max(0, Math.ceil((row.retryAt - Date.now()) / 60_000))} min`;
+  }
+  const detail = row.stale ? `cached ${Math.max(0, Math.floor((Date.now() - row.fetchedAt!) / 60_000))} min ago` : row.lastError;
+  if (!/HTTP 40[13]$/.test(row.lastError)) return detail;
+  const hint = row.agent === "Claude" ? "run claude /login"
+    : row.agent === "Codex" ? "run codex login"
+    : row.agent === "OpenCode Go" ? "check the configured key" : "check your login";
+  return `${detail}, ${hint}`;
+}
+
 const BAR_WIDTH = 12;
 
 function bar(used: number | null): string {
@@ -518,18 +578,20 @@ function render(pools: Pool[]): string {
       const left = (row: Row) => row.used === null ? Infinity : 100 - row.used;
       return left(a) - left(b);
     });
-    const sharedNote = rows.every((row) => row.note === rows[0]!.note && !isErrorNote(row.note))
-      ? rows[0]!.note
+    const first = rows[0]!;
+    const sharedNote = !first.lastError && rows.every((row) => row.note === first.note && !isErrorNote(row.note))
+      ? first.note
       : undefined;
     const effective = pool.left === null ? "" : paint(quotaColor(100 - pool.left), `${Math.round(pool.left)}% usable`);
     const incomplete = pool.usageIncomplete ? paint(33, "usage incomplete") : "";
-    const header = [paint(1, poolLabel(pool)), sharedNote ? paint(2, sharedNote) : "", effective, incomplete]
+    const cacheStatus = fetchStatus(first);
+    const header = [paint(1, poolLabel(pool)), sharedNote ? paint(2, sharedNote) : "", effective, incomplete, cacheStatus && paint(2, cacheStatus)]
       .filter(Boolean).join(paint(2, " · "));
     const width = Math.max(...rows.map((row) => row.limit.length));
     const lines = rows.map((row) => {
       const parts = [`  ${row.limit.padEnd(width)}  ${bar(row.used)}`];
       if (row.resetAt) parts.push(paint(resetColor(row.resetAt), `resets ${resetText(row.resetAt)}`));
-      if (!sharedNote && row.note) parts.push(paint(isErrorNote(row.note) ? 31 : 2, row.note));
+      if (!sharedNote && row.note && row.note !== row.lastError) parts.push(paint(isErrorNote(row.note) ? 31 : 2, row.note));
       return parts.join(paint(2, "  ·  "));
     });
     return [header, ...lines].join("\n");

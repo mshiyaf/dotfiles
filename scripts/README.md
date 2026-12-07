@@ -18,6 +18,8 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   All callers share a private snapshot at `${XDG_CACHE_HOME:-~/.cache}/ai-usage/snapshot.json`, with refreshes serialized by `flock`.
   Entries refresh after five minutes by default.
   Use `--max-age <seconds>` to change that threshold or `--refresh` to request a fresh read.
+  Failed reads keep the last good quota and mark it as cached.
+  Failed sources wait until the provider allows a retry or back off from five minutes to an hour, including when you use `--refresh`.
   See [OpenCode Go usage](../pi/README.md#opencode-go-usage) to enable its 5-hour, weekly, and monthly quotas.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.

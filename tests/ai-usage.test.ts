@@ -21,7 +21,10 @@ globalThis.fetch = async (input, init) => {
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
   if (process.env.FETCH_DELAY) await Bun.sleep(Number(process.env.FETCH_DELAY));
   const status = Number(process.env.FETCH_STATUS);
-  if (status !== 200) return new Response(authorization, { status });
+  if (status !== 200) return new Response(authorization, {
+    status,
+    headers: process.env.FETCH_RETRY_AFTER ? { "Retry-After": process.env.FETCH_RETRY_AFTER } : undefined,
+  });
   return Response.json(JSON.parse(process.env.FETCH_BODY));
 };
 `;
@@ -48,8 +51,8 @@ function fixture(useXdg = false) {
 
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
-  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0 }: {
-    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number;
+  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "" }: {
+    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -63,6 +66,7 @@ function fixture(useXdg = false) {
       FETCH_STATUS: String(status),
       FETCH_BODY: JSON.stringify(body),
       FETCH_DELAY: String(delay),
+      FETCH_RETRY_AFTER: retryAfter,
       TEST_KEY: key,
       NO_COLOR: "1",
     },
@@ -72,6 +76,19 @@ function fixture(useXdg = false) {
   return {
     root,
     snapshotFile,
+    editSnapshot(edit: (snapshot: Record<string, any>) => void) {
+      const snapshot = JSON.parse(fs.readFileSync(snapshotFile, "utf8"));
+      edit(snapshot);
+      fs.writeFileSync(snapshotFile, JSON.stringify(snapshot));
+    },
+    writeClaudeAccounts() {
+      const dir = path.join(home, ".local/share/ai-accounts/claude");
+      fs.mkdirSync(dir, { recursive: true });
+      for (const account of ["personal", "work"]) {
+        fs.writeFileSync(path.join(dir, `${account}.json`),
+          JSON.stringify({ claudeAiOauth: { accessToken: `test-claude-${account}` } }));
+      }
+    },
     spawn: (options?: Parameters<typeof command>[0]) => Bun.spawn(command(options)),
     writeAgy(command: string) {
       fs.writeFileSync(path.join(bin, "agy"), [
@@ -144,6 +161,59 @@ test("concurrent callers share one refresh", async () => {
     expect(goPool(stdout).left).toBe(69);
   }
   expect(env.requests()).toHaveLength(1);
+});
+
+test.each(["seconds", "HTTP date"])("preserves last good quota and respects Retry-After %s", (format) => {
+  const env = fixture();
+  env.writeKey();
+  env.run({ body: rollingUsage(31) });
+  const now = Date.now();
+  const retryAfter = format === "seconds" ? "180" : new Date(now + 180_000).toUTCString();
+  const { stdout } = env.run({ status: 429, retryAfter, args: ["--refresh"] });
+  const quota = goPool(stdout);
+  expect(quota.left).toBe(69);
+  expect(quota.rows[0].stale).toBe(true);
+  expect(quota.rows[0].fetchedAt).toBeLessThanOrEqual(now);
+  expect(quota.rows[0].retryAt).toBeGreaterThan(now + 178_000);
+  expect(quota.rows[0].retryAt).toBeLessThan(now + 182_000);
+  expect(env.run({ status: 429, json: false, args: ["--refresh"] }).stdout).toContain("rate limited, retry in 3 min");
+  expect(env.requests()).toHaveLength(2);
+});
+
+test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", () => {
+  const env = fixture();
+  env.writeKey();
+  env.run({ body: rollingUsage(31) });
+  const goKey = JSON.stringify([pool.agent, pool.account]);
+  const expireBackoff = () => env.editSnapshot((snapshot) => { snapshot[goKey].retryAt = Date.now() - 1; });
+  for (const minutes of [5, 10, 20, 40, 60, 60]) {
+    const now = Date.now();
+    const { stdout } = env.run({ status: "throw", args: ["--refresh"] });
+    const { rows } = goPool(stdout);
+    expect(rows[0]).toMatchObject({ used: 31, stale: true, lastError: "usage request failed" });
+    expect(rows[0].retryAt - now).toBeGreaterThanOrEqual(minutes * 60_000);
+    expect(rows[0].retryAt - now).toBeLessThan(minutes * 60_000 + 2_000);
+    expireBackoff();
+  }
+  expect(env.run({ status: "throw", json: false, args: ["--refresh"] }).stdout).toContain("cached 0 min ago");
+  expireBackoff();
+  const { stdout } = env.run({ body: rollingUsage(55), args: ["--refresh"] });
+  expect(goPool(stdout).rows[0].stale).toBeUndefined();
+  const next = goPool(env.run({ status: "throw", args: ["--refresh"] }).stdout).rows[0];
+  expect(next.retryAt - Date.now()).toBeLessThanOrEqual(5 * 60_000);
+  expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain(key);
+});
+
+test.each([401, 403, 429, 500])("offers Claude login only for authentication errors (HTTP %i)", (status) => {
+  const env = fixture();
+  env.writeClaudeAccounts();
+  const { stdout } = env.run({ status, json: false });
+  expect(stdout.includes("run claude /login")).toBe(status === 401 || status === 403);
+  expect(env.requests()).toHaveLength(2);
+  expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))).toMatchObject({
+    [JSON.stringify(["Claude", "personal"])]: { lastError: `HTTP ${status}` },
+    [JSON.stringify(["Claude", "work"])]: { lastError: `HTTP ${status}` },
+  });
 });
 
 test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usage", (rolling) => {
