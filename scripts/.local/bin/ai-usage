@@ -351,27 +351,31 @@ async function antigravityRows(): Promise<Row[]> {
   const identity = { agent: "Antigravity", account: "default", pool: "default" };
   const unavailable = (note: string): Row[] => [{ ...identity, limit: "-", used: null, resetAt: null, note }];
   let stdout: string;
+  let exitNote: string | undefined;
   try {
     ({ stdout } = await promisify(execFile)("agy", ["usage", "--json"], {
       encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
     }));
   } catch (error) {
-    const { code, killed } = error as { code?: string | number; killed?: boolean };
+    const { code, killed, stdout: output } = error as { code?: string | number; killed?: boolean; stdout?: string };
     if (code === "ENOENT") return unavailable("agy not found");
     if (killed && !code) return unavailable(`agy usage timed out after ${timeoutMs / 1000}s`);
-    if (typeof code === "number") return unavailable(`agy usage exited with code ${code}`);
-    return unavailable("agy usage failed");
+    if (typeof code !== "number") return unavailable("agy usage failed");
+    stdout = output ?? "";
+    exitNote = `agy usage exited with code ${code}`;
   }
 
   let usage;
   try {
     usage = JSON.parse(stdout);
   } catch {
-    return unavailable("agy usage returned invalid JSON");
+    return unavailable(exitNote ?? "agy usage returned invalid JSON");
   }
   if (usage?.status !== "SUCCESS") {
-    return unavailable(typeof usage?.status === "string" ? `agy usage status: ${usage.status}` : "agy usage did not return a status");
+    if (typeof usage?.status === "string" && usage.status) return unavailable(`agy usage status: ${usage.status}`);
+    return unavailable(exitNote ?? "agy usage did not return a status");
   }
+  if (exitNote) return unavailable(exitNote);
   const groups = usage.command?.data?.groups;
   if (!Array.isArray(groups)) return unavailable("no quota buckets returned");
   const rows: Row[] = [];
