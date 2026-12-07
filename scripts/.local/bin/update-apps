@@ -10,7 +10,7 @@
 # pacman -U.
 #
 # It also drives the self-updating CLIs and toolchains that live outside pacman
-# (claude, codex, amp, agy, herdr, opencode, opencode2, mise, rustup, uv) by
+# (claude, codex, amp, agy, herdr, mise, rustup, uv) by
 # running each one's own updater, so one command covers everything paru doesn't.
 #
 # Usage:

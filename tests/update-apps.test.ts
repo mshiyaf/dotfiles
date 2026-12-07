@@ -51,7 +51,7 @@ function fixture(): Fixture {
     if (!found) throw new Error(`Missing system tool: ${tool}`);
     fs.symlinkSync(found, path.join(bin, tool));
   }
-  for (const tool of ["bun", "npm", "opencode", "opencode2"]) {
+  for (const tool of ["amp", "codex", "npm"]) {
     fs.writeFileSync(path.join(bin, tool), probeStub, { mode: 0o755 });
   }
   fs.writeFileSync(path.join(bin, "curl"), "#!/usr/bin/env bash\nexit 22\n", { mode: 0o755 });
@@ -84,7 +84,7 @@ describe("update-apps", () => {
         TMPDIR: env.root,
         GITHUB_TOKEN: "fixture-token",
         FZF_CAPTURE: env.fzfCapture,
-        STUB_OPENCODE2_OUTPUT: "v2.0.0",
+        STUB_AMP_OUTPUT: "2.0.0 (released today)",
         STUB_NPM_OUTPUT: "2.0.0",
       },
       stdout: "pipe",
@@ -94,11 +94,11 @@ describe("update-apps", () => {
     expect(result.exitCode).toBe(0);
     expect(result.stderr.toString()).toBe("");
     const toolLines = fs.readFileSync(env.fzfCapture, "utf8").split("\n").filter((line) =>
-      line.startsWith("opencode\t") || line.startsWith("opencode2\t")
+      line.startsWith("codex\t") || line.startsWith("amp\t")
     );
     expect(toolLines).toEqual([
-      "opencode\tOpenCode  (?, version check failed)",
-      "opencode2\tOpenCode 2 (beta)  (2.0.0, up to date)",
+      "codex\tCodex CLI  (?, version check failed)",
+      "amp\tAmp CLI  (2.0.0, up to date)",
     ]);
   });
 });

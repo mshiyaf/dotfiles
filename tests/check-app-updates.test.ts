@@ -48,6 +48,9 @@ if url not in responses:
 sys.stdout.write(responses[url])
 `;
 
+// A version command without a pipeline, so the probe itself is what fails or gets drained.
+const directCodexVersion = 'TOOL_VERSION[codex]="codex --version"\n';
+
 type Fixture = {
   root: string;
   home: string;
@@ -84,7 +87,7 @@ function fixture(): Fixture {
   }
 
   for (const tool of [
-    "agy", "amp", "bun", "claude", "codex", "gh", "herdr", "mise", "npm", "opencode", "opencode2",
+    "agy", "amp", "bun", "claude", "codex", "gh", "herdr", "mise", "npm",
     "pacman", "rustc", "rustup", "uv",
   ]) {
     fs.writeFileSync(path.join(bin, tool), probeStub, { mode: 0o755 });
@@ -120,7 +123,7 @@ function probes(env: Fixture, program?: string): Probe[] {
   return program ? parsed.filter((probe) => probe.program === program) : parsed;
 }
 
-function isolatedAllScript(env: Fixture) {
+function isolatedScript(env: Fixture, overrides = "") {
   const sourceBin = path.dirname(script);
   const targetBin = path.join(env.root, "scripts/.local/bin");
   const targetShare = path.join(env.root, "scripts/.local/share");
@@ -133,7 +136,7 @@ function isolatedAllScript(env: Fixture) {
     path.join(targetShare, "manual-apps.sh"),
   );
   // Keep the all-apps integration test isolated from the real /opt installation.
-  fs.appendFileSync(path.join(targetShare, "manual-apps.sh"), "\ncommand_code_local() { return 1; }\n");
+  fs.appendFileSync(path.join(targetShare, "manual-apps.sh"), `\ncommand_code_local() { return 1; }\n${overrides}`);
   return scriptPath;
 }
 
@@ -169,7 +172,7 @@ describe("check-app-updates", () => {
     expect(result.exitCode).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
-      `${red}✗ unknown app: not-an-app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|photocraft|pdfcraft|wordcraft|deckcraft|gridcraft|claude|codex|amp|agy|herdr|opencode|opencode2|mise|rustup|uv)${reset}\n`,
+      `${red}✗ unknown app: not-an-app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|photocraft|pdfcraft|wordcraft|deckcraft|gridcraft|claude|codex|amp|agy|herdr|mise|rustup|uv)${reset}\n`,
     );
     expect(probes(env, "curl")).toEqual([]);
   });
@@ -232,26 +235,24 @@ describe("check-app-updates", () => {
 
   test("reports a failed tool version check and continues with the next tool", () => {
     const env = fixture();
-    for (const tool of [
-      "agy", "amp", "claude", "codex", "gh", "herdr", "mise", "pacman", "rustc", "rustup", "uv",
-    ]) {
+    for (const tool of ["agy", "claude", "gh", "herdr", "mise", "pacman", "rustc", "rustup", "uv"]) {
       fs.rmSync(path.join(env.bin, tool));
     }
 
     const result = run(env, "all", {
       GITHUB_TOKEN: "fixture-token",
-      STUB_OPENCODE2_OUTPUT: "v2.0.0",
+      STUB_AMP_OUTPUT: "2.0.0 (released today)",
       STUB_NPM_OUTPUT: "2.0.0",
-    }, isolatedAllScript(env));
+    }, isolatedScript(env, directCodexVersion));
 
     expect(result.exitCode).toBe(1);
-    expect(result.stdout).toContain(`${yellow}⚠ opencode: ? (version check failed)${reset}\n`);
-    expect(result.stdout).toContain(`${green}✓ opencode2: 2.0.0 (up to date)${reset}\n`);
+    expect(result.stdout).toContain(`${yellow}⚠ codex: ? (version check failed)${reset}\n`);
+    expect(result.stdout).toContain(`${green}✓ amp: 2.0.0 (up to date)${reset}\n`);
     expect(result.stderr).toBe("");
     expect(probes(env).filter(({ program }) => program !== "curl")).toEqual([
-      { program: "opencode", args: ["--version"] },
-      { program: "opencode2", args: ["--version"] },
-      { program: "npm", args: ["view", "@opencode-ai/cli", "dist-tags.latest"] },
+      { program: "codex", args: ["--version"] },
+      { program: "amp", args: ["--version"] },
+      { program: "npm", args: ["view", "@sourcegraph/amp", "version"] },
     ]);
   });
 
@@ -274,15 +275,15 @@ describe("check-app-updates", () => {
   test("accepts delayed extra output from a successful version probe", () => {
     const env = fixture();
 
-    const result = run(env, "opencode", {
+    const result = run(env, "codex", {
       GITHUB_TOKEN: "fixture-token",
-      STUB_OPENCODE_OUTPUT: "1.2.3",
-      STUB_OPENCODE_OUTPUT_DELAY: "0.1",
+      STUB_CODEX_OUTPUT: "1.2.3",
+      STUB_CODEX_OUTPUT_DELAY: "0.1",
       STUB_NPM_OUTPUT: "1.2.3",
-    });
+    }, isolatedScript(env, directCodexVersion));
 
     expect(result.exitCode).toBe(0);
-    expect(result.stdout).toBe(`${green}✓ opencode: 1.2.3 (up to date)${reset}\n`);
+    expect(result.stdout).toBe(`${green}✓ codex: 1.2.3 (up to date)${reset}\n`);
     expect(result.stderr).toBe("");
   });
 

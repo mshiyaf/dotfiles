@@ -12,8 +12,8 @@
 #   check-app-updates t3code   Check a single app (t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine,
 #                              a Craft app: photocraft|pdfcraft|wordcraft|deckcraft|gridcraft,
 #                              an Omarchy recipe: hype|disktree-bin,
-#                              or a self-updating tool: claude|codex|amp|agy|herdr|opencode|
-#                              opencode2|mise|rustup|uv)
+#                              or a self-updating tool: claude|codex|amp|agy|herdr|mise|
+#                              rustup|uv)
 #
 # Exit: 0 if everything is current, 1 if anything is outdated or unknown.
 

@@ -270,8 +270,6 @@ declare -A TOOL_LABEL=(
   [amp]="Amp CLI"
   [agy]="Antigravity CLI"
   [herdr]="herdr"
-  [opencode]="OpenCode"
-  [opencode2]="OpenCode 2 (beta)"
   [mise]="mise runtimes + npm tools"
   [rustup]="Rust (rustup)"
   [uv]="uv + uv tools"
@@ -282,10 +280,6 @@ declare -A TOOL_UPDATE=(
   [amp]="amp update"
   [agy]="agy update"
   [herdr]="herdr update"
-  [opencode]="opencode upgrade"
-  # bun's global dir resolves to ~ (~/package.json), shared with the Playwright
-  # the browser skill imports from ~/node_modules - `add -g` updates in place.
-  [opencode2]="bun add -g --trust @opencode-ai/cli@latest"
   # Upgrades runtimes within the versions pinned in ~/.config/mise/config.toml,
   # plus npm-backed tools there (firebase-tools). mise itself comes from pacman.
   [mise]="mise upgrade"
@@ -299,8 +293,6 @@ declare -A TOOL_VERSION=(
   [amp]="amp --version | cut -d' ' -f1"
   [agy]="agy --version"
   [herdr]="herdr --version | cut -d' ' -f2"
-  [opencode]="opencode --version"
-  [opencode2]="opencode2 --version | cut -d' ' -f2 | sed 's/^v//'"
   [mise]="mise --version | cut -d' ' -f1"
   [rustup]="rustc --version | cut -d' ' -f2"
   [uv]="uv --version | cut -d' ' -f2"
@@ -309,8 +301,6 @@ declare -A TOOL_LATEST=(
   [claude]="npm view @anthropic-ai/claude-code version"
   [codex]="npm view @openai/codex version"
   [amp]="npm view @sourcegraph/amp version"
-  [opencode]="npm view opencode-ai version"
-  [opencode2]="npm view @opencode-ai/cli dist-tags.latest"
   [herdr]="curl -fsSL https://herdr.dev/latest.json | python3 -c 'import json, sys; print(json.load(sys.stdin)[\"version\"])'"
 )
 declare -A TOOL_OUTDATED=(
@@ -318,7 +308,7 @@ declare -A TOOL_OUTDATED=(
   [rustup]=tool_outdated_rustup
   [uv]=tool_outdated_uv
 )
-TOOL_ORDER=(claude codex amp agy herdr opencode opencode2 mise rustup uv)
+TOOL_ORDER=(claude codex amp agy herdr mise rustup uv)
 
 tool_outdated_mise() {
   mise outdated --json 2>/dev/null | python3 -c "
