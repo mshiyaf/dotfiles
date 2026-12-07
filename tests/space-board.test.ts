@@ -639,13 +639,18 @@ describe("space board loaders", () => {
     expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
   });
 
-  test("treats a terminal outside Git as having no repository", async () => {
-    const cwd = "/home/dev";
-    const outside = stubExec(() => ({
-      code: 128,
-      stdout: "",
+  test.each([
+    {
+      name: "parent directories",
       stderr: "fatal: not a git repository (or any of the parent directories): .git\n",
-    }));
+    },
+    {
+      name: "mount boundary",
+      stderr: "fatal: not a git repository (or any parent up to mount point /mnt)\nStopping at filesystem boundary (GIT_DISCOVERY_ACROSS_FILESYSTEM not set).\n",
+    },
+  ])("treats a terminal outside Git at a $name as having no repository", async ({ stderr }) => {
+    const cwd = "/home/dev";
+    const outside = stubExec(() => ({ code: 128, stdout: "", stderr }));
     expect(await data.loadRepo({ exec: outside.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
 
     const failed = stubExec(() => ({ code: 128, stdout: "", stderr: "fatal: bad object HEAD\n" }));
