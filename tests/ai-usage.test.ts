@@ -45,6 +45,13 @@ function fixture(useXdg = false) {
   fs.writeFileSync(fetchLog, "");
 
   return {
+    writeAgy(command: string) {
+      fs.writeFileSync(path.join(bin, "agy"), [
+        "#!/bin/sh",
+        '[ "$#" -eq 2 ] && [ "$1" = usage ] && [ "$2" = --json ] || exit 64',
+        command,
+      ].join("\n"), { mode: 0o755 });
+    },
     writeKey(mode = 0o600) {
       fs.mkdirSync(path.dirname(keyFile), { recursive: true, mode: 0o700 });
       fs.writeFileSync(keyFile, `  ${key}  \r\nignored second line\n`, { mode: 0o600 });
@@ -66,6 +73,7 @@ function fixture(useXdg = false) {
         },
         stdout: "pipe",
         stderr: "pipe",
+        timeout: 13_000,
       });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();
@@ -176,3 +184,48 @@ test("keeps the key out of request errors", () => {
   expect(stderr).toBe("");
   expect(env.requests()).toHaveLength(1);
 });
+
+const agyPool = { agent: "Antigravity", account: "default", pool: "default" };
+const agyUsage = (stdout: string) => JSON.parse(stdout).find(({ agent }: { agent: string }) => agent === agyPool.agent);
+
+test("reads each Antigravity quota bucket from agy usage --json", () => {
+  const env = fixture();
+  const reset = new Date("2026-12-14T08:52:50Z");
+  const groups = [
+    { name: "Gemini Models", buckets: [
+      { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.59, reset_time: reset.toISOString() },
+      { id: "gemini-hourly", window: "1h", remaining_fraction: 1 },
+    ] },
+    { name: "Other Models", buckets: [
+      { id: "other-daily", window: "daily", remaining_fraction: 0, reset_time: reset.toISOString() },
+    ] },
+  ];
+  env.writeAgy(`printf '%s\\n' '${JSON.stringify({ status: "SUCCESS", command: { name: "usage", data: { groups } } })}'`);
+
+  const { stdout } = env.run();
+  const { rows } = agyUsage(stdout);
+  expect(rows).toEqual([
+    { ...agyPool, limit: "weekly", used: expect.closeTo(41), resetAt: reset.getTime() },
+    { ...agyPool, limit: "1h", used: 0, resetAt: null },
+    { ...agyPool, limit: "daily", used: 100, resetAt: reset.getTime() },
+  ]);
+});
+
+test.each([
+  ["missing command", null, "agy not found"],
+  ["non-SUCCESS status", `printf '%s\\n' '{"status":"ERROR"}'`, "agy usage status: ERROR"],
+  ["unsuccessful exit", "exit 3", "agy usage exited with code 3"],
+  ["bad JSON", "printf 'not JSON'", "agy usage returned invalid JSON"],
+  ["missing buckets", `printf '%s\\n' '{"status":"SUCCESS"}'`, "no quota buckets returned"],
+  ["timeout", "exec /bin/sleep 30", "agy usage timed out after 10s"],
+] as const)("reports unknown Antigravity usage for %s", (_scenario, command, note) => {
+  const env = fixture();
+  if (command) env.writeAgy(command);
+
+  const { stdout, stderr } = env.run();
+  expect(agyUsage(stdout)).toMatchObject({
+    status: "unknown",
+    rows: [{ ...agyPool, limit: "-", used: null, resetAt: null, note }],
+  });
+  expect(stderr).toBe("");
+}, 15_000);

@@ -1,9 +1,10 @@
 #!/usr/bin/env bun
 
-import { execFileSync } from "node:child_process";
+import { execFile, execFileSync } from "node:child_process";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { promisify } from "node:util";
 
 type Row = {
   agent: string;
@@ -346,10 +347,49 @@ async function ampRows(): Promise<Row[]> {
   }
 }
 
-// Antigravity's quota is deliberately not read: querying agy's local language server from
-// another program could count as automated access under Google's Antigravity terms.
-function antigravityRows(): Row[] {
-  return [{ agent: "Antigravity", account: "default", pool: "default", limit: "-", used: null, resetAt: null, note: "not checked by design (Antigravity terms)" }];
+async function antigravityRows(): Promise<Row[]> {
+  const identity = { agent: "Antigravity", account: "default", pool: "default" };
+  const unavailable = (note: string): Row[] => [{ ...identity, limit: "-", used: null, resetAt: null, note }];
+  let stdout: string;
+  try {
+    ({ stdout } = await promisify(execFile)("agy", ["usage", "--json"], {
+      encoding: "utf8", timeout: timeoutMs, killSignal: "SIGKILL",
+    }));
+  } catch (error) {
+    const { code, killed } = error as { code?: string | number; killed?: boolean };
+    if (code === "ENOENT") return unavailable("agy not found");
+    if (killed && !code) return unavailable(`agy usage timed out after ${timeoutMs / 1000}s`);
+    if (typeof code === "number") return unavailable(`agy usage exited with code ${code}`);
+    return unavailable("agy usage failed");
+  }
+
+  let usage;
+  try {
+    usage = JSON.parse(stdout);
+  } catch {
+    return unavailable("agy usage returned invalid JSON");
+  }
+  if (usage?.status !== "SUCCESS") {
+    return unavailable(typeof usage?.status === "string" ? `agy usage status: ${usage.status}` : "agy usage did not return a status");
+  }
+  const groups = usage.command?.data?.groups;
+  if (!Array.isArray(groups)) return unavailable("no quota buckets returned");
+  const rows: Row[] = [];
+  for (const group of groups) {
+    if (!Array.isArray(group?.buckets)) continue;
+    for (const bucket of group.buckets) {
+      const fraction = bucket?.remaining_fraction;
+      const used = Number.isFinite(fraction) && fraction >= 0 && fraction <= 1 ? (1 - fraction) * 100 : null;
+      rows.push({
+        ...identity,
+        limit: typeof bucket?.window === "string" && bucket.window ? bucket.window : "-",
+        used,
+        resetAt: epoch(bucket?.reset_time),
+        ...(used === null ? { note: "invalid remaining fraction" } : {}),
+      });
+    }
+  }
+  return rows.length ? rows : unavailable("no quota buckets returned");
 }
 
 const colors = !("NO_COLOR" in process.env)
@@ -533,7 +573,7 @@ async function main() {
     return;
   }
   const rows = (await Promise.all([
-    codexRows(), claudeRows(), commandCodeRows(), openCodeGoRows(), ampRows(), Promise.resolve(antigravityRows()),
+    antigravityRows(), codexRows(), claudeRows(), commandCodeRows(), openCodeGoRows(), ampRows(),
   ])).flat();
   const pools = buildPools(rows);
   if (args.has("--json")) console.log(JSON.stringify(pools.map(({ rows: poolRows, ...pool }) => ({ ...pool, rows: poolRows })), null, 2));
