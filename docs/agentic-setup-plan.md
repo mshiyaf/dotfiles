@@ -113,7 +113,8 @@ Inference still runs on your linked providers (no Amp fee); runtime comes from t
 Amp allows a burst of 20 orbs, then one more every five minutes.
 Caveats: orbs run in execute mode, which stops when a tool needs approval, and orbs should use the ChatGPT subscription, not Claude (see Terms).
 
-**Command Code plan.** Take GOAT ($10 a month, up to $20 per 5 hours, $50 a week, $100 a month, API access included).
+**Command Code plan.** Decided 2026-12-07: stay on Command Code's Go plan and use OpenCode Go through Pi for bulk work instead of upgrading.
+The GOAT notes below are kept for reference. Earlier proposal: take GOAT ($10 a month, up to $20 per 5 hours, $50 a week, $100 a month, API access included).
 MOAT only pays off when credit spend beyond a plan is regular.
 GOAT credits are per model; the best value for bulk work:
 
@@ -244,7 +245,7 @@ pi -p --provider opencode-go --model deepseek-v4.1-flash --thinking high --tools
 
 ## Open questions
 
-- [ ] Command Code: confirm GOAT.
+- [x] Command Code: stay on the Go plan; GOAT not taken, because OpenCode Go (through Pi) became the bulk pool (2026-12-07).
 
 ## Rollout
 
