@@ -67,7 +67,7 @@ async function commandOutput(exec, errors, command, args, options = {}) {
 // hc reports the foreground program as `agent`, so a background build or a shell left after an
 // agent exits is not a worker. Same list as the Noctalia agents plugin (usage.py HC_AGENTS).
 const AGENT_ALIASES = { "claude-code": "claude", cmd: "commandcode", "command-code": "commandcode" };
-const AGENT_PROGRAMS = new Set(["claude", "codex", "amp", "commandcode", "agy", "antigravity", "opencode", "pi",
+const AGENT_PROGRAMS = new Set(["claude", "codex", "amp", "commandcode", "agy", "antigravity", "pi",
   "gemini", "gemini-cli", "kimi", "kimi-code"]);
 export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
