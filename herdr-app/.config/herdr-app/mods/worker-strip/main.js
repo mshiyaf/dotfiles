@@ -108,9 +108,9 @@ export async function loadWorkers({ exec, space, cwd, isCurrent = () => true }) 
   const known = rows.filter(Boolean);
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
-  const paths = space && cwd && all.some((worker) => worker.space !== space)
+  const paths = space && cwd && all.some((worker) => !worker.space)
     ? await repoPaths(exec, errors, cwd) : [];
-  const workers = all.filter((worker) => space && (worker.space === space || paths.some((path) => worksIn(worker, path))))
+  const workers = all.filter((worker) => space && (worker.space ? worker.space === space : paths.some((path) => worksIn(worker, path))))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   return { workers, errors };
 }

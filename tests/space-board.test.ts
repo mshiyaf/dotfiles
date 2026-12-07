@@ -159,7 +159,7 @@ describe("space board worker and resource parsers", () => {
   test("queues only briefs awaiting a live worker, result, and merge", () => {
     const now = Date.parse("2026-12-07T08:00:00Z");
     const cutoff = now - 7 * 86_400_000;
-    const briefs = ["todo", "elsewhere", "live", "in-other-space", "result", "merged", "stale", "unknown"].map((name) => ({
+    const briefs = ["todo", "elsewhere", "live", "in-other-space", "unlabelled", "result", "merged", "stale", "unknown"].map((name) => ({
       name, hasResult: name === "result", merged: name === "merged",
       modifiedAt: name === "unknown" ? null : name === "stale" ? cutoff - 1 : cutoff,
     }));
@@ -168,8 +168,9 @@ describe("space board worker and resource parsers", () => {
       { brief: "live", space: "sp1" },
       { brief: "elsewhere", space: "sp2", cwd: "/some/other/repo" },
       { brief: "in-other-space", space: "sp3", cwd: "/worktrees/current/other/src" },
+      { brief: "unlabelled", cwd: "/worktrees/current/other/src" },
     ];
-    expect(data.queuedBriefs(briefs, workers, "/repo", worktrees, "sp1", now)).toEqual(["todo", "elsewhere"]);
+    expect(data.queuedBriefs(briefs, workers, "/repo", worktrees, "sp1", now)).toEqual(["todo", "elsewhere", "in-other-space"]);
   });
 
   test("reads usable memory in MiB and the one-minute load", () => {
@@ -473,6 +474,7 @@ describe("space board loaders", () => {
       terminal("t12", "/outside", "foreground", { foreground: { cwd: `${tree}/src` } }),
       terminal("t13", `${tree}-other`, "other"),
       terminal("t14", "/outside", "labelled", { labels: { brief: "labelled", "herdr.space": "sp1" } }),
+      terminal("t15", tree, "other-space", { labels: { brief: "other-space", "herdr.space": "sp2" } }),
     ];
     const { exec } = stubExec(({ args }) => {
       if (args[0] === "worktree") return `worktree ${repo.main}\0\0worktree ${tree}\0\0`;
@@ -484,7 +486,7 @@ describe("space board loaders", () => {
     const result = await data.loadWorkers({ exec, space: "sp1", repo });
     expect(result.errors).toEqual([]);
     expect(result.workers.map(({ address }) => address)).toEqual(["t10", "t11", "t12", "t14"]);
-    expect(result.counts).toEqual({ here: 4, workingHere: 4, total: 5, workingTotal: 5 });
+    expect(result.counts).toEqual({ here: 4, workingHere: 4, total: 6, workingTotal: 6 });
     const brief = "## Acceptance\n- [ ] 1. Show this worker.";
     const briefs = await data.loadBriefs({
       repo, names: result.workers.map(({ brief }) => brief),

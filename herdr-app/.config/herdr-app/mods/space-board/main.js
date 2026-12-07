@@ -378,10 +378,10 @@ export async function loadWorkers({ exec, space, repo }) {
   const known = rows.filter((row) => row && isAgentProgram(row.agent));
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
-  const worktrees = space && repo?.main && all.some((worker) => worker.space !== space)
+  const worktrees = space && repo?.main && all.some((worker) => !worker.space)
     ? await loadWorktrees(exec, errors, repo.main) : [];
   const paths = [repo?.main, ...worktrees.map(({ path }) => path)];
-  const workers = all.filter((worker) => space && (worker.space === space || paths.some((path) => worksIn(worker, path))))
+  const workers = all.filter((worker) => space && belongsToSpace(worker, space, paths))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   const working = (worker) => worker.status === "working";
   const counts = errors.length ? null : {
@@ -425,12 +425,16 @@ function worksIn(worker, path) {
     .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
 }
 
+function belongsToSpace(worker, space, paths) {
+  return worker.space ? worker.space === space : paths.some((path) => worksIn(worker, path));
+}
+
 const BRIEF_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
 
 export function queuedBriefs(briefs, workers, main, worktrees, space, now = Date.now()) {
   const paths = [main, ...worktrees.map(({ path }) => path)].filter(Boolean);
   const staffed = new Set(workers
-    .filter((worker) => (space && worker.space === space) || paths.some((path) => worksIn(worker, path)))
+    .filter((worker) => belongsToSpace(worker, space, paths))
     .map(({ brief }) => brief));
   return briefs.filter((brief) => !brief.hasResult && !brief.merged && !staffed.has(brief.name)
       && Number.isFinite(brief.modifiedAt) && brief.modifiedAt >= now - BRIEF_MAX_AGE && brief.modifiedAt <= now)

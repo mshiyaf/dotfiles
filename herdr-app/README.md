@@ -84,7 +84,7 @@ They do not update on their own, so take a new version by copying it over and re
 - `agent-deck-overview` runs `hc machine ls` and, on its Terminals tab, `hc read` on non-agent terminals every 8 seconds.
 - `space-board` starts hidden in the Workspace layout and takes the repo from the focused terminal's folder (`git rev-parse --git-common-dir`).
   The board shows full checklists for briefs assigned to live workers, along with worker states and counts for the active space and across spaces.
-  Both worker views use the space label or match the launch and foreground folders against the checkout and its linked worktrees.
+  Both worker views use the space label when present and check the launch and foreground folders for unlabelled workers.
   It polls `hc ls --json`, `hc get`, memory, and load every 3 seconds and uses Herdr Core's status message on blocked or error rows.
   It watches the repo's `.agents/briefs` folder and refreshes worktrees, briefs, and review reports every 10 seconds.
   The merge queue shows merges from today on main, using named Git merges and the brief merge record.

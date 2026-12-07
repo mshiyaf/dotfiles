@@ -109,6 +109,7 @@ describe("worker tabs", () => {
       { address: "t4", cwd: "/outside", foreground: { cwd: `${tree}/src` } },
       { address: "t5", cwd: `${tree}-other` },
       { address: "t6", cwd: "/outside", labels: { brief: "other", "herdr.space": "sp1" } },
+      { address: "t7", cwd: tree, labels: { brief: "other-space", "herdr.space": "sp2" } },
     ].map((terminal) => ({
       state: "live", agent: "codex", where: "dotfiles / 1",
       labels: { brief: "board-fixes", pool: "codex-work", where: "dotfiles / 1" },
