@@ -25,11 +25,14 @@ function startFolder() {
   return pane?.cwd ?? focused()?.cwd ?? spaces().find((s) => s.active)?.folder ?? home();
 }
 
-async function startTerminal(s) {
+async function startTerminal() {
   const r = await hc(["run", "--bg", "--keep", "--no-parent", "--json", "--cwd", startFolder(), "--label", "herdr.mod=float-space"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc run exited ${r.code}`);
+  return JSON.parse(r.stdout).address;
+}
+
+function terminalState(s, address) {
   const sequence = s.sequence + 1;
-  const { address } = JSON.parse(r.stdout);
   return { ...s, sequence, tabs: [...s.tabs, { address, title: `Terminal ${sequence}` }], active: address, page: "terminal" };
 }
 
@@ -76,7 +79,10 @@ function hide() {
 async function show() {
   live.returnPane = focused()?.pane ?? null;
   let s = await reconcile(state());
-  if (!s.tabs.length && !s.started) s = { ...(await startTerminal(s)), started: true };
+  if (!s.tabs.length && !s.started) {
+    const address = await startTerminal();
+    s = { ...terminalState(state(), address), started: true };
+  }
   openWindow(s);
 }
 
@@ -140,7 +146,8 @@ export default class FloatSpace extends View {
     if (s.tabs.length >= MAX_TABS) return fail(`At most ${MAX_TABS} terminals.`);
     cx.spawn(async () => {
       try {
-        openWindow(await startTerminal(s));
+        const address = await startTerminal();
+        openWindow(terminalState(state(), address));
       } catch (error) {
         fail(error);
       }
