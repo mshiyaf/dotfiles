@@ -577,6 +577,8 @@ export async function loadQueue({ exec, readText, repo, worktreeCache, now = Dat
     }
     if (merge && brief) brief.merged = true;
   }
+  // Brief records that carry only a date follow merges with a known time.
+  merged.sort((a, b) => (merges.get(b.task)?.at ?? 0) - (merges.get(a.task)?.at ?? 0));
   const hiddenTask = (task) => merges.has(task) || catalog.get(task)?.brief?.merged || catalog.get(task)?.archived;
   const active = worktrees.filter(({ task, branch }) => !hiddenTask(task) && !hiddenTask(branchTask(branch)));
   const rows = await Promise.all(active.map(async (worktree) => {
@@ -652,6 +654,7 @@ export async function loadMachine({ exec }) {
 // ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
 // Module scope: the last attempt outlives a hide and restore (and a reopened board).
 const QUOTA_TTL = 300000;
+const MERGED_ROW_LIMIT = 5;
 let quotaCache = null; // { at, result }
 let quotaLoad = null;
 const quotaDue = () => !quotaCache || Date.now() - quotaCache.at >= QUOTA_TTL;
@@ -1108,7 +1111,13 @@ export default class SpaceBoard extends View {
     this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge", "Could not load the full merge queue");
-    const queueRows = this.queue.rows.map((q) => this.queueRow(t, q));
+    const merged = this.queue.rows.filter((row) => row.merged);
+    const queueRows = merged.slice(0, MERGED_ROW_LIMIT).map((row) => this.queueRow(t, row));
+    const more = merged.length - MERGED_ROW_LIMIT;
+    if (more > 0) queueRows.push(this.note(t, `${more} more merged today`, t.muted));
+    for (const row of this.queue.rows) {
+      if (!row.merged) queueRows.push(this.queueRow(t, row));
+    }
     if (queueNote) queueRows.push(queueNote);
     kids.push(...this.section(t, "Merge queue", queueRows, { detail: "asks you only if critical" }));
 

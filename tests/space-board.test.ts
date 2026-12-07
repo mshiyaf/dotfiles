@@ -795,8 +795,9 @@ describe("space board loaders", () => {
 
     expect(result.errors).toEqual([]);
     expect(result.queue.map(({ task, mergedSha }) => [task, mergedSha])).toEqual([
-      ["named-merge", "aaaaaaa"], ["fast-forward", "bbbbbbb"], ["fallback", "ddddddd"],
+      ["named-merge", "aaaaaaa"], ["fast-forward", "bbbbbbb"],
       ["archived-merge", "a3a3a3a"], ["archived-fast-forward", "b3b3b3b"],
+      ["fallback", "ddddddd"],
       ["earlier", undefined], ["reused", undefined],
     ]);
     expect(result.briefs.filter(({ merged }) => merged).map(({ name }) => name)).toEqual([
@@ -807,6 +808,33 @@ describe("space board loaders", () => {
     for (const call of calls.filter(({ args }) => ["log", "reflog"].includes(args[0]))) {
       expect(call.args).toContain(`--since=${today} 00:00:00`);
     }
+  });
+
+  test("renders the five newest merges, one overflow line, and every unmerged worktree", async () => {
+    const today = "2026-12-07";
+    const morning = Date.parse(today + "T08:00:00") / 1000;
+    const commits = [3, 1, 6, 5, 7, 2, 4].map((id) => [
+      `aaaaaaa${id}`, morning + id * 60, `Merge branch 'fix/merge-${id}'`,
+    ]);
+    const active = ["in-progress", "awaiting-review"];
+    const { exec } = stubExec(({ command, args }) => {
+      if (command === "zsh") return commits.map(([, , subject]) => (
+        `done/${subject.match(/merge-\d+/)?.[0]}.md\0\0`
+      )).join("");
+      if (args[0] === "log") return commits.map((entry) => entry.join("\0")).join("\n");
+      if (args[0] === "reflog") return "";
+      if (args[0] === "worktree") return active.map((name) => `worktree ${worktreeRoot}/${name}\0\0`).join("");
+      throw new Error(`Unexpected command ${args.join(" ")}`);
+    });
+    const { queue } = await data.loadQueue({ exec, readText: async () => null, repo, today });
+    const board = new data.default();
+    Object.assign(board, { quota: { rows: [] }, queue: { rows: queue }, machine: { rows: null } });
+
+    const rows = (await renderSections(board)).get("Merge queue")?.rows;
+    expect(rows?.map((row) => typeof row === "string" ? row : (row as { task: string }).task)).toEqual([
+      "merge-7", "merge-6", "merge-5", "merge-4", "merge-3", "2 more merged today", ...active,
+    ]);
+    expect(queue).toHaveLength(9);
   });
 
   test("shows today's archived merge record without loading archived brief bodies", async () => {
