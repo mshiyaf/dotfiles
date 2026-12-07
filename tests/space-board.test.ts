@@ -1,4 +1,4 @@
-import { describe, expect, mock, test } from "bun:test";
+import { describe, expect, mock, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -359,6 +359,35 @@ detached
     expect(cmd.tooltip).toContain("$7.71");
     expect(amp).toMatchObject({ label: "Amp orbs", used: 17, value: "83% left · monthly" });
     expect(amp.tooltip).toContain("620 h");
+  });
+
+  test("reserves the same fixed value width for every quota bar", async () => {
+    const box = {
+      gap() { return this; }, items_center() { return this; }, py() { return this; },
+      child() { return this; }, w() { return this; }, flex_none() { return this; },
+      truncate() { return this; }, flex_1() { return this; }, min_w() { return this; },
+      text_right() { return this; }, id() { return this; }, tooltip() { return this; },
+      when(condition: unknown, apply: (element: typeof box) => unknown) {
+        if (condition) apply(this);
+        return this;
+      },
+    };
+    const flex = spyOn(await import("gpui-base"), "h_flex").mockReturnValue(box);
+    const div = spyOn(await import("gpui-kit"), "div").mockReturnValue(box);
+    const width = mock((_width: number) => box);
+    try {
+      const board = new data.default();
+      board.bar = () => box;
+      board.note = () => ({ ...box, w: width });
+      board.poolRow({}, { label: "Amp orbs", used: 17, value: "83% left · monthly", tooltip: "Reset time" }, 0);
+      board.poolRow({}, { label: "agy", used: null, value: "not read" }, 1);
+      expect(width.mock.calls).toHaveLength(2);
+      expect(width.mock.calls[0]).toEqual(width.mock.calls[1]);
+      expect(width.mock.calls[0][0]).toBeGreaterThan(80);
+    } finally {
+      div.mockRestore();
+      flex.mockRestore();
+    }
   });
 
   test("uses the lowest known Claude quota for each account", () => {

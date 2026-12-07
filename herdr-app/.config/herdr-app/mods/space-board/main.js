@@ -1009,18 +1009,16 @@ export default class SpaceBoard extends View {
 
   poolRow(t, pool, index) {
     return this.barRow(t, pool.label, pool.used ?? 0, pool.value, quotaTone(pool.used), {
-      tooltip: pool.tooltip, id: `quota-pool-${index}`,
+      tooltip: pool.tooltip, id: `quota-pool-${index}`, valueWidth: 112,
     });
   }
 
-  barRow(t, label, pct, value, tone = "grey", { tooltip, id } = {}) {
+  barRow(t, label, pct, value, tone = "grey", { tooltip, id, valueWidth = 80 } = {}) {
     return h_flex().gap(10).items_center().py(2.5)
       .when(tooltip, (row) => row.id(id).tooltip(tooltip))
       .child(div().w(96).flex_none().truncate().child(label))
       .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
-      .child(this.note(t, value, t.muted).flex_none().text_right()
-        .when(tooltip, (note) => note.min_w(80))
-        .when(!tooltip, (note) => note.w(80)));
+      .child(this.note(t, value, t.muted).w(valueWidth).flex_none().text_right());
   }
 
   machineRows(t) {
