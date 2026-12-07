@@ -109,7 +109,7 @@ export default class Overview extends View {
   // Arrows or hjkl. On agents, up and down stay in a lane and sideways changes lane;
   // on terminals every direction walks the list.
   move(dx, dy, cx) {
-    const lanes = this.tab === "terminals" ? [this.grid.flat()] : this.grid.filter((l) => l.length);
+    const lanes = (this.tab === "terminals" ? [this.grid.flat()] : this.grid).filter((l) => l.length);
     if (!lanes.length) return;
     const step = this.tab === "terminals" ? dx + dy : dy;
     let l = lanes.findIndex((lane) => lane.some((c) => c.address === this.selected));
