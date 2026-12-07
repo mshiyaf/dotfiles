@@ -54,6 +54,7 @@ test("resizes at worker-count transitions while respecting manual heights and hi
   const block = { id: "strip", size: { px: 150 }, hidden: false };
   let haveWorker = false;
   let hideDuringPoll = false;
+  let listingFails = false;
   const worker = {
     address: "t2", state: "live", agent: "codex", parent: "t1", labels: { "herdr.space": "s1" },
   };
@@ -67,6 +68,7 @@ test("resizes at worker-count transitions while respecting manual heights and hi
     spyOn(herdr, "focused").mockReturnValue({ space: "s1" }),
     spyOn(herdr, "exec").mockImplementation(async (_, [command]) => {
       if (command === "get") return ok(JSON.stringify(worker));
+      if (listingFails) return { code: 1, stdout: "", stderr: "core unavailable" };
       if (hideDuringPoll) block.hidden = true;
       return ok(JSON.stringify({ terminals: haveWorker ? [worker] : [] }));
     }),
@@ -100,6 +102,16 @@ test("resizes at worker-count transitions while respecting manual heights and hi
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 150 });
     block.size.px = 210;
     await refresh();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(block.size.px).toBe(210);
+
+    listingFails = true;
+    await refresh();
+    expect(view.workerError).toBe(true);
+    expect(run).toHaveBeenCalledTimes(2);
+    listingFails = false;
+    await refresh();
+    expect(view.workerError).toBe(false);
     expect(run).toHaveBeenCalledTimes(2);
     expect(block.size.px).toBe(210);
 

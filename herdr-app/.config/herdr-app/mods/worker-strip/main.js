@@ -301,7 +301,7 @@ export default class WorkerStrip extends View {
         this.selectWorker(workers[index]?.address ?? null, cx);
         if (workers.length && index !== previousIndex) this.tabsScroll.scroll_to_item(index);
         this.workerError = errors.length > 0;
-        this.resizeStrip(workers.length > 0);
+        if (!this.workerError) this.resizeStrip(workers.length > 0);
         cx.notify();
       } finally {
         if (this.workerRequest === request) this.workerRequest = null;
