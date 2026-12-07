@@ -1,4 +1,4 @@
-import { describe, expect, mock, spyOn, test } from "bun:test";
+import { describe, expect, mock, setSystemTime, spyOn, test } from "bun:test";
 import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -954,9 +954,12 @@ describe("space board loaders", () => {
   });
 
   test("shows today's Git merge candidates without opening archived brief bodies", async () => {
+    const now = Date.parse("2026-12-07T08:00:00Z");
+    const previousTz = process.env.TZ;
+    process.env.TZ = "UTC";
+    setSystemTime(now);
     const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
     const briefDir = join(main, ".agents", "briefs");
-    const now = Date.parse("2026-12-07T08:00:00Z");
     const recent = new Date(now - 60_000);
     const stale = new Date(now - 8 * 86_400_000);
     try {
@@ -1006,6 +1009,9 @@ describe("space board loaders", () => {
         .toEqual({ briefs: [], errors: [] });
       expect(data.queuedBriefs(snapshot.briefs, [], main, snapshot.worktrees, "sp1", now)).toEqual(["ready task"]);
     } finally {
+      setSystemTime();
+      if (previousTz === undefined) delete process.env.TZ;
+      else process.env.TZ = previousTz;
       await rm(main, { recursive: true, force: true });
     }
   });
