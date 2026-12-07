@@ -178,3 +178,54 @@ test("concurrent adds retain both terminal tabs", async () => {
     else (globalThis as any).__floatSpace = previousLive;
   }
 });
+
+test("closing an exited terminal saves a replacement even when the tab count stays the same", async () => {
+  const herdr = await import("herdr");
+  const start = deferred();
+  const list = deferred();
+  const nextStart = deferred();
+  let stored = tabState(11);
+  const surviving = stored.tabs.slice(1);
+  const starts = [start, nextStart];
+  let startCount = 0;
+  const spies = [
+    spyOn(herdr, "shared").mockImplementation(() => stored),
+    spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
+    spyOn(herdr, "hc").mockImplementation((args) => args[0] === "run" ? starts[startCount++].promise : list.promise),
+    spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
+    spyOn(herdr, "panes").mockReturnValue([]),
+    spyOn(herdr, "focused").mockReturnValue(null),
+    spyOn(herdr, "spaces").mockReturnValue([]),
+    spyOn(herdr, "home").mockReturnValue("/tmp"),
+    spyOn(herdr, "props").mockReturnValue({ role: "bar", generation: 1 }),
+  ];
+  const live = (globalThis as any).__floatSpace;
+  const previousLive = { ...live };
+  Object.assign(live, { window: "float-window", generation: 1, returnPane: null, pending: 0 });
+  const pending: Promise<void>[] = [];
+  const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
+  const view = new FloatSpace();
+  view.role = "bar";
+
+  try {
+    view.add(cx);
+    const closing = view.close();
+    expect(herdr.hc).toHaveBeenCalledWith(["ls", "--json"]);
+
+    start.resolve({ code: 0, stdout: JSON.stringify({ address: "t401" }), stderr: "" });
+    await pending[0];
+    list.resolve({ code: 0, stdout: JSON.stringify({ terminals: [...surviving, { address: "t401" }] }), stderr: "" });
+    await closing;
+    expect(stored.tabs.map((tab) => tab.address)).toEqual([...surviving.map((tab) => tab.address), "t401"]);
+    expect(stored.active).toBe("t401");
+
+    view.add(cx);
+    expect(startCount).toBe(2);
+    nextStart.resolve({ code: 0, stdout: JSON.stringify({ address: "t402" }), stderr: "" });
+    await pending[1];
+    expect(stored.tabs).toHaveLength(12);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    Object.assign(live, previousLive);
+  }
+});

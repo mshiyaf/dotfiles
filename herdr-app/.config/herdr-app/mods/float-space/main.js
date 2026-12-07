@@ -54,7 +54,10 @@ async function reconcile() {
   return (s) => {
     const tabs = s.tabs.filter((t) => !listedTabs.has(t.address) || alive.has(t.address));
     const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
-    return { ...s, tabs, active, page: active ? s.page : "notes" };
+    const page = active ? s.page : "notes";
+    // Filtering can only remove tabs. Compare with the state being filtered.
+    if (tabs.length === s.tabs.length && active === s.active && page === s.page) return s;
+    return { ...s, tabs, active, page };
   };
 }
 
@@ -98,7 +101,7 @@ function hide() {
 async function show() {
   live.returnPane = focused()?.pane ?? null;
   const reconcileTabs = await reconcile();
-  const s = updateState(reconcileTabs);
+  const s = updateState(reconcileTabs) ?? state();
   if (!s.tabs.length && !s.started) {
     const address = await startTerminal();
     changeWindow((current) => ({ ...terminalState(current, address), started: true }));
@@ -237,14 +240,12 @@ export default class FloatSpace extends View {
   // A window closes by itself when its terminal ends. Show the next tab if that's why.
   async close() {
     if (this.role === "notes") return this.saveNotes();
-    if (this.role !== "bar" || props()?.generation !== live.generation || !live.window) return;
+    const generation = live.generation;
+    if (this.role !== "bar" || props()?.generation !== generation || !live.window) return;
     live.window = null;
-    const before = state();
     const reconcileTabs = await reconcile();
-    changeWindow((s) => {
-      const next = reconcileTabs(s);
-      return next.tabs.length !== before.tabs.length ? next : s;
-    });
+    const s = updateState(reconcileTabs);
+    if (s && (live.window || live.generation === generation)) openWindow(s);
   }
 
   render(cx) {
