@@ -122,7 +122,17 @@ Capture the live frame with `herdr-app shot /tmp/herdr-workspace.png`.
 ## Stow notes
 
 The app writes through these symlinks, so changing zoom in the GUI shows up as a change in this repo.
-Hand edits to these files are not reliably picked up live through the symlink (seen on 0.1.11), so restart the window after editing them.
+Restart the window after editing stowed key bindings or settings, since the app may miss edits to those files.
+Editing or touching a mod source file in the repo does not reload the stowed mod.
+To reload it, recreate the file's symlink in `~/.config/herdr-app/mods/<mod>/`.
+For example, after editing the space board's entry point, run the following.
+
+```bash
+link="$HOME/.config/herdr-app/mods/space-board/main.js"
+target=$(readlink "$link") &&
+  ln -sfn "$target" "$link.new" && mv -T "$link.new" "$link"
+```
+
 If the live file is a real file, such as after the first launch on a new machine, `make stow` reports a conflict.
 Move it aside and stow again:
 
