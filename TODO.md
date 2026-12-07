@@ -27,7 +27,8 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   So: official binary only, no login-folder launcher or account switching, and a person answers its permission prompts.
 - [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
   Pi is installed and the template defaults to Kimi K3.1 Pro (model evaluation, 2026-12-07).
-  After the user signs in, verify a live turn, a resume by session ID, and recovery of a kept Herdr terminal before automatic dispatch.
+  Verified 2026-12-07: a live turn, and a resume by session ID from a second shell (`pi -p --session <id>`).
+  Open: a kept Herdr terminal (`hc run --keep`) recovers into a plain shell, not `pi --session`, after Pi is killed by a signal, although Pi received `OSC7577_TOKEN`.
   See the [Pi setup](pi/README.md) and the [worker plan](docs/agentic-setup-plan.md#pi-and-oh-my-pi).
 - [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
   Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
