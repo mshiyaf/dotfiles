@@ -108,6 +108,7 @@ test("opens workers in their existing pane or a temporary peek", async () => {
   const run = spyOn(herdr, "run");
   try {
     const board = new data.default();
+    Object.assign(board, { workers: { rows: [{ address: "t2" }, { address: "t3" }] } });
 
     board.open("t2");
     board.open("t3");
@@ -179,6 +180,29 @@ test("opens the selected worker only when Enter is released", () => {
   expect(open).toHaveBeenCalledTimes(1);
   expect(open).toHaveBeenCalledWith("t2");
   expect(stop_propagation).toHaveBeenCalledTimes(3);
+});
+
+test("does not open a worker removed before Enter is released", async () => {
+  const herdr = await import("herdr");
+  const panes = spyOn(herdr, "panes").mockReturnValue([]);
+  const run = spyOn(herdr, "run");
+  try {
+    const board = new data.default();
+    const cx = { stop_propagation() {} };
+    Object.assign(board, {
+      workers: { rows: [{ address: "t2" }] },
+      selected: "t2",
+    });
+
+    board.key({ key: "enter" }, cx);
+    board.workers.rows = [];
+    board.keyUp({ key: "enter" }, cx);
+
+    expect(run).not.toHaveBeenCalled();
+  } finally {
+    panes.mockRestore();
+    run.mockRestore();
+  }
 });
 
 test("keeps the last worker counts when a refresh fails", async () => {

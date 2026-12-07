@@ -909,7 +909,7 @@ export default class SpaceBoard extends View {
 
   // Match the worker strip: focus a visible pane, else peek without typing into the terminal.
   open(address) {
-    if (!address) return;
+    if (!address || !this.workers?.rows?.some((worker) => worker.address === address)) return;
     const pane = herdr.panes().find((pane) => pane.terminal === address);
     if (pane) herdr.run("pane.focus", { pane: pane.pane });
     else herdr.run("terminal.peek", { terminal: address });
