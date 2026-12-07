@@ -354,12 +354,12 @@ tool_status() {
   local key="$1" installed latest detail
   # The inner shell needs pipefail too: several probes are pipelines themselves.
   # Always print a complete record so callers' read does not hit EOF and exit.
-  if ! installed=$(bash -o pipefail -c "${TOOL_VERSION[$key]}" 2>/dev/null | head -1); then
+  if ! installed=$(bash -o pipefail -c "${TOOL_VERSION[$key]}" 2>/dev/null | sed -n '1p'); then
     printf 'unknown\t?\tversion check failed\n'
     return 0
   fi
   if [ -n "${TOOL_LATEST[$key]+x}" ]; then
-    if ! latest=$(bash -o pipefail -c "${TOOL_LATEST[$key]}" 2>/dev/null | head -1); then
+    if ! latest=$(bash -o pipefail -c "${TOOL_LATEST[$key]}" 2>/dev/null | sed -n '1p'); then
       printf 'unknown\t%s\tcouldn'\''t reach upstream\n' "$installed"
       return 0
     fi

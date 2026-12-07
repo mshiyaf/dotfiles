@@ -16,13 +16,18 @@ import json
 import os
 import re
 import sys
+import time
 
 program = os.path.basename(sys.argv[0])
 with open(os.environ["PROBE_LOG"], "a", encoding="utf-8") as log:
     log.write(json.dumps({"program": program, "args": sys.argv[1:]}) + "\\n")
 key = "STUB_" + re.sub(r"[^A-Za-z0-9]", "_", program).upper() + "_OUTPUT"
 if key in os.environ:
-    print(os.environ[key])
+    print(os.environ[key], flush=True)
+    delay_key = key + "_DELAY"
+    if delay_key in os.environ:
+        time.sleep(float(os.environ[delay_key]))
+        print("delayed extra output", flush=True)
 else:
     sys.exit(1)
 `;
@@ -264,6 +269,36 @@ describe("check-app-updates", () => {
     expect(probes(env)).toEqual([
       { program: "claude", args: ["--version"] },
     ]);
+  });
+
+  test("accepts delayed extra output from a successful version probe", () => {
+    const env = fixture();
+
+    const result = run(env, "opencode", {
+      GITHUB_TOKEN: "fixture-token",
+      STUB_OPENCODE_OUTPUT: "1.2.3",
+      STUB_OPENCODE_OUTPUT_DELAY: "0.1",
+      STUB_NPM_OUTPUT: "1.2.3",
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`${green}✓ opencode: 1.2.3 (up to date)${reset}\n`);
+    expect(result.stderr).toBe("");
+  });
+
+  test("accepts delayed extra output from a successful upstream probe", () => {
+    const env = fixture();
+
+    const result = run(env, "claude", {
+      GITHUB_TOKEN: "fixture-token",
+      STUB_CLAUDE_OUTPUT: "1.2.3 (Claude Code)",
+      STUB_NPM_OUTPUT: "1.2.3",
+      STUB_NPM_OUTPUT_DELAY: "0.1",
+    });
+
+    expect(result.exitCode).toBe(0);
+    expect(result.stdout).toBe(`${green}✓ claude: 1.2.3 (up to date)${reset}\n`);
+    expect(result.stderr).toBe("");
   });
 
   test("reports an unknown tool when its upstream check fails", () => {
