@@ -45,7 +45,12 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
 - Brief first: write `.agents/briefs/<task>.md` in the main checkout (ignored globally by git) with Task, Acceptance, Scope, Approved, Owner, Progress, Result and Next.
   Number the Acceptance items and ask for one commit and one Progress line per item, so a fresh worker can resume from the brief alone.
   Give workers its absolute path.
-- Pick the pool with `ai-usage --json` (never for agy) and the model and effort by task size.
+- Pick the model and effort by task size, using each role's default template and model.
+  Before each launch, check the default pool's pace with `ai-usage --json` (never for agy).
+  A pool is ahead of pace when its used share of a window is larger than the share of that window already elapsed, or when its 5-hour window is above 80%.
+  Then use the role's backup instead, and keep the default once it is back on pace:
+  bulk work `implementer-pi` (Kimi) -> Codex Work -> `implementer-claude` -> `implementer-cmd`; hard work Claude <-> Codex; one-shot text DeepSeek -> GLM-5.3 on Go.
+  `ai-usage` cannot read OpenCode Go; ask the user for the Console's 5-hour, weekly and monthly percentages when Go use is heavy.
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
   Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.
   Use `implementer-claude` for Claude Work, or launch an explicit account with `hc run --bg --cwd <worktree> ai-launch claude work` or `hc run --bg --cwd <worktree> ai-launch codex work --yolo --no-daemon`.
