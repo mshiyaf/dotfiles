@@ -582,8 +582,9 @@ test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("kills the Antigravity p
     const pid = Number(fs.readFileSync(pidFile, "utf8"));
     process.kill(caller.pid, signal);
     const exit = await caller.exited;
-    expect(childState(pid)).toMatch(/^(?:$|Z)/);
     expect(exit).toBe(code);
+    expect(caller.signalCode).toBeNull();
+    expect(childState(pid)).toMatch(/^(?:$|Z)/);
   } finally {
     if (caller.exitCode === null && caller.signalCode === null) caller.kill("SIGKILL");
     if (fs.existsSync(pidFile)) killChild(Number(fs.readFileSync(pidFile, "utf8")));

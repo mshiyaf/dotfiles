@@ -512,11 +512,12 @@ type AntigravityUsageResult = { stdout: string; code: number } | { note: string 
 function runAntigravityUsage(): Promise<AntigravityUsageResult> {
   return new Promise((resolve) => {
     const detached = process.platform !== "win32";
-    const child = spawn("agy", ["usage", "--json"], { detached, stdio: ["ignore", "pipe", "ignore"] });
+    let child: ReturnType<typeof spawn> | undefined;
     const chunks: Buffer[] = [];
     let bytes = 0;
     let finished = false;
     const killGroup = () => {
+      if (!child) return;
       // Descendants can outlive agy, regardless of whether they keep stdout open.
       try {
         if (detached && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
@@ -530,6 +531,9 @@ function runAntigravityUsage(): Promise<AntigravityUsageResult> {
     process.once("exit", killGroup);
     process.once("SIGINT", interrupt);
     process.once("SIGTERM", terminate);
+    // The CLI can start descendants as soon as it spawns.
+    const usage = spawn("agy", ["usage", "--json"], { detached, stdio: ["ignore", "pipe", "ignore"] });
+    child = usage;
     const finish = (result: AntigravityUsageResult) => {
       if (finished) return;
       finished = true;
@@ -542,18 +546,18 @@ function runAntigravityUsage(): Promise<AntigravityUsageResult> {
     };
     const stop = (note: string) => {
       finish({ note });
-      child.stdout.destroy();
+      usage.stdout.destroy();
     };
     const timer = setTimeout(() => stop(`agy usage timed out after ${antigravityTimeoutMs / 1000}s`), antigravityTimeoutMs);
-    child.stdout.on("data", (chunk: Buffer) => {
+    usage.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > 1024 * 1024) stop("agy usage returned too much output");
       else chunks.push(chunk);
     });
-    child.on("error", (error: NodeJS.ErrnoException) => {
+    usage.on("error", (error: NodeJS.ErrnoException) => {
       finish({ note: error.code === "ENOENT" ? "agy not found" : "agy usage failed" });
     });
-    child.once("close", (code) => {
+    usage.once("close", (code) => {
       finish(code === null ? { note: "agy usage failed" } : { stdout: Buffer.concat(chunks).toString("utf8"), code });
     });
   });
