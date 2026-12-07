@@ -79,6 +79,7 @@ function ci(checks) {
 // Changes made outside Herdr (an editor's save, a commit in another app): looked
 // for this often, in repos the list shows, while the window is in front.
 const FALLBACK = 60000;
+const TREE_REFRESH = 3000;
 
 // What a stored color name looks like on an avatar (the same in every mod
 // that draws space avatars): one strong color per hue, light and dark alike.
@@ -105,6 +106,10 @@ export default class Spaces extends View {
     this.watching = new Set(); // local repos' git folders
     this.trees = {}; // repo -> its linked worktrees: [{ path, branch, key }]
     this.relist = new Set(); // where()s whose repo's worktrees to list again
+    this.pendingTrees = new Set(); // repos that only need a worktree list
+    this.treeRefreshAt = 0;
+    this.treeRefreshSpace = null;
+    this.wasActive = false;
     this.activity = JSON.parse(localStorage.getItem("worktrees.activity") ?? "{}"); // treeKey -> ms
     this.sig = {}; // treeKey -> its status and diff size at the last look
     this.prs = {}; // repo -> branch -> { number, state, draft, url, ci }; absent: not on GitHub
@@ -133,9 +138,22 @@ export default class Spaces extends View {
   checkNew(cx) {
     const now = Date.now();
     const sp = spaces();
+    const ps = panes();
     for (const s of sp) if (!this.shown.has(s.id)) this.born[s.id] ??= now;
-    const due = this.due(now, sp, panes());
-    if (due.size) this.refreshGit(due, cx, true);
+    const previousBusy = this.busy;
+    const due = this.due(now, sp, ps);
+    const terminalEnded = Object.keys(previousBusy).some((pane) => !Object.hasOwn(this.busy, pane));
+    const active = window().active;
+    const space = sp.find((s) => s.active)?.id ?? null;
+    const relist = terminalEnded || (active && (!this.wasActive || space !== this.treeRefreshSpace
+      || (!this.refreshing && now - this.treeRefreshAt >= TREE_REFRESH)));
+    const repos = relist ? sp.map((s) => this.git[where(s, ps)]?.repo).filter(Boolean) : [];
+    if (relist) {
+      this.treeRefreshAt = now;
+      this.treeRefreshSpace = space;
+    }
+    this.wasActive = active;
+    if (due.size || repos.length) this.refreshGit(due, cx, true, repos);
     if (sp.some((s) => !this.shown.has(s.id))) cx.notify();
     const req = shared("worktree-support.request");
     if (req && req.id !== this.handled) {
@@ -217,19 +235,21 @@ export default class Spaces extends View {
 
   // One look at a time, each place once however often it was asked for meanwhile.
   // `relist`: their repos' worktrees may have come or gone too.
-  refreshGit(keys, cx, relist = false) {
+  refreshGit(keys, cx, relist = false, trees = []) {
     for (const k of keys) {
       this.pending.add(k);
       if (relist) this.relist.add(k);
     }
+    for (const repo of trees) this.pendingTrees.add(repo);
     if (this.refreshing) return;
     this.refreshing = true;
     cx.spawn(async (cx) => {
-      while (this.pending.size) {
+      while (this.pending.size || this.pendingTrees.size) {
         const keys = [...this.pending];
         this.pending.clear();
         for (const key of keys) await this.check(key, cx);
-        const repos = new Set();
+        const repos = new Set(this.pendingTrees);
+        this.pendingTrees.clear();
         for (const key of keys) {
           const g = this.git[key];
           if (g && (this.relist.has(key) || !(g.repo in this.trees))) repos.add(g.repo);
@@ -363,7 +383,8 @@ export default class Spaces extends View {
           const paths = await watchFolder(repo);
           const mine = JSON.stringify([null, repo]);
           // Adding, removing or committing in a worktree writes under `<git>/worktrees/`.
-          const relist = paths.some((p) => p.startsWith(`${repo}/worktrees/`));
+          const treeDir = `${repo}/worktrees`;
+          const relist = paths.some((p) => p === treeDir || p.startsWith(`${treeDir}/`));
           if (this.watching.has(repo)) this.refreshGit(Object.keys(this.git).filter((k) => this.git[k]?.repo === mine), cx, relist);
         }
       } catch { this.watching.delete(repo); }

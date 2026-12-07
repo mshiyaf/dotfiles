@@ -77,7 +77,7 @@ They do not update on their own, so take a new version by copying it over and re
 | Mod | Source | Commit | License | Local changes |
 |---|---|---|---|---|
 | `agent-deck-overview` | [zztalker/herdr-agent-deck](https://github.com/zztalker/herdr-agent-deck) | `eb7b7d4` | Apache-2.0 | Redesigned layout and cards, keyboard navigation |
-| `worktree-support` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | None |
+| `worktree-support` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | Refreshes worktrees on focus and while the window is active |
 | `worktree-actions` | [natelandau/herdr-worktree-support](https://github.com/natelandau/herdr-worktree-support) | `711e079` | MIT | "Reveal in Finder" is now "Open folder", using `xdg-open` |
 
 - `agent-deck-overview` opens on the most urgent agent: arrows or `hjkl` move, `Enter` goes to it, `T` switches tab and `Esc` closes.
@@ -94,6 +94,7 @@ They do not update on their own, so take a new version by copying it over and re
   Quota uses a 5-minute cache, with Amp account details omitted and Antigravity shown as `not read`.
   The board pauses polling and cancels its brief watcher while its column or the app window is hidden.
 - `worktree-support` runs read-only `git` in your repos, and `gh pr list` at most once a minute per GitHub repo.
+  It refreshes worktree lists when focus changes, when a terminal ends, and every three seconds while the window is active.
 - `worktree-actions` runs your editor or `xdg-open` when you pick those items.
   If a repo sets `git config herdr.worktreeRemove`, its "Remove worktree" runs that command with `sh -c`, after a confirm that shows it.
 
