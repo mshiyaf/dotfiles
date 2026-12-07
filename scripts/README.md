@@ -15,6 +15,9 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 
 - `ai-usage` (`aiu` alias) - show usage limits and reset times for all installed coding agents, ranked by what to use first, with a "Use first" suggestion.
   It reads Antigravity quota through `agy usage --json`.
+  All callers share a private snapshot at `${XDG_CACHE_HOME:-~/.cache}/ai-usage/snapshot.json`, with refreshes serialized by `flock`.
+  Entries refresh after five minutes by default.
+  Use `--max-age <seconds>` to change that threshold or `--refresh` to request a fresh read.
   See [OpenCode Go usage](../pi/README.md#opencode-go-usage) to enable its 5-hour, weekly, and monthly quotas.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.

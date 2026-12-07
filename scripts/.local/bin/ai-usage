@@ -18,6 +18,67 @@ type Row = {
 const home = os.homedir();
 const timeoutMs = 10_000;
 const antigravityTimeoutMs = 20_000;
+const defaultMaxAgeMs = 5 * 60_000;
+
+type SnapshotEntry = { rows: Row[]; fetchedAt: number; lastError: string | null; retryAt: number | null };
+type GetRows = (agent: string, account: string | null, load: () => Promise<Row[]>) => Promise<Row[]>;
+
+async function sharedRows(maxAgeMs: number, refresh: boolean): Promise<Row[]> {
+  const requestedAt = Date.now();
+  const dir = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "ai-usage");
+  const file = path.join(dir, "snapshot.json");
+  fs.mkdirSync(dir, { recursive: true, mode: 0o700 });
+  const lock = fs.openSync(path.join(dir, "snapshot.lock"), "a", 0o600);
+  try {
+    // flock locks the inherited open file description until this process closes it.
+    const flock = Bun.which("flock") ?? "/usr/bin/flock";
+    const locker = Bun.spawn([flock, "-x", "3"], { stdio: ["ignore", "ignore", "inherit", lock] });
+    if (await locker.exited !== 0) throw new Error("could not lock the usage snapshot");
+
+    const previous = readJson(file);
+    const snapshot: Record<string, SnapshotEntry> = previous && typeof previous === "object" && !Array.isArray(previous) ? previous : {};
+    let changed = false;
+    const getRows: GetRows = async (agent, account, load) => {
+      const key = (name: string) => JSON.stringify([agent, name]);
+      // Amp reports its current account in the CLI output.
+      const cachedKey = account === null
+        ? Object.keys(snapshot).find((id) => snapshot[id]?.rows?.[0]?.agent === agent)
+        : key(account);
+      const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
+      if (Array.isArray(cached?.rows) && Number.isFinite(cached.fetchedAt)
+        && (cached.fetchedAt >= requestedAt || (!refresh && Date.now() - cached.fetchedAt < maxAgeMs))) {
+        return cached.rows;
+      }
+
+      const rows = await load();
+      if (rows.length) {
+        const id = key(account ?? rows[0]!.account);
+        if (cachedKey !== undefined && cachedKey !== id) delete snapshot[cachedKey];
+        snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
+        changed = true;
+      }
+      return rows;
+    };
+
+    const rows = (await Promise.all([
+      getRows("Antigravity", "default", antigravityRows),
+      codexRows(getRows), claudeRows(getRows), commandCodeRows(getRows),
+      getRows("OpenCode Go", "default", openCodeGoRows), getRows("Amp", null, ampRows),
+    ])).flat();
+    if (changed) {
+      const tmp = path.join(fs.mkdtempSync(path.join(dir, ".snapshot-")), "snapshot.json");
+      try {
+        fs.writeFileSync(tmp, JSON.stringify(snapshot), { mode: 0o600 });
+        fs.renameSync(tmp, file);
+      } finally {
+        fs.rmSync(path.dirname(tmp), { recursive: true, force: true });
+      }
+    }
+    return rows;
+  } finally {
+    fs.closeSync(lock);
+  }
+}
 
 function activeAccount(provider: "claude" | "codex"): string | null {
   try {
@@ -97,7 +158,7 @@ function windowLabel(seconds: unknown, fallback: string): string {
   return fallback;
 }
 
-async function codexRows(): Promise<Row[]> {
+async function codexRows(getRows: GetRows): Promise<Row[]> {
   const profilesDir = path.join(home, ".local/share/ai-accounts/codex");
   const files = fs.existsSync(profilesDir)
     ? fs.readdirSync(profilesDir).filter((name) => name.endsWith(".json")).sort()
@@ -134,7 +195,7 @@ async function codexRows(): Promise<Row[]> {
     }
   }
 
-  const results = await Promise.all(uniqueProfiles.map(async ({ name, file, auth }) => {
+  const results = await Promise.all(uniqueProfiles.map(({ name, file, auth }) => getRows("Codex", name, async () => {
     let token = auth?.tokens?.access_token;
     let refreshToken = auth?.tokens?.refresh_token;
     const accountId = auth?.tokens?.account_id;
@@ -180,11 +241,11 @@ async function codexRows(): Promise<Row[]> {
     } catch (error) {
       return [{ agent: "Codex", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: (error as Error).message }];
     }
-  }));
+  })));
   return results.flat();
 }
 
-async function claudeRows(): Promise<Row[]> {
+async function claudeRows(getRows: GetRows): Promise<Row[]> {
   const profilesDir = path.join(home, ".local/share/ai-accounts/claude");
   const live = path.join(home, ".claude/.credentials.json");
   const active = activeAccount("claude");
@@ -198,7 +259,7 @@ async function claudeRows(): Promise<Row[]> {
   });
   if (!profiles.length) profiles.push({ name: active ?? "default", auth: readJson(live)?.claudeAiOauth });
 
-  const results = await Promise.all(profiles.map(async ({ name, auth }) => {
+  const results = await Promise.all(profiles.map(({ name, auth }) => getRows("Claude", name, async () => {
     if (!auth?.accessToken) return [{ agent: "Claude", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
     try {
       const data = await getJson("https://api.anthropic.com/api/oauth/usage", {
@@ -224,12 +285,16 @@ async function claudeRows(): Promise<Row[]> {
     } catch (error) {
       return [{ agent: "Claude", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: `${(error as Error).message}; run claude /login` }];
     }
-  }));
+  })));
   return results.flat();
 }
 
-async function commandCodeRows(): Promise<Row[]> {
+async function commandCodeRows(getRows: GetRows): Promise<Row[]> {
   const auth = readJson(path.join(home, ".commandcode/auth.json"));
+  return getRows("CommandCode", auth?.userName ?? "default", () => loadCommandCodeRows(auth));
+}
+
+async function loadCommandCodeRows(auth: any): Promise<Row[]> {
   if (!auth?.apiKey) return [{ agent: "CommandCode", account: "default", pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
   try {
     const data = await getJson("https://api.commandcode.ai/alpha/billing/credits", {
@@ -599,16 +664,19 @@ function suggestion(pools: Pool[]): string {
 }
 
 async function main() {
-  const args = new Set(process.argv.slice(2));
-  if (args.has("--help") || args.has("-h")) {
-    console.log("Usage: ai-usage [--json]\n\nShow quota use for installed coding agents, ranked by which pool to spend first.");
+  const args = process.argv.slice(2);
+  if (args.includes("--help") || args.includes("-h")) {
+    console.log("Usage: ai-usage [--json] [--max-age seconds] [--refresh]\n\nShow quota use for installed coding agents. Cached quota is refreshed after 300 seconds by default.");
     return;
   }
-  const rows = (await Promise.all([
-    antigravityRows(), codexRows(), claudeRows(), commandCodeRows(), openCodeGoRows(), ampRows(),
-  ])).flat();
+  const maxAgeArg = args.indexOf("--max-age");
+  const maxAgeMs = maxAgeArg < 0 ? defaultMaxAgeMs : Number(args[maxAgeArg + 1]) * 1000;
+  if (!Number.isFinite(maxAgeMs) || maxAgeMs < 0 || (maxAgeArg >= 0 && !args[maxAgeArg + 1]?.trim())) {
+    throw new Error("--max-age requires a non-negative number of seconds");
+  }
+  const rows = await sharedRows(maxAgeMs, args.includes("--refresh"));
   const pools = buildPools(rows);
-  if (args.has("--json")) console.log(JSON.stringify(pools.map(({ rows: poolRows, ...pool }) => ({ ...pool, rows: poolRows })), null, 2));
+  if (args.includes("--json")) console.log(JSON.stringify(pools, null, 2));
   else console.log(`${suggestion(pools)}\n\n${render(pools)}`);
 }
 

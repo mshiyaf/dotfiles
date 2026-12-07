@@ -19,6 +19,7 @@ globalThis.fetch = async (input, init) => {
     hasTimeout: init?.signal instanceof AbortSignal,
   }) + "\\n");
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
+  if (process.env.FETCH_DELAY) await Bun.sleep(Number(process.env.FETCH_DELAY));
   const status = Number(process.env.FETCH_STATUS);
   if (status !== 200) return new Response(authorization, { status });
   return Response.json(JSON.parse(process.env.FETCH_BODY));
@@ -40,12 +41,38 @@ function fixture(useXdg = false) {
   const fetchLog = path.join(root, "fetch.jsonl");
   fs.mkdirSync(bin);
   fs.mkdirSync(home);
+  fs.symlinkSync(Bun.which("flock")!, path.join(bin, "flock"));
   fs.writeFileSync(path.join(bin, "amp"), "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   fs.writeFileSync(preload, fetchStub);
   fs.writeFileSync(fetchLog, "");
 
+  const cache = path.join(root, "cache");
+  const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
+  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0 }: {
+    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number;
+  } = {}) => ({
+    cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
+    cwd: root,
+    env: {
+      HOME: home,
+      PATH: bin,
+      XDG_CACHE_HOME: cache,
+      XDG_CONFIG_HOME: useXdg ? config : "",
+      OPENCODE_API_KEY: "ignored-test-pi-key",
+      FETCH_LOG: fetchLog,
+      FETCH_STATUS: String(status),
+      FETCH_BODY: JSON.stringify(body),
+      FETCH_DELAY: String(delay),
+      TEST_KEY: key,
+      NO_COLOR: "1",
+    },
+    stdout: "pipe" as const,
+    stderr: "pipe" as const,
+  });
   return {
     root,
+    snapshotFile,
+    spawn: (options?: Parameters<typeof command>[0]) => Bun.spawn(command(options)),
     writeAgy(command: string) {
       fs.writeFileSync(path.join(bin, "agy"), [
         "#!/bin/sh",
@@ -58,24 +85,8 @@ function fixture(useXdg = false) {
       fs.writeFileSync(keyFile, `  ${key}  \r\nignored second line\n`, { mode: 0o600 });
       fs.chmodSync(keyFile, mode);
     },
-    run({ status = 200, body = {}, json = true }: { status?: number | "throw"; body?: unknown; json?: boolean } = {}) {
-      const result = Bun.spawnSync([process.execPath, "--preload", preload, script, ...(json ? ["--json"] : [])], {
-        cwd: root,
-        env: {
-          HOME: home,
-          PATH: bin,
-          XDG_CONFIG_HOME: useXdg ? config : "",
-          OPENCODE_API_KEY: "ignored-test-pi-key",
-          FETCH_LOG: fetchLog,
-          FETCH_STATUS: String(status),
-          FETCH_BODY: JSON.stringify(body),
-          TEST_KEY: key,
-          NO_COLOR: "1",
-        },
-        stdout: "pipe",
-        stderr: "pipe",
-        timeout: 25_000,
-      });
+    run(options?: Parameters<typeof command>[0]) {
+      const result = Bun.spawnSync({ ...command(options), timeout: 25_000 });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();
       expect(stdout.includes(key) || stderr.includes(key)).toBe(false);
@@ -91,6 +102,49 @@ function fixture(useXdg = false) {
 const pool = { agent: "OpenCode Go", account: "default", pool: "default" };
 const goPool = (stdout: string) => JSON.parse(stdout).find(({ agent }: { agent: string }) => agent === pool.agent);
 const unavailable = (note: string) => ({ ...pool, limit: "-", used: null, resetAt: null, note });
+
+const rollingUsage = (percent: number) => ({ usage: { rolling: { percent } } });
+
+test("reuses fresh quota in a private snapshot and honors explicit refresh", () => {
+  const env = fixture();
+  env.writeKey();
+  expect(goPool(env.run({ body: rollingUsage(31) }).stdout).left).toBe(69);
+  expect(goPool(env.run({ body: rollingUsage(55) }).stdout).left).toBe(69);
+  expect(env.requests()).toHaveLength(1);
+  expect(fs.statSync(env.snapshotFile).mode & 0o777).toBe(0o600);
+  expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain(key);
+  expect(goPool(env.run({ body: rollingUsage(55), args: ["--refresh"] }).stdout).left).toBe(45);
+  expect(env.requests()).toHaveLength(2);
+});
+
+test("refreshes only older account entries at the requested max age", () => {
+  const env = fixture();
+  env.writeKey();
+  env.writeAgy(`printf '%s\\n' '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.5}]}]}}}'`);
+  env.run({ body: rollingUsage(31) });
+  const snapshot = JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"));
+  const go = Object.values(snapshot).find((entry: any) => entry.rows[0]?.agent === pool.agent) as { fetchedAt: number };
+  go.fetchedAt -= 45_000;
+  fs.writeFileSync(env.snapshotFile, JSON.stringify(snapshot));
+  env.writeAgy("exit 4");
+
+  const { stdout } = env.run({ body: rollingUsage(55), args: ["--max-age", "30"] });
+  expect(goPool(stdout).left).toBe(45);
+  expect(agyUsage(stdout).left).toBe(50);
+  expect(env.requests()).toHaveLength(2);
+});
+
+test("concurrent callers share one refresh", async () => {
+  const env = fixture();
+  env.writeKey();
+  const callers = [1, 2].map(() => env.spawn({ body: rollingUsage(31), delay: 300 }));
+  for (const caller of callers) {
+    const stdout = await new Response(caller.stdout).text();
+    expect(await caller.exited, await new Response(caller.stderr).text()).toBe(0);
+    expect(goPool(stdout).left).toBe(69);
+  }
+  expect(env.requests()).toHaveLength(1);
+});
 
 test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usage", (rolling) => {
   const env = fixture(true);
