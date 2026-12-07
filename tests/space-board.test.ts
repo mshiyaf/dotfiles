@@ -1,4 +1,7 @@
 import { describe, expect, mock, test } from "bun:test";
+import { mkdir, mkdtemp, rm, utimes, writeFile } from "node:fs/promises";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import keys from "../herdr-app/.config/herdr-app/keys.json";
 import workspace from "../herdr-app/.config/herdr-app/layouts/workspace.json";
 import manifest from "../herdr-app/.config/herdr-app/mods/space-board/mod.json";
@@ -629,6 +632,47 @@ describe("space board loaders", () => {
     expect(result.briefs.filter(({ merged }) => merged).map(({ name }) => name)).toEqual([
       "named-merge", "fast-forward", "earlier", "fallback",
     ]);
+  });
+
+  test("loads the machine queue from actual brief timestamps and skips the archive", async () => {
+    const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
+    const briefDir = join(main, ".agents", "briefs");
+    const now = Date.parse("2026-12-07T08:00:00Z");
+    const recent = new Date(now - 60_000);
+    const stale = new Date(now - 8 * 86_400_000);
+    try {
+      await mkdir(join(briefDir, "done"), { recursive: true });
+      const briefs = [
+        ["ready task.md", "## Result\n", recent],
+        ["stale.md", "## Acceptance\n- [ ] Done", stale],
+        ["finished.md", "## Result\nFinished.", recent],
+        ["done/archived.md", "## Merged\nFast-forwarded into main at abc1234 on 2026-12-07.", recent],
+      ] as const;
+      for (const [name, content, mtime] of briefs) {
+        const file = join(briefDir, name);
+        await writeFile(file, content);
+        await utimes(file, mtime, mtime);
+      }
+      const exec = async (command: string, args: string[], options: { cwd: string }) => {
+        if (command === "git") {
+          const stdout = args[0] === "worktree" ? `worktree ${main}\0\0worktree ${worktreeRoot}/archived\0\0` : "";
+          return { code: 0, stdout, stderr: "" };
+        }
+        const proc = Bun.spawnSync([command, ...args], { cwd: options.cwd });
+        return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
+      };
+      const readText = async (path: string) => {
+        const file = Bun.file(path);
+        return await file.exists() ? await file.text() : null;
+      };
+      const snapshot = await data.loadQueue({ exec, readText, repo: { main }, today: "2026-12-07" });
+
+      expect(snapshot.errors).toEqual([]);
+      expect(snapshot.queue).toEqual([]);
+      expect(data.queuedBriefs(snapshot.briefs, [], main, snapshot.worktrees, "sp1", now)).toEqual(["ready task"]);
+    } finally {
+      await rm(main, { recursive: true, force: true });
+    }
   });
 
   test("returns quota and preserves machine readings when one command rejects", async () => {
