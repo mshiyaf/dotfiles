@@ -199,7 +199,7 @@ export default class Overview extends View {
         .child(div().flex_1().min_w(0).truncate().child(short(fg?.cwd ?? x.cwd)))
         .child(div().flex_none().text_color(shown ? t.dim : t.done).child(where))
         .when(Boolean(x.created_ms), (el) => el.child(div().flex_none().child(duration(now - x.created_ms)))))
-      .when(lines.length > 0, (el) => el.child(v_flex().mt(2).px(6).py(4).rounded(4).bg(t.chrome).font_family(settings()?.font_family ?? "monospace").text_size(10.5).text_color(t.dim)
+      .when(lines.length > 0, (el) => el.child(v_flex().mt(2).px(6).py(4).rounded(4).bg(t.chrome).font_family(settings().font ?? "monospace").text_size(10.5).text_color(t.dim)
         .children(lines.map((l, i) => div().id(`ov-tl-${x.address}-${i}`).truncate().child(l)))));
   }
 
