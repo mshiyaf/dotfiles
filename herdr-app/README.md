@@ -79,7 +79,9 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
   Both worker views use the space label when present and check the launch and foreground folders for unlabelled workers.
   It polls `hc ls --json`, `hc get`, memory, and load every 3 seconds and uses Herdr Core's status message on blocked or error rows.
   It watches the repo's `.agents/briefs` folder to refresh active brief checklists, and polls worktrees, the brief catalog, merges, and review reports every 10 seconds.
-  The merge queue shows today's merges on main from named Git merges, the reflog, and brief merge records, along with active worktrees and their review or worker state.
+  The merge queue shows today's brief-linked merges on main from named Git merges, the reflog, and brief merge records, along with eligible worktrees and their review or worker state.
+  A named merge with no matching brief is omitted.
+  Archiving a brief hides its worktree even if it is unmerged.
   It shows up to five merged rows, newest first, with a count for any additional merges and a row for every unmerged worktree.
   It matches archived brief filenames under `.agents/briefs/done/` to today's named Git merges.
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start or which limit prevents a launch.
