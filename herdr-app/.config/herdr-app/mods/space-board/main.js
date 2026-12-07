@@ -901,9 +901,12 @@ export default class SpaceBoard extends View {
     this[key] = { loaded: true, rows, error: errors?.[0] ?? null };
   }
 
-  // Opens the worker's terminal. It never types into it: a prompt is answered there, not here.
+  // Match the worker strip: focus a visible pane, else peek without typing into the terminal.
   open(address) {
-    if (address) run("agent.focus", { terminal: address });
+    if (!address) return;
+    const pane = herdr.panes().find((pane) => pane.terminal === address);
+    if (pane) herdr.run("pane.focus", { pane: pane.pane });
+    else herdr.run("terminal.peek", { terminal: address });
   }
 
   // The row the keyboard is on: the selected worker, else the first.

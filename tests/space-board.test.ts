@@ -102,6 +102,85 @@ test("stopping the board cancels its polling timers and folder watch", () => {
   expect(board.watchGen).toBe(2);
 });
 
+test("opens workers in their existing pane or a temporary peek", async () => {
+  const herdr = await import("herdr");
+  const panes = spyOn(herdr, "panes").mockReturnValue([{ pane: "p2", terminal: "t2" }]);
+  const run = spyOn(herdr, "run");
+  try {
+    const board = new data.default();
+
+    board.open("t2");
+    board.open("t3");
+    board.open(null);
+
+    expect(run.mock.calls).toEqual([
+      ["pane.focus", { pane: "p2" }],
+      ["terminal.peek", { terminal: "t3" }],
+    ]);
+  } finally {
+    panes.mockRestore();
+    run.mockRestore();
+  }
+});
+
+test("opens a blocked worker from its row click", async () => {
+  let click: (() => void) | undefined;
+  const element: Record<string, unknown> = {
+    on_click(callback: () => void) { click = callback; return chain; },
+    when(condition: unknown, apply: (value: unknown) => unknown) {
+      if (condition) apply(chain);
+      return chain;
+    },
+  };
+  const chain = new Proxy(element, {
+    get(target, property) {
+      return target[property as string] ?? (() => chain);
+    },
+  });
+  const base = await import("gpui-base");
+  const kit = await import("gpui-kit");
+  const spies = [
+    spyOn(base, "h_flex").mockReturnValue(chain),
+    spyOn(base, "v_flex").mockReturnValue(chain),
+    spyOn(kit, "div").mockReturnValue(chain),
+  ];
+  try {
+    const board = new data.default();
+    const open = mock(() => {});
+    Object.assign(board, {
+      queue: { rows: [] }, open, mono: (value: unknown) => value, note: () => chain,
+    });
+
+    board.workerRow({}, { address: "t2", status: "blocked", msg: "Approval required" }, false);
+    click?.();
+
+    expect(open).toHaveBeenCalledTimes(1);
+    expect(open).toHaveBeenCalledWith("t2");
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test("opens the selected worker only when Enter is released", () => {
+  const board = new data.default();
+  const open = mock(() => {});
+  const stop_propagation = mock(() => {});
+  const cx = { stop_propagation };
+  Object.assign(board, {
+    workers: { rows: [{ address: "t2" }, { address: "t3" }] },
+    selected: "t2",
+    open,
+  });
+
+  board.key({ key: "enter" }, cx);
+  board.key({ key: "enter", is_held: true }, cx);
+  expect(open).not.toHaveBeenCalled();
+  board.keyUp({ key: "enter" }, cx);
+  expect(open).toHaveBeenCalledTimes(1);
+  expect(open).toHaveBeenCalledWith("t2");
+  expect(stop_propagation).toHaveBeenCalledTimes(3);
+});
+
 test("keeps the last worker counts when a refresh fails", async () => {
   const board = new data.default();
   const counts = { here: 2, total: 5 };
