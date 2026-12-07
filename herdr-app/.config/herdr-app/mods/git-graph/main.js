@@ -238,6 +238,7 @@ export default class GitGraph extends View {
     if (!this.rows.length) return;
     const at = this.rows.findIndex((r) => r.commit.hash === this.selected);
     const next = this.rows[Math.max(0, Math.min(this.rows.length - 1, at + by))];
+    if (next.commit.hash === this.selected) return;
     this.select(next.commit.hash, cx);
   }
 
