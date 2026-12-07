@@ -104,4 +104,24 @@ describe("Codex credential sources", () => {
     }
     expect(env.requests()).toEqual([]);
   });
+
+  // Guards the removal: unexpired tokens, so any loader that reads these would send a request.
+  test("ignores credentials left behind by the retired OpenCode app", () => {
+    const env = fixture();
+    const profile = { type: "oauth", access: token("leftover"), refresh: "leftover-refresh", expires: Date.now() + 3_600_000, accountId: "leftover" };
+    env.write(".local/share/opencode/auth.json", { openai: profile });
+    env.write(".local/share/opencode/openai-accounts/leftover.json", profile);
+
+    const usage = env.run("ai-usage", "--json");
+    expect(usage.exitCode, usage.stderr).toBe(0);
+    expect(codexRows(usage.stdout)).toEqual([]);
+
+    for (const script of ["codex-resets", "codex-status"]) {
+      const result = env.run(script);
+      expect(result.exitCode, result.stdout).not.toBe(0);
+      expect(result.stdout).toBe("");
+      expect(result.stderr).toContain("codex login");
+    }
+    expect(env.requests()).toEqual([]);
+  });
 });
