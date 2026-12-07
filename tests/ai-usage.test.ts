@@ -183,16 +183,28 @@ test.each(["seconds", "HTTP date"])("preserves last good quota and respects Retr
   env.writeKey();
   env.run({ body: rollingUsage(31) });
   const now = Date.now();
-  const retryAfter = format === "seconds" ? "180" : new Date(now + 180_000).toUTCString();
+  const retryAfter = format === "seconds" ? "480" : new Date(now + 480_000).toUTCString();
   const { stdout } = env.run({ status: 429, retryAfter, args: ["--refresh"] });
   const quota = goPool(stdout);
   expect(quota.left).toBe(69);
   expect(quota.rows[0].stale).toBe(true);
   expect(quota.rows[0].fetchedAt).toBeLessThanOrEqual(now);
-  expect(quota.rows[0].retryAt).toBeGreaterThan(now + 178_000);
-  expect(quota.rows[0].retryAt).toBeLessThan(now + 182_000);
-  expect(env.run({ status: 429, json: false, args: ["--refresh"] }).stdout).toContain("rate limited, retry in 3 min");
+  expect(quota.rows[0].retryAt).toBeGreaterThan(now + 478_000);
+  expect(quota.rows[0].retryAt).toBeLessThan(now + 482_000);
+  expect(env.run({ status: 429, json: false, args: ["--refresh"] }).stdout).toContain("rate limited, retry in 8 min");
   expect(env.requests()).toHaveLength(2);
+});
+
+test.each(["zero seconds", "past HTTP date"])("uses the backoff floor for Retry-After with %s", (format) => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const retryAfter = format === "zero seconds" ? "0" : new Date(now - 60_000).toUTCString();
+  const { stdout } = env.run({ status: 429, retryAfter, now });
+  expect(goPool(stdout).rows[0].retryAt).toBe(now + 5 * 60_000);
+  env.run({ status: 429, retryAfter, now: now + 1 });
+  env.run({ status: 429, retryAfter, now: now + 1, args: ["--refresh"] });
+  expect(env.requests()).toHaveLength(1);
 });
 
 test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", () => {

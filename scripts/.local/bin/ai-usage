@@ -51,7 +51,7 @@ function httpError(response: Response): UsageError {
   const header = response.headers.get("Retry-After")?.trim();
   const now = Date.now();
   const retryAt = !header ? NaN : /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
-  return new UsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? Math.max(now, retryAt) : null);
+  return new UsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? retryAt : null);
 }
 
 function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[] {
@@ -110,7 +110,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
           rows: cached?.rows ?? [],
           fetchedAt: cached?.fetchedAt ?? null,
           lastError: failure.message,
-          retryAt: failure.retryAt ?? Date.now() + retryDelays[failures - 1]!,
+          retryAt: Math.max(failure.retryAt ?? 0, Date.now() + retryDelays[failures - 1]!),
           failures,
         };
         snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
