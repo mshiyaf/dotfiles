@@ -69,7 +69,7 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 - Click the worker strip or use pane navigation to focus it, then use `Tab` or `Shift+Tab` to cycle, `Enter` to show the worker, and `Esc` to hide the strip.
   Enter focuses an existing pane or opens a peek over the tab.
   Closing the peek leaves the worker running.
-  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for worker tabs, uses 10-second cached Git repository and worktree lookups for unlabelled workers, and runs `hc read <terminal> --lines 12` for the selected worker's preview, which shows up to six lines with text before any input or permission prompt.
+  Every 3 seconds while the strip and window are shown, it runs `hc ls --json` and `hc get` for worker tabs, uses 10-second cached Git repository and worktree lookups for unlabelled workers, and runs `hc read <terminal> --lines 12` for the selected worker's preview, which shows up to six lines with text and stops before an input box or a Claude permission prompt (a Codex approval stays in view, footer included).
 - `agent-resume` learns sessions from hooks.
   Claude's hook is in `agents/.claude/settings.json`.
   Codex and Antigravity keep theirs in machine-local files, so add them with `python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py install-hooks`.
@@ -82,7 +82,7 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
   The merge queue shows today's brief-linked merges on main from named Git merges, the reflog, and brief merge records, along with eligible worktrees and their review or worker state.
   A named merge with no matching brief is omitted.
   Archiving a brief hides its worktree even if it is unmerged.
-  It shows up to five merged rows, newest first, with a count for any additional merges and a row for every unmerged worktree.
+  It shows up to five merged rows, newest first, with a count for any additional merges and a row for every eligible unmerged worktree.
   It matches archived brief filenames under `.agents/briefs/done/` to today's named Git merges.
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start or which limit prevents a launch.
   That is at most 3 workers per space and 6 overall, 1.5 GB each while keeping 3 GB available, and one-minute load below the CPU count.
