@@ -40,7 +40,14 @@ For another model, use the [direct Herdr launch](../herdr-core/README.md#start-p
 
 With Herdr Core 0.1.23, `hc run --keep` reopens the terminal in a shell after `kill -9` ends Pi as its first process.
 Herdr discards the saved resume command on SIGKILL, even after Pi has saved the session and registered the command.
+A Linux out-of-memory (OOM) kill of Pi also delivers SIGKILL.
 Run `hc --skill` and see the recovery notes for the signal behavior of your installed version.
 
 In the recovered shell, run `pi --resume` from the worker's worktree and select its session, or open it directly with `pi --session <id>`.
 If you launched Pi with `--session-dir`, pass the same directory when resuming.
+
+### SIGTERM and SIGHUP
+
+With a healthy holder, Herdr preserves the registered command for automatic resume when SIGTERM or SIGHUP terminates the first process.
+Pi 1.8.0 handles both signals and exits with status 0, so Herdr marks the kept terminal finished.
+Open a new terminal in the same worktree and resume the saved session there.
