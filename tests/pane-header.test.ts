@@ -3,7 +3,7 @@ import { expect, mock, spyOn, test } from "bun:test";
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
 // Bun shares module mocks across test files, so keep these three lines the same in every mod test.
 mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}, svg: () => {}, View: class {} }));
-mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, Textarea: {}, TextareaState: class {}, v_flex: () => {}, v_virtual_list: () => {}, VirtualListScrollHandle: class { static new() { return new this(); } } }));
 mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
 
 const header = await import("../herdr-app/.config/herdr-app/mods/pane-header/main.js");

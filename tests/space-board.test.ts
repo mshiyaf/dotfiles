@@ -9,7 +9,7 @@ import manifest from "../herdr-app/.config/herdr-app/mods/space-board/mod.json";
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
 // Bun shares module mocks across test files, so keep their exports compatible.
 mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}, svg: () => {}, View: class {} }));
-mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
+mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, Textarea: {}, TextareaState: class {}, v_flex: () => {}, v_virtual_list: () => {}, VirtualListScrollHandle: class { static new() { return new this(); } } }));
 mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() { return {}; }, watchFolder() {}, window() {} }));
 
 const data = await import("../herdr-app/.config/herdr-app/mods/space-board/main.js");
