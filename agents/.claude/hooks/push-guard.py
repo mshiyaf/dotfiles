@@ -452,7 +452,8 @@ def alias_is_push(sub, aliases, depth):
     return sub == "push"
 
 
-def scan_words(words, heres, depth):
+def scan_words(words, heres, depth, suffixes=True):
+    """suffixes=False: the caller already scans every later suffix of these words."""
     if depth > MAX_DEPTH:
         raise GuardError("nesting too deep")
     words = list(words)
@@ -500,8 +501,8 @@ def scan_words(words, heres, depth):
             if scan_string(" ".join(args), depth + 1):
                 return True
         # Or it vanishes or is a wrapper: deny if any later word could start a push.
-        # Later unknown words are skipped: the scan that starts after them covers them.
-        return any(not UNKNOWN_WORD.search(words[k]) and scan_words(words[k:], heres, depth) for k in range(1, len(words)))
+        # Each suffix is scanned once here, so those scans skip their own suffixes.
+        return suffixes and any(scan_words(words[k:], heres, depth, False) for k in range(1, len(words)))
     prog, args = os.path.basename(words[0]), words[1:]
     if prog == "git-push":
         return True

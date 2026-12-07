@@ -104,6 +104,12 @@ export const deepPushCommands = [
   // A brace word after env -S still runs the split string.
   "env -S 'git push' {origin,HEAD}",
   "env -S 'git push' {a,b} c",
+  // After a leading expansion, a later word with an expansion can still be git.
+  "unset x y; $x git${y} push",
+  "$x /usr/bin/git$y push",
+  "$x git-push$y",
+  "$x !git$y push",
+  "$x $y git push",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
