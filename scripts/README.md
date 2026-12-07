@@ -20,7 +20,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
 - `amp-global-sync` - sync the orb-safe skill/plugin subset into local Amp Personal repository checkouts without committing or pushing.
-- `agents-sync` - regenerate the Claude Code and Codex agent files in `agents/` and body-only OpenCode prompts in `opencode/.config/opencode/prompts/` from `agents/roles/` and `agents/models.json` (needs bun, writes files), remove prompt files for deleted roles, link the shared skills into `~/.agents/skills` while removing stale links there and legacy ones in `~/.codex/skills`, and seed the Antigravity settings; run it from inside the repo after editing those sources, or with `--check` to only report stale or missing generated files.
+- `agents-sync` - regenerate the Claude Code and Codex agent files in `agents/` from `agents/roles/` and `agents/models.json` (needs bun, writes files), link the shared skills into `~/.agents/skills` while removing stale links there and legacy ones in `~/.codex/skills`, and seed the Antigravity settings; run it from inside the repo after editing those sources, or with `--check` to only report stale or missing generated files.
 - `verify-agent-workflow` - repo-wide self-check (needs bun) for agent and skill changes: skill frontmatter, JSON configs, `agents-sync --check`, bash script syntax plus shellcheck when installed, the workflow test suites, and the Amp guardrails plugin smoke test when Amp is installed; run it before pushing such changes.
 - `check-app-updates` / `update-apps` - version check + interactive updater for apps installed
   outside pacman (see below).
@@ -36,7 +36,7 @@ The removed implementation remains recoverable from Git history, rather than bei
 If Kimi is used again, restore and update its integration in these places:
 
 - `scripts/.local/bin/ai-usage` - credentials, token refresh, usage request, and `Promise.all` entry.
-- `opencode/.config/opencode/opencode.json` and `zsh/.config/zsh/.exports`.
+- `zsh/.config/zsh/.exports`.
 
 Use `git log -p -G 'kimi' -- <path>` to find the removed implementation for a particular file.
 Confirm the current Kimi CLI and API contracts before restoring it, then update the workflow documentation and tests.
@@ -63,7 +63,7 @@ codex-account work
 ai-account list
 ```
 
-`aiu` shows every saved Claude and native Codex profile by name alongside the existing OpenCode profiles.
+`aiu` shows every saved Claude and native Codex profile by name.
 Claude's custom status line also shows the active profile as `acct:<name>`.
 When a session ID is available, it updates `~/.cache/claude-statusline/<session_id>.json` in the background after printing.
 The cache contains the model, account, context percentage, five-hour and seven-day usage percentages, and an epoch millisecond timestamp.
@@ -204,8 +204,6 @@ a no-op when current):
 | `amp` | `amp update` | npm `@sourcegraph/amp` |
 | `agy` | `agy update` | none - the updater endpoint isn't public, so it's reported as unknown |
 | `herdr` | `herdr update` | `https://herdr.dev/latest.json` |
-| `opencode` | `opencode upgrade` | npm `opencode-ai` |
-| `opencode2` | `bun add -g --trust @opencode-ai/cli@latest` | npm `@opencode-ai/cli` `latest` tag |
 | `mise` | `mise upgrade` (runtimes + npm tools like `firebase-tools` in `~/.config/mise/config.toml`) | `mise outdated` |
 | `rustup` | `rustup update` | `rustup check` |
 | `uv` | `uv self update && uv tool upgrade --all` | `uv self update --dry-run` + `uv tool list --outdated` |

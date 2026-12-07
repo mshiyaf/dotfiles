@@ -5,7 +5,7 @@
 
 GNU Stow package for the **shared, cross-agent layer**: the global instruction file
 **and** the skills/subagent definitions, symlinked into every AI agent's config so Claude Code,
-Codex, OpenCode, Kimi Code, Amp, CommandCode, and Google Antigravity all read the same instructions and portable `SKILL.md` set.
+Codex, Kimi Code, Amp, CommandCode, and Google Antigravity all read the same instructions and portable `SKILL.md` set.
 
 Amp-specific settings, checks, plugins, and routing guidance live in the separate `amp/` Stow package.
 Its workflow plugin reports Amp lifecycle state to Herdr and asks before risky shell commands in interactive sessions.
@@ -54,7 +54,6 @@ agents/roles/*.md                          <- canonical prompts and descriptions
 agents/models.json                         <- role -> model and reasoning-effort map
 agents/.claude/agents/*.md                 <- generated Claude Code subagents
 agents/.codex/agents/*.toml                <- generated Codex subagents
-opencode/.config/opencode/prompts/*.md     <- generated body-only OpenCode prompts
 ```
 
 Kimi Code does not currently document an equivalent format for independently model-pinned custom
@@ -63,8 +62,6 @@ It uses the shared skills and the native `coder`, `explore`, and `plan` subagent
 workflows that require explicit K2.7 or K3 routing select that model explicitly in the launch command.
 
 Run `make agents-sync` after editing a role prompt in `agents/roles/`, `agents/models.json`, or the canonical skill set in `agents/skills/`.
-OpenCode reads generated body-only role prompts through config-relative `{file:./prompts/...}` entries in `opencode/.config/opencode/opencode.json`, which also holds its per-role permissions.
-These generated prompts intentionally have no frontmatter or generated-file header because OpenCode includes their complete contents in the prompt; `opencode/.config/opencode/prompts/README.md` records their generated status.
 Run `agents-sync --check` in verification to fail if generated files are stale or missing.
 The sync also creates one directory symlink per shared user skill under `~/.agents/skills/` because Codex follows symlinked skill folders but not Stow's per-file links.
 It excludes `.system`, which Codex supplies separately as bundled skills.
@@ -99,7 +96,6 @@ Workers never push, so every agent's guard asks or denies every spelling of `git
   `default.rules` still prompts for `git push` and value-less global options as a second layer, but prefix rules cannot match an option value, so `git -C <dir> push` is caught only by the hook.
   Restowing must replace the real `~/.codex/hooks.json` with the tracked symlink.
 - Command Code: `push-guard.sh` runs the same helper in deny mode (needs `~/.claude/hooks/push-guard.py` stowed, else a coarse `git ... push` deny) and so denies the same spellings, but only when `AGENT_WORKER=1` (hc workers); interactive sessions are not guarded.
-- OpenCode: the build agent asks for `git push` plus patterns for `-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--no-pager`, `-P`, `--paginate` and a path-qualified git; `bash -c` falls to the catch-all ask.
 - Git-level backstop: every Herdr worker template starts its agent with `GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0=`, so any `git push` a worker manages to run fails while fetch still works; the coordinator session is not covered.
 - Amp: `gitSubcommand` in the workflow guardrails plugin parses global options and blocks `bash -c` and `bash -lc` wrappers.
 
@@ -157,16 +153,15 @@ When a pull moves or removes files inside a package, unstow that package before 
 For example, the move of shared skills to `agents/skills/` and roles to `agents/roles/` needs:
 
 ```bash
-make unstow PKG="agents opencode"   # before pulling
+make unstow PKG="agents"            # before pulling
 git pull
 make agents-sync && make restow     # after pulling
-find ~/.config/opencode -xtype l    # should print nothing
 ```
 
 `make stow` creates missing links.
 `make restow` refreshes links that are already managed by the selected packages and creates newly added links.
-Both use the same default package set: `agents`, `alacritty`, `fastfetch`, `git`, `herdr`, `kitty`, `niri`, `noctalia`, `nvim`, `opencode`, `scripts`, `tmux`, `zprofile`, `zsh`, and `zshenv`.
-Use `make restow-agents`, `make restow-opencode`, or `make restow-scripts` only when updating that package alone.
+Both use the same default package set: `agents`, `alacritty`, `amp`, `antigravity`, `commandcode`, `fastfetch`, `git`, `herdr`, `herdr-app`, `herdr-core`, `kitty`, `mimeapps`, `mpv`, `nautilus`, `niri`, `noctalia`, `nvim`, `pi`, `scripts`, `tmux`, `zprofile`, `zsh`, and `zshenv`.
+Use `make restow-agents` or `make restow-scripts` only when updating that package alone.
 
 Codex provides its bundled system skills separately from user-authored skills.
 `agents-sync` excludes the canonical set's `.system` directory from `~/.agents/skills`, avoiding duplicate built-ins while continuing to share user skills.
@@ -188,6 +183,5 @@ ls ~/.claude/skills ~/.agents/skills | sort -u | head                     # same
 
 ## Notes
 
-- The legacy `opencode/` package owns `~/.config/opencode/opencode.json`, `tui.json`, `commands/`, `themes/` and generated body-only role prompts; it no longer gets shared instructions or skills.
 - The `amp/` package owns `~/.config/amp/settings.json`, Amp-specific guidance, checks, and plugins.
 - Keep `AGENTS.md` short - it loads into every agent's context on every session.

@@ -39,7 +39,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | --- | --- | --- |
 | Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
-| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; OpenCode and Kimi configured | Pi: you try it standalone first, then decide (2026-12-05) |
+| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy; Kimi configured | Pi: you try it standalone first, then decide (2026-12-05) |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Six roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
@@ -240,7 +240,7 @@ pi -p --provider opencode-go --model deepseek-v4.1-flash --thinking high --tools
 - [x] Retire tools the coordinator replaced (2026-12-07): `gate` and its skills, `git-wt`/`wt`, `ai-branch-name`, `codex-account-login`, `tmux-agents`.
 - [x] Harness-neutral layout (2026-12-07): shared skills in `agents/skills/`, role prompts in `agents/roles/`, `GATE_MANAGED` renamed to `AGENT_WORKER`.
 - [x] Move the `commit` alias and lazygit's AI commit from OpenCode to `ai-commit` (Pi, DeepSeek V4.1 Flash on OpenCode Go).
-- [ ] Uninstall OpenCode 1.x and 2.x and drop the `opencode` package once nothing uses it.
+- [x] Uninstall OpenCode 1.x and 2.x and drop the `opencode` package once nothing uses it (2026-12-07).
 
 ## Open questions
 

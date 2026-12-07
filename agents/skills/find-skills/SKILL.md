@@ -12,7 +12,7 @@ Vendored from `vercel-labs/skills/find-skills` and adapted for shared agent use.
 
 ## Procedure
 1. Understand the task domain and whether it is broadly reusable.
-2. Search trusted sources first: `skills.sh`, `skillsgate.ai`, OpenCode docs, and reputable GitHub repos.
+2. Search trusted sources first: `skills.sh`, `skillsgate.ai`, agent vendor docs, and reputable GitHub repos.
 3. Prefer skills that are generic, readable, maintained, and safe for global use.
 4. Do not choose by popularity alone; inspect the actual `SKILL.md` content.
 5. Avoid large random packs, vague always-on behavior, narrow framework skills, and domain/company skills.

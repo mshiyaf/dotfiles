@@ -2,7 +2,7 @@
 name: systematic-debugging
 description: Use for bugs, failing tests, build errors, runtime failures, flaky behavior, and performance regressions that need root-cause investigation.
 ---
-Vendored from `obra/superpowers/systematic-debugging` and trimmed for global OpenCode use.
+Vendored from `obra/superpowers/systematic-debugging` and trimmed for global agent use.
 
 ## Core rule
 Do not propose or apply a fix until you have enough evidence for the root cause.

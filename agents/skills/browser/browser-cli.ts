@@ -1,6 +1,6 @@
 #!/usr/bin/env bun
 /**
- * Headless browser CLI for OpenCode. Reads one JSON operation (first arg or stdin),
+ * Headless browser CLI for coding agents. Reads one JSON operation (first arg or stdin),
  * prints one JSON result. Uses Playwright when available; degrades to fetch for `text`.
  *
  *   bun browser-cli.ts '{"op":"text","url":"https://example.com"}'
@@ -107,7 +107,7 @@ try {
       out({ ok: true, op: "assert", selector: op.selector, exists: count > 0, count });
     }
     case "screenshot": {
-      const path = op.path ?? `/tmp/opencode-shot-${Date.now()}.png`;
+      const path = op.path ?? `/tmp/browser-shot-${Date.now()}.png`;
       await page.screenshot({ path, fullPage: op.fullPage ?? true });
       out({ ok: true, op: "screenshot", path, url: page.url() });
     }

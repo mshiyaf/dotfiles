@@ -2,7 +2,7 @@
 name: test-driven-development
 description: Use when implementing behavior changes or bug fixes where a failing test can define the expected behavior before code changes.
 ---
-Vendored from `obra/superpowers/test-driven-development` and trimmed for pragmatic global OpenCode use.
+Vendored from `obra/superpowers/test-driven-development` and trimmed for pragmatic global agent use.
 
 ## Core rule
 When feasible, write or identify a failing test before changing production behavior.
