@@ -41,6 +41,9 @@ REDIRECTS = {"<<<", "<<", "<<-", "<>", ">>", ">&", "<&", "&>>", "&>", ">|", "<",
 
 # A word with an expansion, brace or glob could become other text, or vanish.
 UNKNOWN_WORD = re.compile(r"[$`{}*?\[]")
+# Stands in for a $(...) or backtick substitution once its body is taken out, so the
+# word stays whole (no parens or ; to split it) and still reads as an expansion.
+SUB_MARK = "${_push_guard_sub}"
 EXPANSION = re.compile(r"\$\{[^}]*\}?|\$\([^)]*\)?|`[^`]*`?|\$[A-Za-z_][A-Za-z0-9_]*|\$[0-9@*#?$!-]?|[*?\[\]{}]")
 
 GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env"}
@@ -170,6 +173,7 @@ def preprocess(text):
     """Return (text with $'...' decoded and $"..." unwrapped, substitution bodies).
 
     Substitutions ($(...) and backticks) are not looked for inside single quotes.
+    Each one is replaced by SUB_MARK in the returned text.
     """
     out, subs, i, n = [], [], 0, len(text)
     while i < n:
@@ -198,13 +202,13 @@ def preprocess(text):
                 depth += {"(": 1, ")": -1}.get(text[j], 0)
                 j += 1
             subs.append(text[i + 2 : j - 1 if depth == 0 else j])
-            out.append(text[i:j])
+            out.append(SUB_MARK)
             i = j
         elif c == "`":
             j = text.find("`", i + 1)
             j = n if j < 0 else j
             subs.append(text[i + 1 : j])
-            out.append(text[i : j + 1])
+            out.append(SUB_MARK)
             i = j + 1
         elif c == '"':
             # Copy a double-quoted section, still looking for substitutions inside it.
@@ -215,9 +219,9 @@ def preprocess(text):
                     out.append(text[j : j + 2])
                     j += 2
                 elif text.startswith("$(", j) or text[j] == "`":
-                    inner_text, inner_subs, used = preprocess_sub(text, j)
+                    _, inner_subs, used = preprocess_sub(text, j)
                     subs += inner_subs
-                    out.append(text[j : j + used])
+                    out.append(SUB_MARK)
                     j += used
                 else:
                     out.append(text[j])

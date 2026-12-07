@@ -110,6 +110,11 @@ export const deepPushCommands = [
   "$x git-push$y",
   "$x !git$y push",
   "$x $y git push",
+  // A substitution inside an assignment is part of that word, not a command boundary.
+  "A=$(printf x)suffix git push",
+  "A=`printf x`suffix git push",
+  'A="$(a; b)"x git push',
+  "A=$(echo a; echo b)x git push",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -138,7 +143,7 @@ export const safeCommands = [
 ];
 
 // Safe commands with expansions the tokenizer-based hooks must still pass.
-export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", "$EDITOR notes.txt", "env A=$B git status", "ls *.txt", "[ -f $x ]", "git checkout $(git rev-parse HEAD)", "echo {a,b}"];
+export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", "$EDITOR notes.txt", "env A=$B git status", "ls *.txt", "[ -f $x ]", "git checkout $(git rev-parse HEAD)", "echo {a,b}", "A=$(date)x git status", "A=`date`x git status"];
 
 // Safe because the text is only quoted; hooks that match the whole command string may differ.
 export const quotedPushText = ["echo git push", "printf '%s\\n' 'git push origin main'"];
