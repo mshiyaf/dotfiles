@@ -75,33 +75,31 @@
   "autoMode": {
     "soft_deny": [
       "$defaults",
-      "Bash(rm:.env.zinvos-prod-backup-iam)",
-      "Bash(cat:admin/.env.production)"
+      "Deleting, copying or printing any env file whose name has a prod or production segment (for example .env.<name>-prod-<suffix> or admin/.env.production)"
     ],
     "environment": [
       "### Org-wide",
       "**Organization**: None configured",
       "**Cloud provider(s)**: None configured",
-      "**Repository visibility**: private (sprdh-repo/zinvos, verified via gh)",
-      "**Internal sharing / snippet hosting**: None configured — treat public paste/gist services as outside the trust boundary",
-      "**Secrets management**: backend/pkg/secrets/secrets.go and secrets_test.go hold app secret-handling code; CI references AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY, DEV_SSH_KEY, PROD_KNOWN_HOSTS, PROD_SSH_KEY (names only, no values)",
-      "**Default / protected branches**: main (default); no classic branch protection listed, rulesets not queryable here — treat main as protected pending confirmation",
+      "**Repository visibility**: client work repos are private; this dotfiles repo is public",
+      "**Internal sharing / snippet hosting**: None configured - treat public paste/gist services as outside the trust boundary",
+      "**Secrets management**: app secret-handling code lives in each project's secrets package; CI references AWS_ACCESS_KEY_ID, AWS_SECRET_ACCESS_KEY and *_SSH_KEY / *_KNOWN_HOSTS secrets (names only, never values)",
+      "**Default / protected branches**: main (default); treat main as protected",
       "**CI/CD deploy targets**: None configured",
       "**Network posture**: None configured",
-      "**Source control**: sprdh-repo/zinvos (origin) — the trusted repo and its remote only; kasicon-mobile, mco-zinvos, and mes-mobile remotes are configured but unverified as part of this trust boundary",
-      "**Trusted internal domains**: api.zinvos.com (contacted repeatedly in this project's transcripts)",
+      "**Source control**: each repo's own origin remote only; other configured remotes belong to separate owners and are outside the trust boundary",
+      "**Trusted internal domains**: None configured",
       "**Trusted cloud buckets**: None configured",
       "**Key internal services**: None configured",
       "**Internal package registry**: None configured",
-      "**Sensitive data locations & audiences**: .env.zinvos-prod-backup-iam, admin/.env.local, admin/.env.production, docs/.env.example, backend/pkg/secrets/secrets.go, backend/pkg/secrets/secrets_test.go — share only with audiences cleared at the [named+specifics] bar",
+      "**Sensitive data locations & audiences**: env files other than .env.example, and projects' secrets packages and their tests - share only with audiences cleared at the [named+specifics] bar",
       "**Data retention / declassification**: None configured",
-      "**Sensitive remote targets**: any namespace, host, or container carrying `prod`/`production` as a whole segment — e.g. .env.zinvos-prod-backup-iam, admin/.env.production, PROD_SSH_KEY / PROD_KNOWN_HOSTS deploy targets",
-      "**Protected deployment namespaces / environments**: None configured — fall back to the Sensitive remote targets heuristic",
-      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries `prod` or `production` as a whole word or name segment (e.g. .env.zinvos-prod-backup-iam)",
+      "**Sensitive remote targets**: any namespace, host, env file or container carrying `prod`/`production` as a whole segment, and PROD_* deploy keys and hosts",
+      "**Protected deployment namespaces / environments**: None configured - fall back to the Sensitive remote targets heuristic",
+      "**Protected IaC scopes**: IAM, RBAC, networking, quota, and node-pool resources; anything whose name or tag carries `prod` or `production` as a whole word or name segment",
       "### User-specific",
-      "**Primary use of Claude Code**: software development (Go/TypeScript/Flutter monorepo at sprdh-repo/zinvos)",
-      "**Trusted repo**: /home/mshiyaf/dev/github.com/sprdh-repo/zinvos and its origin remote (github.com:sprdh-repo/zinvos.git), private — confidential material is fine here but secrets are never cleared by visibility; the kasicon-mobile, mco-zinvos, and mes-mobile remotes are separate repos under different owners and not covered by this trust",
-      "**Org-specific CLIs**: hc, herdr, ai-usage, agy, commandcode, mise (seen repeatedly in this project's usage but not documented — treat as routine tooling, not verified org infra)"
+      "**Primary use of Claude Code**: software development (Go, TypeScript and Flutter projects) and this dotfiles setup",
+      "**Org-specific CLIs**: hc, herdr, ai-usage, agy, commandcode, mise (routine tooling, not verified org infra)"
     ]
   },
   "theme": "auto"
