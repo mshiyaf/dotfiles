@@ -191,11 +191,27 @@ export function stripAnsi(text) {
     .replace(/[\x00-\x08\x0b-\x1f]/g, "");
 }
 
+function previewEnd(lines) {
+  const codexHint = lines.findLastIndex((line) => /^\s*(?:← for agents · )?\? for shortcuts\b/.test(line));
+  for (let i = lines.length - 1; i >= 0; i--) {
+    const prompt = lines[i].trimStart();
+    if (!/^(?:[❯›](?=\s|$)|> Ask your question\b)/.test(prompt)) continue;
+    const previous = lines[i - 1]?.trimStart() ?? "";
+    if (/^(?:─{3,}|━{3,}|-{5,}\s*$)/.test(previous)) return i - 1;
+
+    // Codex has no rule in its plain-text screen. Its placeholder or footer identifies the prompt.
+    if (prompt.startsWith("›") && (i < codexHint || prompt === "› Ask Codex to do anything")) {
+      return /^⚠ \d+h limit: .* · \/status\s*$/.test(previous) ? i - 1 : i;
+    }
+  }
+  return lines.length;
+}
+
 export function previewLines(text) {
-  const output = stripAnsi(text).trimEnd();
-  // Blank screen lines carry nothing, so only lines with text are shown and numbered.
-  return output ? output.split("\n").filter((line) => line.trim()).slice(-PREVIEW_LINES)
-    .map((line, index) => ({ number: index + 1, text: line })) : [];
+  const lines = stripAnsi(text).trimEnd().split("\n")
+    .filter((line) => line.trim() && !/^\s*\[hc\](?:\s|$)/.test(line));
+  return lines.slice(0, previewEnd(lines)).slice(-PREVIEW_LINES)
+    .map((line, index) => ({ number: index + 1, text: line }));
 }
 
 export async function loadPreview(exec, address) {

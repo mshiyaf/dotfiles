@@ -279,6 +279,87 @@ describe("worker preview", () => {
     ]);
   });
 
+  // Excerpts from hc read on live Claude Code, Codex, and Command Code terminals.
+  test.each([
+    {
+      name: "Claude Code",
+      earlier: [
+        "─".repeat(106),
+        "❯ trusted the folder, agy is running now",
+        "✻ Churned for 4s · done 2:22 PM",
+      ],
+      output: [
+        "  Ran 3 shell commands",
+        "  shows it as working.",
+        "  Two things I'll record from this pilot:",
+        "  - With agy, hc run has to send the task only after the trust prompt is answered.",
+        "    still stops on any prompt.",
+        "✻ Baked for 41s · done 2:23 PM · 1 shell still running",
+      ],
+      footer: [
+        "─".repeat(68) + " agentic setup with space coordinators on Herdr Core ─",
+        "❯\u00a0what's pending now?",
+        "─".repeat(106),
+        "  Opus 5.5 | acct:personal | dotfiles | main | ctx █████░░░░░ 52% | 5h ██████░░░░ 61% | 7d ██████░░░░ 55%",
+        "  ⏵⏵ auto mode on · 1 shell · ⧉ Agentic setup map · ↓ to manage",
+        "[hc] only its screen: it is working; read again once it stops for its history",
+      ],
+    },
+    {
+      name: "Codex",
+      earlier: [],
+      output: [
+        "    + Show details",
+        "    ▸ Ran 4 commands",
+        "• Testing notice stripping (3m 22s • esc to interrupt)",
+      ],
+      footer: [
+        "⚠ 5h limit: 48% left · resets at 3:55 PM · /status".padStart(200),
+        "› Ask Codex to do anything",
+        "  board-gaps · fix/board-gaps · GPT-6.2-Sol high · Context 13% used · 63.7K used · 5h 48% left · weekly 63% left",
+        "  ← for agents · ? for shortcuts" + "⚠ 2 warnings · f2 to view".padStart(168),
+        "[hc] only its screen: it is working; read again once it stops for its history",
+      ],
+    },
+    {
+      name: "Command Code",
+      earlier: [],
+      output: [
+        " │ tests/noctalia_media_test.py | 245 +++++++++++++++++++++++++++++++++++++++++++",
+        " └  ... +1 lines [ctrl+o to expand]",
+        "⠶ All checks pass. Let me do a final review of the complete test file to make sure it's clean, then commit item 1.",
+        " READ  [tests/noctalia_media_test.py] 245 lines",
+        "✻ Thinking… (5 lines) [ctrl+o to expand]",
+        " ○ Researching…  esc to interrupt • 6m 54s • ↓ 43.5k",
+      ],
+      footer: [
+        "─".repeat(200),
+        "❯ Ask your question...",
+        "─".repeat(200),
+        "  » permission bypass on [shift+tab]",
+        "  ? for shortcuts · taste on",
+      ],
+    },
+  ])("shows $name output above the last input box", async ({ earlier, output, footer }) => {
+    const screen = [...earlier, ...output, "", ...footer].join("\n");
+    expect(await strip.loadPreview(async () => ok(screen), "t2")).toEqual({
+      error: false,
+      lines: output.map((text, index) => ({ number: index + 1, text })),
+    });
+  });
+
+  test("keeps a plain shell prompt and drops interleaved Herdr notices", () => {
+    const screen = "❯ lg\n~/dev/github.com/mshiyaf/dotfiles main\n[hc] incomplete history\n❯";
+    expect(strip.previewLines(screen).map(({ text }) => text)).toEqual([
+      "❯ lg", "~/dev/github.com/mshiyaf/dotfiles main", "❯",
+    ]);
+  });
+
+  test("recognizes the ASCII input prompt below a rule", () => {
+    const screen = "Worker output\n────────────────────\n> Ask your question...\nA keyboard hint";
+    expect(strip.previewLines(screen)).toEqual([{ number: 1, text: "Worker output" }]);
+  });
+
   test("distinguishes an empty preview from a failed read", async () => {
     expect(strip.previewLines("\x1b[0m\n  \n")).toEqual([]);
     expect(await strip.loadPreview(async () => ({ code: 1, stderr: "gone", stdout: "" }), "t2"))
