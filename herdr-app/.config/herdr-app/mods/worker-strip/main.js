@@ -51,10 +51,10 @@ export function workerState(status) {
   return Object.hasOwn(WORKER_ORDER, status) ? status : "idle";
 }
 
-async function commandOutput(exec, errors, command, args) {
+async function commandOutput(exec, errors, command, args, options = {}) {
   const label = [command, ...args].join(" ");
   try {
-    const result = await exec(command, args, { timeout: COMMAND_TIMEOUT });
+    const result = await exec(command, args, { timeout: COMMAND_TIMEOUT, ...options });
     if (result.code === 0 && typeof result.stdout === "string") return result.stdout;
     errors.push(`${label}: ${result.stderr?.trim() || `exit ${result.code}`}`);
   } catch (error) {
@@ -72,7 +72,23 @@ export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
 }
 
-export async function loadWorkers({ exec, space, isCurrent = () => true }) {
+async function repoPaths(exec, errors, cwd) {
+  // A space can be outside Git and still have workers labelled with its space ID.
+  const output = await commandOutput(exec, [], "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd });
+  const commonDir = output?.trimEnd();
+  if (!commonDir?.endsWith("/.git")) return [];
+  const main = commonDir.slice(0, -5) || "/";
+  const listing = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main });
+  const paths = (listing ?? "").split("\0").filter((field) => field.startsWith("worktree "));
+  return [main, ...paths.map((field) => field.slice("worktree ".length))];
+}
+
+function worksIn(worker, path) {
+  return !!path && [worker.foregroundCwd, worker.cwd]
+    .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
+}
+
+export async function loadWorkers({ exec, space, cwd, isCurrent = () => true }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null || !isCurrent()) return { workers: [], errors };
@@ -92,7 +108,9 @@ export async function loadWorkers({ exec, space, isCurrent = () => true }) {
   const known = rows.filter(Boolean);
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
-  const workers = all.filter((worker) => space && worker.space === space)
+  const paths = space && cwd && all.some((worker) => worker.space !== space)
+    ? await repoPaths(exec, errors, cwd) : [];
+  const workers = all.filter((worker) => space && (worker.space === space || paths.some((path) => worksIn(worker, path))))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   return { workers, errors };
 }
@@ -221,13 +239,15 @@ export default class WorkerStrip extends View {
   refreshWorkers(cx) {
     const space = this.workerSpace;
     if (!space || this.workerRequest) return;
+    const cwd = focused()?.cwd ?? this.cwd;
     const request = {};
-    const isCurrent = () => this.workerRequest === request && visible() && focused()?.space === space;
+    const isCurrent = () => this.workerRequest === request && visible() && focused()?.space === space
+      && (focused()?.cwd ?? this.cwd) === cwd;
     this.workerRequest = request;
     cx.spawn(async (cx) => {
       try {
         if (!isCurrent()) return;
-        const { workers, errors } = await loadWorkers({ exec, space, isCurrent });
+        const { workers, errors } = await loadWorkers({ exec, space, cwd, isCurrent });
         if (!isCurrent()) return;
         const previousIndex = this.workers?.findIndex((worker) => worker.address === this.selected);
         this.workers = workers;
@@ -359,15 +379,18 @@ export default class WorkerStrip extends View {
   }
 
   render(cx) {
-    const space = focused()?.space ?? null;
+    const focus = focused();
+    const space = focus?.space ?? null;
     if (space !== this.workerSpace) {
       this.stop();
       this.workerSpace = space;
+      this.cwd = null;
       this.workers = null;
       this.selected = null;
       this.preview = null;
       this.workerError = false;
     }
+    this.cwd = focus?.cwd ?? this.cwd;
     // Hidden layout blocks retain their view instances and timers.
     if (!checking() && visible()) this.start(cx);
     else this.stop();

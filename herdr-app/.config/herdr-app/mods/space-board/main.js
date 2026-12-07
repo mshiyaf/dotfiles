@@ -335,7 +335,7 @@ export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
 }
 
-export async function loadWorkers({ exec, space }) {
+export async function loadWorkers({ exec, space, repo }) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null) return { workers: [], allWorkers: [], counts: null, errors };
@@ -355,7 +355,10 @@ export async function loadWorkers({ exec, space }) {
   const known = rows.filter((row) => row && isAgentProgram(row.agent));
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
-  const workers = all.filter((worker) => space && worker.space === space)
+  const worktrees = space && repo?.main && all.some((worker) => worker.space !== space)
+    ? await loadWorktrees(exec, errors, repo.main) : [];
+  const paths = [repo?.main, ...worktrees.map(({ path }) => path)];
+  const workers = all.filter((worker) => space && (worker.space === space || paths.some((path) => worksIn(worker, path))))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   const working = (worker) => worker.status === "working";
   const counts = errors.length ? null : {
@@ -411,16 +414,20 @@ export function mergeQueueState(row, workers) {
   return occupants.every(isReviewer) ? "read-only" : "working";
 }
 
+async function loadWorktrees(exec, errors, main) {
+  const output = await commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], { cwd: main });
+  return parseWorktrees(output ?? "", main);
+}
+
 export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const errors = [];
   if (!repo?.main) return { queue: [], briefs: [], worktrees: [], errors };
   const options = { cwd: repo.main };
-  const [output, files] = await Promise.all([
-    commandOutput(exec, errors, "git", ["worktree", "list", "--porcelain", "-z"], options),
+  const [worktrees, files] = await Promise.all([
+    loadWorktrees(exec, errors, repo.main),
     // N lets a repo without any briefs expand to zero files.
     commandOutput(exec, errors, "zsh", ["-fc", 'for file in .agents/briefs/*.md(N.); do printf "%s\\0" "${file:t}"; done'], options),
   ]);
-  const worktrees = parseWorktrees(output ?? "", repo.main);
   const names = new Set([
     ...(files ?? "").split("\0").filter((name) => name.endsWith(".md") && !name.endsWith(".review.md")).map((name) => name.slice(0, -3)),
     ...worktrees.map(({ task }) => task),
@@ -648,7 +655,7 @@ export default class SpaceBoard extends View {
         this.selected = null;
         cx.notify();
       }
-      const w = await loadWorkers({ exec, space });
+      const w = await loadWorkers({ exec, space, repo });
       if (!this.polling(runId) || repo !== this.repo || space !== (focused()?.space ?? null)) return;
       if (w.counts) this.workerCounts = w.counts;
       // The header may keep the last good counts, but room is only claimed from this poll's counts.

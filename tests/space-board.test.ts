@@ -426,6 +426,39 @@ describe("space board loaders", () => {
     expect(data.workerDisplayState({ template: "implementer-codex", brief: "review-docs", status: "working" })).toBe("working");
   });
 
+  test("finds hc run brief workers via the checkout and listed worktrees", async () => {
+    const tree = `${worktreeRoot}/board-fixes`;
+    const terminal = (address: string, cwd: string, brief: string, extra = {}) => ({
+      address, cwd, agent: "codex", state: "live", where: "dotfiles / 1",
+      labels: { brief, pool: "codex-work", where: "dotfiles / 1" },
+      status: { state: "working" }, ...extra,
+    });
+    const terminals = [
+      terminal("t10", tree, "board-fixes"),
+      terminal("t11", `${repo.main}/src`, "main-worker"),
+      terminal("t12", "/outside", "foreground", { foreground: { cwd: `${tree}/src` } }),
+      terminal("t13", `${tree}-other`, "other"),
+      terminal("t14", "/outside", "labelled", { labels: { brief: "labelled", "herdr.space": "sp1" } }),
+    ];
+    const { exec } = stubExec(({ args }) => {
+      if (args[0] === "worktree") return `worktree ${repo.main}\0\0worktree ${tree}\0\0`;
+      if (args[0] === "ls") return JSON.stringify({ terminals });
+      if (args[0] === "get") return JSON.stringify(terminals.find(({ address }) => address === args[1]));
+      throw new Error(`Unexpected command ${args.join(" ")}`);
+    });
+
+    const result = await data.loadWorkers({ exec, space: "sp1", repo });
+    expect(result.errors).toEqual([]);
+    expect(result.workers.map(({ address }) => address)).toEqual(["t10", "t11", "t12", "t14"]);
+    expect(result.counts).toEqual({ here: 4, workingHere: 4, total: 5, workingTotal: 5 });
+    const brief = "## Acceptance\n- [ ] 1. Show this worker.";
+    const briefs = await data.loadBriefs({
+      repo, names: result.workers.map(({ brief }) => brief),
+      readText: async () => brief,
+    });
+    expect(briefs.briefs[0]).toEqual(data.parseBrief(brief, "board-fixes"));
+  });
+
   test("subtracts the hc status_ms epoch timestamp from now to find worker age", () => {
     const now = Date.parse("2026-12-06T16:00:00Z");
     const changed = data.parseHcGet(JSON.stringify({

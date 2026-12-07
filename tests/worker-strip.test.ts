@@ -99,6 +99,31 @@ describe("worker tabs", () => {
     expect(states.map((state) => strip.workerColor(theme, state)))
       .toEqual(["red", "red", "amber", "lilac", "green", "green", "grey"]);
   });
+
+  test("includes an hc run worker in a listed worktree without a space label", async () => {
+    const main = "/home/me/repos/dotfiles";
+    const tree = "/home/me/.herdr/worktrees/dotfiles/board-fixes";
+    const terminals = [
+      { address: "t2", cwd: tree },
+      { address: "t3", cwd: main },
+      { address: "t4", cwd: "/outside", foreground: { cwd: `${tree}/src` } },
+      { address: "t5", cwd: `${tree}-other` },
+      { address: "t6", cwd: "/outside", labels: { brief: "other", "herdr.space": "sp1" } },
+    ].map((terminal) => ({
+      state: "live", agent: "codex", where: "dotfiles / 1",
+      labels: { brief: "board-fixes", pool: "codex-work", where: "dotfiles / 1" },
+      ...terminal,
+    }));
+    const exec = async (_command: string, [subcommand, address]: string[]) => {
+      if (subcommand === "rev-parse") return ok(`${main}/.git\n`);
+      if (subcommand === "worktree") return ok(`worktree ${main}\0\0worktree ${tree}\0\0`);
+      if (subcommand === "ls") return ok(JSON.stringify({ terminals }));
+      return ok(JSON.stringify(terminals.find((terminal) => terminal.address === address)));
+    };
+    const result = await strip.loadWorkers({ exec, space: "sp1", cwd: tree });
+    expect(result.errors).toEqual([]);
+    expect(result.workers.map(({ address }) => address)).toEqual(["t2", "t3", "t4", "t6"]);
+  });
 });
 
 describe("worker preview", () => {
