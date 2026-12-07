@@ -110,8 +110,8 @@ They do not update on their own, so take a new version by copying it over and re
   It probes for VS Code and Cursor at startup and runs `gh pr list` at most once a minute per GitHub repo.
   It refreshes worktree lists when the window activates, when the active space changes, when a terminal or command ends, on `.git/worktrees` changes, and every three seconds while the window is active.
 - `worktree-actions` opens VS Code or Cursor and uses `xdg-open` for local folders alongside space, tab, and pull request actions.
-  If a repo sets `git config herdr.worktreeRemove`, "Remove worktree…" confirms and runs that command via `sh -c` in a new tab.
-  Otherwise a worktree space offers Herdr's built-in "Remove worktree" dialog.
+  Only the nested worktree row menu offers a repo's custom `git config herdr.worktreeRemove` command: "Remove worktree…" confirms and runs it via `sh -c` in a new tab.
+  A linked worktree opened as a top-level space gets Herdr's built-in "Remove worktree" dialog.
 
 ## Verify board and strip changes
 
