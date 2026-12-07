@@ -21,11 +21,12 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
 - [ ] Pilot two extra worker pools (checked 2026-12-05; map: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6)).
   Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models on the Go plan (decided 2026-12-07: GOAT not taken; OpenCode Go through Pi is the bulk pool).
   The `implementer-cmd` template launches interactive workers and the `hc-status` mod reports their status.
-  Verify the pilot on a live task after stowing both packages.
+  Verified 2026-12-07 on a live task (`noctalia-media` tests): good tests after one review round, about 2% of the weekly limit.
   agy: UI, large-context reading and research on its own Google quota.
   Google's terms (section 6) allow calling the unmodified harness from another agent and headless `agy -p`; they ban reusing its OAuth tokens, modifying or proxying it, and pooling access.
   So: official binary only, no login-folder launcher or account switching, and never its tokens in another tool.
   Decided 2026-12-07: agy workers start like any other with `implementer-agy` (`--dangerously-skip-permissions`), review with `reviewer-agy`, and quota comes from `agy usage --json`.
+  Verified 2026-12-07 on a live task (Herdr README audit): accurate findings, but 41% of the Starter weekly limit, so large-context jobs only. Each new worktree asks the user to trust the folder before the first task arrives.
 - [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
   Pi is installed and the template defaults to Kimi K3.1 Pro (model evaluation, 2026-12-07).
   Verified 2026-12-07: a live turn, and a resume by session ID from a second shell (`pi -p --session <id>`).
