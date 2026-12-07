@@ -41,8 +41,9 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
   const terminals = spyOn(herdr, "terminals").mockImplementation(
     () => stored.tabs.map((tab) => ({ address: tab.address, state: "live" })),
   );
+  const notify = spyOn(herdr, "notify").mockImplementation(() => {});
   const spies = [
-    hc, props, terminals,
+    hc, props, terminals, notify,
     spyOn(herdr, "shared").mockImplementation(() => stored),
     spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
     spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
@@ -62,7 +63,7 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
   };
 
   return {
-    cx, hc, live, pending, props, terminals,
+    cx, hc, live, pending, props, terminals, notify,
     get stored() { return stored; },
     get startCount() { return startCount; },
     restore() {
@@ -109,6 +110,31 @@ test("a background terminal that died does not fill the tab limit", async () => 
     start.resolve(launched("t901"));
     await mod.pending[0];
     expect(mod.stored.active).toBe("t901");
+  } finally {
+    mod.restore();
+  }
+});
+
+test("a launch without an address saves nothing and reports an error", async () => {
+  const start = deferred();
+  const mod = await setup(tabState(1), [start.promise]);
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    // hc run exits 0 but its JSON has no address.
+    start.resolve({ code: 0, stdout: JSON.stringify({}), stderr: "" });
+    await mod.pending[0];
+
+    expect(mod.stored.tabs.map((tab) => tab.address)).toEqual(["t1"]);
+    expect(mod.notify).toHaveBeenCalledTimes(1);
+    const [notification] = mod.notify.mock.calls[0] as [{ level: string, body: string }];
+    expect(notification.level).toBe("error");
+    expect(notification.body).toContain("address");
+
+    // The rejected launch released its slot.
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(2);
   } finally {
     mod.restore();
   }

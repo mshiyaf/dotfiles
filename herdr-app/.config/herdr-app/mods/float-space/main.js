@@ -36,7 +36,9 @@ function startFolder() {
 async function startTerminal() {
   const r = await hc(["run", "--bg", "--keep", "--no-parent", "--json", "--cwd", startFolder(), "--label", "herdr.mod=float-space"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc run exited ${r.code}`);
-  return JSON.parse(r.stdout).address;
+  const address = JSON.parse(r.stdout).address;
+  if (typeof address !== "string" || !address) throw new Error("hc run returned no terminal address");
+  return address;
 }
 
 // Tabs whose terminal is still running. Shared with the limit check so a shell that died
