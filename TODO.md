@@ -28,7 +28,7 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
 - [ ] Pilot Pi as the OpenCode Go worker harness with `implementer-pi`.
   Pi is installed and the template defaults to Kimi K3.1 Pro (model evaluation, 2026-12-07).
   Verified 2026-12-07: a live turn, and a resume by session ID from a second shell (`pi -p --session <id>`).
-  Open: Herdr Core 0.1.23 discards Pi's registered resume command after SIGKILL, so automatic Pi recovery for that signal needs support from Herdr Core.
+  Open: Herdr Core 0.1.23 discards Pi's registered resume command after SIGKILL, so automatic Pi recovery for that signal needs support from Herdr Core ([herdr-core#565](https://github.com/herdrdev/herdr-core/issues/565)).
   Verified manual recovery from the kept shell for a direct Pi launch and the worker command line. [Pi recovery steps](pi/README.md#recover-a-kept-worker-after-sigkill)
   See the [Pi setup](pi/README.md) and the [worker plan](docs/agentic-setup-plan.md#pi-and-oh-my-pi).
 - [ ] Build a "space board" herdr-app mod beside the coordinator pane: brief checklist, running workers (`hc ls --json` with `brief=` / `pool=` labels set at `hc run`), merge queue, quota (`ai-usage --json`, agy excluded) and a worker preview drawer (`hc read`).
