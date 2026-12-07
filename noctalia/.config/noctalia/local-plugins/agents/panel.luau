@@ -85,6 +85,13 @@ local function addWindows(rows, keyPrefix, entry, detailed)
   end
 end
 
+local function addCacheNote(rows, key, entry)
+  local note = cachedQuotaNote(entry)
+  if note then
+    table.insert(rows, muted(note, { key = key .. "-cached", fontSize = 11, maxLines = 1 }))
+  end
+end
+
 -- Section title: brand mark, name, then plan or status on the right.
 local function sectionHeader(agent, right)
   local children = {
@@ -194,10 +201,6 @@ local function accountSection(provider, section)
         table.insert(line, action)
       end
       table.insert(rows, ui.row({ key = key, gap = 6, align = "center" }, line))
-      local cacheNote = cachedQuotaNote(acct)
-      if cacheNote then
-        table.insert(rows, muted(cacheNote, { key = key .. "-cached", fontSize = 11, maxLines = 1 }))
-      end
       if provider == "codex" and armed == `codex:{acct.profile}` and noctalia.nowMs() < armedUntil then
         table.insert(rows, muted("Restarts the Codex daemon: running Codex CLI sessions are interrupted.", {
           key = key .. "-warn",
@@ -207,6 +210,7 @@ local function accountSection(provider, section)
         }))
       end
     end
+    addCacheNote(rows, key, acct)
     -- Full detail for the live account; inactive ones stay compact.
     addWindows(rows, key, acct, acct.active)
     if provider == "codex" or provider == "claude" then
@@ -223,6 +227,7 @@ end
 
 local function simpleSection(agent, entry, note)
   local rows = { sectionHeader(agent, planOrStatus(entry)) }
+  addCacheNote(rows, agent, entry)
   addWindows(rows, agent, entry, true)
   if note and note ~= "" then
     table.insert(rows, muted(note, { key = agent .. "-note" }))
@@ -326,6 +331,7 @@ end
 
 local function ampSection(data, amp)
   local rows = { sectionHeader("amp", planOrStatus(amp)) }
+  addCacheNote(rows, "amp", amp)
   addWindows(rows, "amp", amp, true)
   local note = ampNote(amp)
   if note then

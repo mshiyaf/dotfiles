@@ -11,8 +11,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - When a provider refresh fails, its status identifies the failure and the panel labels any retained quota with the time of its last successful fetch.
 - Notifications when a live window crosses 75%, 90%, or its limit, and when a window you pushed past 75% resets.
 - Accounts from the `ai-account` store: the live one is marked ACTIVE, others offer Use (click twice to confirm) or Sign in.
-- Claude and Codex free limit resets and their next expiry.
-- Amp plan budget and credits, and Command Code windows, credits, and renewal.
+- Amp plan budget and credits, and Command Code windows and monthly credits.
 - Amp model routing: each linked ChatGPT subscription with its Codex usage, and buttons to hand GPT models to Amp's own plan or back.
   With auto-failover on, a used-up link is deactivated and restored when its window resets; a manual choice pauses that until then.
 - Live Herdr Core agent sessions with their status and brief label when set.
@@ -31,8 +30,10 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 
 `usage.py collect` (stdlib only, run with the system `python3`) prints the full JSON snapshot on the configured refresh interval.
 
-- Claude limits and limit resets from `api.anthropic.com/api/oauth/usage` (sent with Claude Code's User-Agent, since reset offers are gated on it); Codex limits and reset credits from `chatgpt.com/backend-api/wham/*`.
-- Amp from `amp usage`; Command Code from `api.commandcode.ai/alpha/billing/*`.
+- Claude, Codex, Amp, and Command Code quota from `ai-usage --json`.
+  The shared command caches provider results and handles retries.
+  Manual refresh uses `ai-usage --json --refresh`, which honors provider backoff.
+- Amp routing configuration from `amp config model-providers list --json`.
 - Tokens today from `~/.claude/projects` and `~/.codex/sessions`, with a per-file cache.
 - Live sessions from `hc ls --json` and `hc get`, with pane and focus details from `herdr-app`.
 
@@ -42,9 +43,8 @@ This poll only reads Herdr state.
 The poll converts each status message to one line and limits it to 120 characters.
 `herdr-app ls` and `herdr-app status` supply pane and focus information.
 
-The live login of each CLI is never refreshed or rewritten here.
-Inactive saved profiles are refreshed when expired, under the same lock `ai-account` takes, so a background refresh cannot race a switch.
-The active Codex profile is matched by account ID, so a switch made in the ChatGPT app is still recognised.
+Claude and Codex manage login renewal in their own CLIs.
+`ai-usage` matches the active Codex profile by account ID, including after account switches made in the ChatGPT app.
 
 `service.luau` persists the last full snapshot and remembers alerted sessions in `notified.json` alongside quota alert state.
 `widget.luau` and `panel.luau` render the published data.

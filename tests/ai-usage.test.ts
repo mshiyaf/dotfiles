@@ -91,6 +91,19 @@ function fixture(useXdg = false) {
           JSON.stringify({ claudeAiOauth: { accessToken: `test-claude-${account}` } }));
       }
     },
+    writeExpiredCodex() {
+      const file = path.join(home, ".codex", "auth.json");
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      const claims = (payload: object) => `header.${Buffer.from(JSON.stringify(payload)).toString("base64url")}.signature`;
+      const profile = JSON.stringify({ tokens: {
+        access_token: claims({ exp: 42 }),
+        id_token: claims({ email: "work@example.com" }),
+        refresh_token: "fake-refresh-token",
+        account_id: "fake-account-id",
+      } });
+      fs.writeFileSync(file, profile);
+      return { file, profile };
+    },
     spawn: (options?: Parameters<typeof command>[0]) => Bun.spawn(command(options)),
     writeAgy(command: string) {
       fs.writeFileSync(path.join(bin, "agy"), [
@@ -216,6 +229,20 @@ test.each([401, 403, 429, 500])("offers Claude login only for authentication err
     [JSON.stringify(["Claude", "personal"])]: { lastError: `HTTP ${status}` },
     [JSON.stringify(["Claude", "work"])]: { lastError: `HTTP ${status}` },
   });
+});
+
+test("queries quota for the native Codex login without renewing or writing credentials", () => {
+  const env = fixture();
+  const { file, profile } = env.writeExpiredCodex();
+  const { stdout } = env.run({ body: { rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 18000 } } } });
+  expect(env.requests().map((request) => request.url)).toEqual(["https://chatgpt.com/backend-api/wham/usage"]);
+  expect(JSON.parse(stdout).find((entry: any) => entry.agent === "Codex")).toMatchObject({
+    active: true, email: "work@example.com", rows: [{ id: "primary", used: 0.3 }],
+  });
+  expect(fs.readFileSync(file, "utf8")).toBe(profile);
+  const snapshot = fs.readFileSync(env.snapshotFile, "utf8");
+  expect(snapshot).not.toContain("fake-refresh-token");
+  expect(snapshot).not.toContain("work@example.com");
 });
 
 const hour = 3600_000;
@@ -420,6 +447,7 @@ function childState(pid: number) {
 }
 
 function killChild(pid: number) {
+  if (!Number.isInteger(pid) || pid <= 0) return;
   try { process.kill(pid, "SIGKILL"); } catch (error) {
     if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
   }

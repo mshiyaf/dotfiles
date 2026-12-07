@@ -22,6 +22,8 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   Failed sources wait until the provider allows a retry or back off from five minutes to an hour, including when you use `--refresh`.
   In `--json`, each pool has a `pace` and a zero-based `binding` index into its `rows`, or `null` if usage is unknown.
   Each row reports `used` and `elapsed` as fractions from 0 to 1 when known, while the pool-level `left` remains a percentage.
+  Claude and Codex manage their own login renewal.
+  The active-account flag and Codex email used for Amp routing are derived at read time and kept out of the snapshot.
   See [OpenCode Go usage](../pi/README.md#opencode-go-usage) to enable its 5-hour, weekly, and monthly quotas.
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.

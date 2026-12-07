@@ -43,8 +43,9 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
     def setUp(self):
         temporary = self.enterContext(tempfile.TemporaryDirectory())
         self.bin = Path(temporary)
-        self.enterContext(patch.dict(os.environ, {"PATH": temporary, "XDG_RUNTIME_DIR": temporary}))
-        self.enterContext(patch.object(USAGE, "Context", side_effect=AssertionError("unexpected quota collection")))
+        self.enterContext(patch.dict(os.environ, {
+            "PATH": temporary, "XDG_RUNTIME_DIR": temporary, "XDG_CACHE_HOME": temporary, "HOME": temporary,
+        }))
 
     def stub(self, responses, commands=("hc",)):
         (self.bin / "responses").write_text(json.dumps(responses))
@@ -123,7 +124,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         output = io.StringIO()
         for target in ("builtins.open", "pathlib.Path.open", "urllib.request.urlopen"):
             self.enterContext(patch(target, side_effect=AssertionError(target)))
-        with patch.object(USAGE, "http", side_effect=AssertionError("unexpected HTTP call")), \
+        with patch.object(USAGE, "Context", side_effect=AssertionError("unexpected quota collection")), \
                 patch.object(sys, "argv", [str(HELPER), "sessions"]), patch.object(sys, "stdout", output):
             self.assertEqual(USAGE.main(), 0)
 
@@ -133,6 +134,59 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
         self.assertEqual((blocked["address"], blocked["space"], blocked["msg"]),
                          ("t1", "demo", "Trust this folder? " + "é" * 101))
         self.assertEqual((working["address"], working["space"], working["msg"]), ("t2", "", ""))
+
+    def test_collect_maps_shared_quota_and_keeps_tokens_and_sessions(self):
+        row = {"limit": "5h", "used": 0.75, "resetAt": 1796640000000, "windowMs": 18000000,
+               "elapsed": 0.6, "ahead": True, "resetSoon": False, "resetsInMs": 7200000,
+               "stale": True, "fetchedAt": 1796634000000, "lastError": "HTTP 429", "retryAt": 1796637600000}
+        self.stub({
+            "ai-usage --json": [
+                {"agent": "Claude", "account": "work", "active": True, "pool": "default",
+                 "pace": "ahead", "binding": 0, "rows": [row]},
+                {"agent": "Codex", "account": "personal", "active": False, "email": "user@example.com",
+                 "pool": "default", "pace": "unknown", "binding": None, "rows": [{"limit": "-", "note": "HTTP 401"}]},
+                {"agent": "Amp", "pool": "credits", "rows": [{"limit": "credits", "note": "$2.50 left"}]},
+                {"agent": "CommandCode", "pool": "default", "pace": "on-pace", "binding": 0,
+                 "rows": [{**row, "stale": False, "lastError": None, "note": "$96.00 credits"}]},
+            ],
+            "amp config model-providers list --json": [{
+                "id": "abc", "type": "model_provider_openai_chatgpt", "active": True,
+                "config": {"accountEmail": "user@example.com", "secret": "private-value"},
+            }],
+        }, commands=("ai-usage", "amp"))
+        session = {"address": "t7", "agent": "codex"}
+        with patch.object(USAGE, "HOME", self.bin), patch.object(USAGE, "hc_sessions", return_value=[session]), \
+                patch.object(USAGE, "claude_tokens_today", return_value=12), \
+                patch.object(USAGE, "codex_scan_sessions", return_value=15), \
+                patch("urllib.request.urlopen", side_effect=AssertionError("unexpected HTTP call")):
+            data = USAGE.collect({"cache_dir": str(self.bin / "data")})
+
+        self.assertCountEqual(self.calls(), [["ai-usage", "--json"], ["amp", "config", "model-providers", "list", "--json"]])
+        claude = data["claude"]["accounts"][0]
+        self.assertEqual((claude["profile"], claude["active"], claude["pace"], claude["status"], claude["fetchedAt"]),
+                         ("work", True, "ahead", "limited", 1796634000))
+        view = claude["windows"][0]
+        self.assertEqual((view["id"], view["used"], view["duration"], view["resetsAt"], view["elapsed"], view["stale"]),
+                         ("session", 75, 18000, 1796640000, 0.6, True))
+        codex = data["codex"]["accounts"][0]
+        self.assertEqual((codex["status"], codex["email"], codex["windows"]), ("signin", "user@example.com", []))
+        self.assertEqual(data["amp"]["balance"], 2.5)
+        self.assertNotIn("secret", data["amp"]["providers"][0])
+        self.assertEqual(data["commandcode"]["balance"], 96)
+        self.assertEqual(data["tokensToday"], {"total": 27, "claude": 12, "codex": 15})
+        self.assertEqual(data["sessions"], [session])
+
+    def test_collect_marks_bad_ai_usage_unavailable_and_preserves_local_data(self):
+        for body in (None, "invalid JSON", {"wrong": "shape"}):
+            with self.subTest(body=body):
+                self.stub({"ai-usage --json --refresh": body} if body is not None else {}, commands=("ai-usage",))
+                with patch.object(USAGE, "HOME", self.bin), patch.object(USAGE, "hc_sessions", return_value=[]), \
+                        patch.object(USAGE, "claude_tokens_today", return_value=6), \
+                        patch.object(USAGE, "codex_scan_sessions", return_value=0):
+                    data = USAGE.collect({"cache_dir": str(self.bin / "data"), "force": True})
+                self.assertEqual(data["quotaError"], "Quota unavailable")
+                self.assertEqual(data["tokensToday"]["total"], 6)
+                self.assertEqual(data["sessions"], [])
 
     def test_sessions_command_distinguishes_failed_listing_from_no_sessions(self):
         for responses, exit_code in [({}, 1), ({"hc ls --json": {"terminals": []}}, 0)]:

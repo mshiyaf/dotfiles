@@ -259,8 +259,6 @@ refresh = function(force)
     codex_home = noctalia.getConfig("codex_home") or "~/.codex",
     cache_dir = dataDir(),
     force = force == true,
-    -- A manual refresh may hit the APIs sooner, but never hammer them.
-    api_min_age = force and 15 or 60,
   })
   if not args then
     snapshot.error = `config encode failed: {encodeErr}`
@@ -271,23 +269,25 @@ refresh = function(force)
 
   local started = noctalia.runAsync({ python(), `{noctalia.pluginDir()}/usage.py`, "collect", args }, function(result)
     local data = nil
-    if result and result.exitCode == 0 then
+    if result and not result.timedOut and result.exitCode == 0 then
       data = noctalia.json.decode(result.stdout or "")
     end
     if type(data) == "table" then
-      -- The quota helper may have sampled sessions before the latest session poll.
+      -- The helper may have sampled sessions before the latest session poll.
       data.sessions = liveSessions or data.sessions
       snapshot.data = data
-      snapshot.error = ""
+      snapshot.error = data.quotaError or ""
       snapshot.updatedAt = shared.nowSec()
-      saveLastSnapshot()
-      local ok, err = pcall(checkNotifications, data)
-      if not ok then
-        noctalia.log(`agents: notifications failed: {err}`)
-      end
-      ok, err = pcall(checkAmpFailover, data)
-      if not ok then
-        noctalia.log(`agents: amp failover failed: {err}`)
+      if snapshot.error == "" then
+        saveLastSnapshot()
+        local ok, err = pcall(checkNotifications, data)
+        if not ok then
+          noctalia.log(`agents: notifications failed: {err}`)
+        end
+        ok, err = pcall(checkAmpFailover, data)
+        if not ok then
+          noctalia.log(`agents: amp failover failed: {err}`)
+        end
       end
     else
       local err = result and noctalia.string.trim(result.stderr or "") or ""
@@ -334,7 +334,7 @@ local function switchAccount(provider, profile)
       noctalia.notifyError(`{name} account switch failed`, err ~= "" and err or "ai-account failed")
     end
     publish()
-    refresh(true)
+    refresh(false)
   end, 60000)
 end
 
@@ -393,7 +393,7 @@ local function setAmpProvider(provider, active, onDone)
       onDone(ok)
     end
     publish()
-    refresh(true)
+    refresh(false)
   end, 60000)
 end
 
@@ -527,7 +527,7 @@ function update()
   lastQuotaTickMs = now
   if now - lastFetchMs >= intervalMs() - 1000 then
     refresh(false)
-  elseif snapshot.data then
+  elseif snapshot.data and snapshot.error == "" then
     pcall(checkNotifications, snapshot.data)
     pcall(checkAmpFailover, snapshot.data)
     publish()

@@ -37,6 +37,9 @@ local function tooltipRows(data)
   local rows = {}
   local tokens = type(data.tokensToday) == "table" and data.tokensToday.total or 0
   table.insert(rows, { key = "Tokens today", value = shared.formatTokens(tokens) })
+  if snapshot.error and snapshot.error ~= "" then
+    table.insert(rows, { key = "Agents", value = snapshot.error })
+  end
 
   local function add(agent, entry, onlyIfUsed)
     if type(entry) ~= "table" then
