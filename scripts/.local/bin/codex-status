@@ -2,9 +2,8 @@
 /**
  * codex-status - print ChatGPT/Codex usage and rate-limit status.
  *
- * Reads the Codex CLI auth store (~/.codex/auth.json), falling back to
- * opencode's own auth store (~/.local/share/opencode/auth.json), refreshes
- * the OAuth access token if expired, then calls
+ * Reads the Codex CLI auth store (~/.codex/auth.json), refreshes the OAuth
+ * access token if expired, then calls
  * https://chatgpt.com/backend-api/wham/usage and prints a compact summary.
  *
  * Flags:
@@ -19,7 +18,6 @@ import path from "node:path";
 const CODEX_CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const USAGE_URL = "https://chatgpt.com/backend-api/wham/usage";
-const OPENCODE_AUTH = path.join(os.homedir(), ".local", "share", "opencode", "auth.json");
 const CODEX_AUTH = path.join(os.homedir(), ".codex", "auth.json");
 const CODEX_ACTIVE_ACCOUNT = path.join(os.homedir(), ".local", "share", "ai-accounts", "codex", ".active");
 
@@ -30,44 +28,6 @@ type Creds = {
   accountId?: string;
   save: (next: { accessToken: string; refreshToken: string; expiresMs: number; idToken?: string }) => void;
 };
-
-// Try opencode auth keys in order; opencode usually authenticates via the
-// `openai` provider (which is actually ChatGPT OAuth), not `codex`.
-const OPENCODE_AUTH_KEYS = ["openai", "codex"] as const;
-
-function loadOpencode(): Creds | null {
-  if (!fs.existsSync(OPENCODE_AUTH)) return null;
-  let store: any;
-  try {
-    store = JSON.parse(fs.readFileSync(OPENCODE_AUTH, "utf8"));
-  } catch {
-    return null;
-  }
-  for (const key of OPENCODE_AUTH_KEYS) {
-    const c = store?.[key];
-    if (!c || c.type !== "oauth" || !c.access || !c.refresh) continue;
-    return {
-      accessToken: c.access,
-      refreshToken: c.refresh,
-      expiresMs: typeof c.expires === "number" ? c.expires : 0,
-      accountId: typeof c.accountId === "string" ? c.accountId : undefined,
-      save(next) {
-        const current = JSON.parse(fs.readFileSync(OPENCODE_AUTH, "utf8"));
-        current[key] = {
-          ...current[key],
-          type: "oauth",
-          access: next.accessToken,
-          refresh: next.refreshToken,
-          expires: next.expiresMs,
-        };
-        const tmp = `${OPENCODE_AUTH}.tmp`;
-        fs.writeFileSync(tmp, JSON.stringify(current, null, 2), { mode: 0o600 });
-        fs.renameSync(tmp, OPENCODE_AUTH);
-      },
-    };
-  }
-  return null;
-}
 
 function loadCodexCli(): Creds | null {
   if (!fs.existsSync(CODEX_AUTH)) return null;
@@ -100,10 +60,10 @@ function loadCodexCli(): Creds | null {
 }
 
 function loadCreds(): Creds {
-  const c = loadCodexCli() ?? loadOpencode();
+  const c = loadCodexCli();
   if (!c) {
     throw new Error(
-      `No Codex credentials found.\n  Tried: ${OPENCODE_AUTH}\n  Tried: ${CODEX_AUTH}\nRun \`opencode auth login\` (provider: codex) or \`codex login\`.`,
+      `No Codex credentials found.\n  Tried: ${CODEX_AUTH}\nRun \`codex login\`.`,
     );
   }
   return c;

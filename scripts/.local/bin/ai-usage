@@ -49,8 +49,8 @@ function jwtExpiry(token: string): number {
   }
 }
 
-function jwtExpiresSoon(token: string, expiresAt = 0): boolean {
-  const expiry = expiresAt || jwtExpiry(token);
+function jwtExpiresSoon(token: string): boolean {
+  const expiry = jwtExpiry(token);
   return !expiry || expiry <= Date.now() + 60_000;
 }
 
@@ -97,48 +97,32 @@ function windowLabel(seconds: unknown, fallback: string): string {
 }
 
 async function codexRows(): Promise<Row[]> {
-  const nativeProfilesDir = path.join(home, ".local/share/ai-accounts/codex");
-  const opencodeProfilesDir = path.join(home, ".local/share/opencode/openai-accounts");
-  const nativeFiles = fs.existsSync(nativeProfilesDir)
-    ? fs.readdirSync(nativeProfilesDir).filter((name) => name.endsWith(".json")).sort()
-    : [];
-  const opencodeFiles = fs.existsSync(opencodeProfilesDir)
-    ? fs.readdirSync(opencodeProfilesDir).filter((name) => name.endsWith(".json")).sort()
+  const profilesDir = path.join(home, ".local/share/ai-accounts/codex");
+  const files = fs.existsSync(profilesDir)
+    ? fs.readdirSync(profilesDir).filter((name) => name.endsWith(".json")).sort()
     : [];
   const fallback = path.join(home, ".codex/auth.json");
   const active = activeAccount("codex");
-  const profiles: Array<{ name: string; file: string; auth: any; kind: "codex" | "opencode" }> = nativeFiles.map((name) => {
+  const profiles: Array<{ name: string; file: string; auth: any }> = files.map((name) => {
     const profileName = path.basename(name, ".json");
-    const file = profileName === active && fs.existsSync(fallback) ? fallback : path.join(nativeProfilesDir, name);
-    return { name: profileName, file, auth: readJson(file), kind: "codex" };
+    const file = profileName === active && fs.existsSync(fallback) ? fallback : path.join(profilesDir, name);
+    return { name: profileName, file, auth: readJson(file) };
   });
-  profiles.push(...opencodeFiles.map((name) => ({
-    name: path.basename(name, ".json"),
-    file: path.join(opencodeProfilesDir, name),
-    auth: readJson(path.join(opencodeProfilesDir, name)),
-    kind: "opencode" as const,
-  })));
   if (!profiles.length && fs.existsSync(fallback)) {
-    profiles.push({ name: active ?? "default", file: fallback, auth: readJson(fallback), kind: "codex" });
+    profiles.push({ name: active ?? "default", file: fallback, auth: readJson(fallback) });
   }
 
   const uniqueProfiles: typeof profiles = [];
   const profileByAccount = new Map<string, (typeof profiles)[number]>();
   for (const profile of profiles) {
-    const id = profile.kind === "codex" ? profile.auth?.tokens?.account_id : profile.auth?.accountId;
+    const id = profile.auth?.tokens?.account_id;
     if (!id) {
       uniqueProfiles.push(profile);
       continue;
     }
     const existing = profileByAccount.get(id);
-    const token = profile.kind === "codex" ? profile.auth?.tokens?.access_token : profile.auth?.access;
-    const existingToken = existing?.kind === "codex" ? existing.auth?.tokens?.access_token : existing?.auth?.access;
-    const expiry = profile.kind === "opencode" && typeof profile.auth?.expires === "number"
-      ? profile.auth.expires
-      : jwtExpiry(token ?? "");
-    const existingExpiry = existing?.kind === "opencode" && typeof existing.auth?.expires === "number"
-      ? existing.auth.expires
-      : jwtExpiry(existingToken ?? "");
+    const expiry = jwtExpiry(profile.auth?.tokens?.access_token ?? "");
+    const existingExpiry = jwtExpiry(existing?.auth?.tokens?.access_token ?? "");
     if (!existing) {
       profileByAccount.set(id, profile);
       uniqueProfiles.push(profile);
@@ -149,14 +133,13 @@ async function codexRows(): Promise<Row[]> {
     }
   }
 
-  const results = await Promise.all(uniqueProfiles.map(async ({ name, file, auth: initialAuth, kind }) => {
-    let auth = initialAuth;
-    let token = kind === "codex" ? auth?.tokens?.access_token : auth?.access;
-    let refreshToken = kind === "codex" ? auth?.tokens?.refresh_token : auth?.refresh;
-    const accountId = kind === "codex" ? auth?.tokens?.account_id : auth?.accountId;
+  const results = await Promise.all(uniqueProfiles.map(async ({ name, file, auth }) => {
+    let token = auth?.tokens?.access_token;
+    let refreshToken = auth?.tokens?.refresh_token;
+    const accountId = auth?.tokens?.account_id;
     if (!token || !accountId) return [{ agent: "Codex", account: name, pool: "default", limit: "-", used: null, resetAt: null, note: "not logged in" }];
     try {
-      if (refreshToken && jwtExpiresSoon(token, kind === "opencode" ? auth?.expires : 0)) {
+      if (refreshToken && jwtExpiresSoon(token)) {
         const response = await fetch("https://auth.openai.com/oauth/token", {
           method: "POST",
           headers: { "Content-Type": "application/x-www-form-urlencoded" },
@@ -171,12 +154,8 @@ async function codexRows(): Promise<Row[]> {
         const refreshed: any = await response.json();
         token = refreshed.access_token;
         refreshToken = refreshed.refresh_token ?? refreshToken;
-        if (kind === "codex") {
-          auth.tokens = { ...auth.tokens, access_token: token, refresh_token: refreshToken, id_token: refreshed.id_token ?? auth.tokens.id_token };
-          auth.last_refresh = new Date().toISOString();
-        } else {
-          auth = { ...auth, access: token, refresh: refreshToken, expires: Date.now() + Number(refreshed.expires_in ?? 0) * 1000 };
-        }
+        auth.tokens = { ...auth.tokens, access_token: token, refresh_token: refreshToken, id_token: refreshed.id_token ?? auth.tokens.id_token };
+        auth.last_refresh = new Date().toISOString();
         writeJson(file, auth);
       }
       const data = await getJson("https://chatgpt.com/backend-api/wham/usage", {

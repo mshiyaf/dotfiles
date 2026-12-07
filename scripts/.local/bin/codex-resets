@@ -7,26 +7,9 @@ import path from "node:path";
 const CLIENT_ID = "app_EMoamEEZ73f0CkXaXp7hrann";
 const TOKEN_URL = "https://auth.openai.com/oauth/token";
 const RESETS_URL = "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits";
-const OPENCODE_AUTH = path.join(os.homedir(), ".local", "share", "opencode", "auth.json");
-const OPENCODE_ACCOUNTS = path.join(
-  os.homedir(),
-  ".local",
-  "share",
-  "opencode",
-  "openai-accounts",
-);
 const CODEX_AUTH = path.join(os.homedir(), ".codex", "auth.json");
 const CODEX_ACCOUNTS = path.join(os.homedir(), ".local", "share", "ai-accounts", "codex");
 const CODEX_ACTIVE = path.join(CODEX_ACCOUNTS, ".active");
-
-type OAuthProfile = {
-  type: "oauth";
-  access: string;
-  refresh: string;
-  expires?: number;
-  accountId?: string;
-  [key: string]: unknown;
-};
 
 type Account = {
   name: string;
@@ -69,36 +52,6 @@ function writeJson(file: string, value: unknown) {
   const tmp = `${file}.tmp`;
   fs.writeFileSync(tmp, JSON.stringify(value, null, 2), { mode: 0o600 });
   fs.renameSync(tmp, file);
-}
-
-function isOAuthProfile(value: any): value is OAuthProfile {
-  return (
-    value?.type === "oauth" &&
-    typeof value.access === "string" &&
-    typeof value.refresh === "string"
-  );
-}
-
-function accountFromProfile(file: string): Account | null {
-  const profile = readJson(file);
-  if (!isOAuthProfile(profile)) return null;
-  return {
-    name: path.basename(file, ".json"),
-    accessToken: profile.access,
-    refreshToken: profile.refresh,
-    expiresMs: typeof profile.expires === "number" ? profile.expires : 0,
-    accountId: typeof profile.accountId === "string" ? profile.accountId : undefined,
-    save(tokens) {
-      const current = readJson(file);
-      if (!isOAuthProfile(current)) throw new Error("profile changed while refreshing");
-      writeJson(file, {
-        ...current,
-        access: tokens.accessToken,
-        refresh: tokens.refreshToken,
-        expires: tokens.expiresMs,
-      });
-    },
-  };
 }
 
 function accountFromCodex(file: string, name: string): Account | null {
@@ -147,15 +100,6 @@ function loadAccounts(): Account[] {
       .filter((account): account is Account => account !== null));
   }
 
-  if (fs.existsSync(OPENCODE_ACCOUNTS)) {
-    accounts.push(...fs
-      .readdirSync(OPENCODE_ACCOUNTS)
-      .filter((name) => name.endsWith(".json"))
-      .sort()
-      .map((name) => accountFromProfile(path.join(OPENCODE_ACCOUNTS, name)))
-      .filter((account): account is Account => account !== null));
-  }
-
   if (accounts.length) {
     const unique: Account[] = [];
     const byId = new Map<string, Account>();
@@ -178,39 +122,13 @@ function loadAccounts(): Account[] {
     return unique;
   }
 
-  const opencode = readJson(OPENCODE_AUTH);
-  for (const key of ["openai", "codex"]) {
-    const profile = opencode?.[key];
-    if (!isOAuthProfile(profile)) continue;
-    return [
-      {
-        name: `opencode:${key}`,
-        accessToken: profile.access,
-        refreshToken: profile.refresh,
-        expiresMs: typeof profile.expires === "number" ? profile.expires : 0,
-        accountId: typeof profile.accountId === "string" ? profile.accountId : undefined,
-        save(tokens) {
-          const current = readJson(OPENCODE_AUTH);
-          if (!isOAuthProfile(current?.[key])) throw new Error("auth changed while refreshing");
-          current[key] = {
-            ...current[key],
-            access: tokens.accessToken,
-            refresh: tokens.refreshToken,
-            expires: tokens.expiresMs,
-          };
-          writeJson(OPENCODE_AUTH, current);
-        },
-      },
-    ];
-  }
-
   const codex = readJson(CODEX_AUTH);
   if (codex?.tokens?.access_token && codex?.tokens?.refresh_token) {
     return [accountFromCodex(CODEX_AUTH, active || "codex")!];
   }
 
   throw new Error(
-    `No OpenCode account profiles or Codex auth found. Checked ${OPENCODE_ACCOUNTS}, ${OPENCODE_AUTH}, and ${CODEX_AUTH}.`,
+    `No Codex auth found. Checked ${CODEX_ACCOUNTS} and ${CODEX_AUTH}. Run \`codex login\`.`,
   );
 }
 
@@ -334,7 +252,7 @@ function printTable(rows: Row[]) {
 
 async function main() {
   if (process.argv.includes("--help") || process.argv.includes("-h")) {
-    console.log("Usage: codex-resets\n\nShow available reset credits for saved native Codex and OpenCode accounts.");
+    console.log("Usage: codex-resets\n\nShow available reset credits for saved Codex accounts.");
     return;
   }
   const rows: Row[] = [];
