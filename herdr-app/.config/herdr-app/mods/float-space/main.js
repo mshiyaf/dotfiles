@@ -17,8 +17,16 @@ const DEFAULTS = { tabs: [], active: null, page: "terminal", notes: "", size: 1,
 const live = (globalThis.__floatSpace ??= { window: null, generation: 0, returnPane: null, pending: 0 });
 
 const state = () => ({ ...DEFAULTS, ...(shared(KEY) ?? {}) });
-const save = (next) => setShared(KEY, next);
 const fail = (error) => notify({ title: "Float Space", body: String(error), level: "error" });
+
+// Keep each read, change and write in one synchronous turn.
+function updateState(change) {
+  const current = state();
+  const next = change(current);
+  if (next === current) return;
+  setShared(KEY, next);
+  return next;
+}
 
 function startFolder() {
   const pane = panes().find((p) => p.pane === focused()?.pane);
@@ -37,19 +45,18 @@ function terminalState(s, address) {
 }
 
 // Drop tabs whose terminal ended while the window wasn't looking.
-async function reconcile(readState) {
+async function reconcile() {
   const r = await hc(["ls", "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc ls exited ${r.code}`);
   const alive = new Set(JSON.parse(r.stdout).terminals.map((t) => t.address));
-  // Read after the await so a concurrent add or tab change cannot be overwritten.
-  const s = readState();
-  const tabs = s.tabs.filter((t) => alive.has(t.address));
-  const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
-  return { ...s, tabs, active, page: active ? s.page : "notes" };
+  return (s) => {
+    const tabs = s.tabs.filter((t) => alive.has(t.address));
+    const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
+    return { ...s, tabs, active, page: active ? s.page : "notes" };
+  };
 }
 
 function openWindow(s) {
-  save(s);
   const [, width, height] = SIZES[s.size];
   const generation = ++live.generation;
   const body = s.page === "terminal" && s.active
@@ -70,6 +77,14 @@ function openWindow(s) {
   live.key = key;
 }
 
+function changeWindow(change) {
+  const s = updateState(change);
+  if (s) openWindow(s);
+}
+
+const showNotes = (s) => ({ ...s, page: "notes" });
+const cycleSize = (s) => ({ ...s, size: (s.size + 1) % SIZES.length });
+
 function hide() {
   const open = live.window;
   live.window = null;
@@ -80,12 +95,14 @@ function hide() {
 
 async function show() {
   live.returnPane = focused()?.pane ?? null;
-  let s = await reconcile(state);
+  const reconcileTabs = await reconcile();
+  const s = updateState(reconcileTabs);
   if (!s.tabs.length && !s.started) {
     const address = await startTerminal();
-    s = { ...terminalState(state(), address), started: true };
+    changeWindow((current) => ({ ...terminalState(current, address), started: true }));
+  } else {
+    openWindow(s);
   }
-  openWindow(s);
 }
 
 class Bar {
@@ -101,15 +118,17 @@ class Bar {
 
     return h_flex().id("float-bar").size_full().px(6).gap(6).items_center().bg(t.background).border_b(1).border_color(t.border)
       .track_focus(view.handle).on_key_down((e, cx) => view.key(e, cx))
-      .child(tab("notes", s.page === "notes", "Notes", () => openWindow({ ...s, page: "notes" })))
+      .child(tab("notes", s.page === "notes", "Notes", () => changeWindow(showNotes)))
       .when(s.tabs.length > 0, (e) => e.child(div().w(1).h(14).bg(t.border)))
       .child(h_flex().id("float-tabs").flex_1().min_w(0).gap(2).items_center().overflow_x_scroll().children(s.tabs.map((item) =>
         tab(`tab-${item.address}`, s.page === "terminal" && s.active === item.address, item.title,
-          () => openWindow({ ...s, active: item.address, page: "terminal" }),
+          () => changeWindow((current) => current.tabs.some((t) => t.address === item.address)
+            ? { ...current, active: item.address, page: "terminal" }
+            : current),
           div().id(`end-${item.address}`).text_color(t.dim).hover((e) => e.text_color(t.foreground))
             .on_mouse_down("left", stop).on_click((_e, cx) => view.end(item.address, cx)).child("×")))))
       .child(button("float-new", "+", (_e, cx) => view.add(cx)))
-      .child(button("float-size", SIZES[s.size][0], () => openWindow({ ...s, size: (s.size + 1) % SIZES.length })))
+      .child(button("float-size", SIZES[s.size][0], () => changeWindow(cycleSize)))
       .child(button("float-hide", "−", () => hide()));
   }
 }
@@ -151,7 +170,7 @@ export default class FloatSpace extends View {
     cx.spawn(async () => {
       try {
         const address = await startTerminal();
-        openWindow(terminalState(state(), address));
+        changeWindow((current) => terminalState(current, address));
       } catch (error) {
         fail(error);
       } finally {
@@ -161,34 +180,40 @@ export default class FloatSpace extends View {
   }
 
   end(address, cx) {
-    const s = state();
-    const at = s.tabs.findIndex((t) => t.address === address);
-    const tabs = s.tabs.filter((t) => t.address !== address);
-    const active = s.active === address ? tabs[Math.min(at, tabs.length - 1)]?.address ?? null : s.active;
     // Move off the terminal first: Herdr closes a window whose terminal ends.
-    openWindow({ ...s, tabs, active, page: active ? s.page : "notes" });
+    const s = updateState((current) => {
+      const at = current.tabs.findIndex((t) => t.address === address);
+      if (at === -1) return current;
+      const tabs = current.tabs.filter((t) => t.address !== address);
+      const active = current.active === address ? tabs[Math.min(at, tabs.length - 1)]?.address ?? null : current.active;
+      return { ...current, tabs, active, page: active ? current.page : "notes" };
+    });
+    if (!s) return;
+    openWindow(s);
     const ended = hc(["kill", address]);
     cx.spawn(async () => { await ended; });
   }
 
   // The header has the keyboard when the window opens, so its controls have keys too.
   key(e, cx) {
-    const s = state();
-    const at = s.tabs.findIndex((t) => t.address === s.active);
-    const go = (by) => {
+    const go = (by) => changeWindow((s) => {
+      const at = s.tabs.findIndex((t) => t.address === s.active);
       const tab = s.tabs[(at + by + s.tabs.length) % s.tabs.length];
-      if (tab) openWindow({ ...s, active: tab.address, page: "terminal" });
-    };
+      return tab ? { ...s, active: tab.address, page: "terminal" } : s;
+    });
     const keys = {
       escape: () => hide(),
       c: () => this.add(cx),
       n: () => go(1),
       p: () => go(-1),
-      x: () => s.page === "terminal" && s.active && this.end(s.active, cx),
-      z: () => openWindow({ ...s, size: (s.size + 1) % SIZES.length }),
+      x: () => {
+        const s = state();
+        if (s.page === "terminal" && s.active) this.end(s.active, cx);
+      },
+      z: () => changeWindow(cycleSize),
       m: () => {
         live.typeInNotes = true;
-        openWindow({ ...s, page: "notes" });
+        changeWindow(showNotes);
       },
     };
     if (!keys[e.key] || e.modifiers.control || e.modifiers.alt) return;
@@ -204,7 +229,7 @@ export default class FloatSpace extends View {
   }
 
   saveNotes() {
-    if (this.notes) save({ ...state(), notes: this.notes.value() });
+    if (this.notes) updateState((s) => ({ ...s, notes: this.notes.value() }));
   }
 
   // A window closes by itself when its terminal ends. Show the next tab if that's why.
@@ -213,8 +238,11 @@ export default class FloatSpace extends View {
     if (this.role !== "bar" || props()?.generation !== live.generation || !live.window) return;
     live.window = null;
     const before = state();
-    const s = await reconcile(state);
-    if (s.tabs.length !== before.tabs.length) openWindow(s);
+    const reconcileTabs = await reconcile();
+    changeWindow((s) => {
+      const next = reconcileTabs(s);
+      return next.tabs.length !== before.tabs.length ? next : s;
+    });
   }
 
   render(cx) {
