@@ -101,8 +101,11 @@ export function age(time, now = Date.now() / 1000) {
 
 export function parseNumstat(stdout) {
   return stdout.split("\n").filter(Boolean).map((line) => {
-    const [added, removed, ...path] = line.split("\t");
-    return { added, removed, path: path.join("\t") };
+    const [added, removed, ...parts] = line.split("\t");
+    const raw = parts.join("\t");
+    const braced = raw.replace(/\{[^{}]* => ([^{}]*)\}/g, "$1");
+    const path = braced === raw && raw.includes(" => ") ? raw.slice(raw.lastIndexOf(" => ") + 4) : braced;
+    return { added, removed, path };
   });
 }
 
