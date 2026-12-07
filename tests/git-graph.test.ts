@@ -6,7 +6,7 @@ mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}
 mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, Textarea: {}, TextareaState: class {}, v_flex: () => {}, v_virtual_list: () => {}, VirtualListScrollHandle: class { static new() { return new this(); } } }));
 mock.module("herdr", () => ({ agents() {}, checking() {}, closeOverlay() {}, exec() {}, focused() {}, hc() {}, home() {}, layout() {}, nextCommand() {}, notify() {}, openOverlay() {}, panes() {}, props() {}, readTextFile() {}, run() {}, setShared() {}, settings() {}, shared() {}, spaces() {}, terminals() {}, theme() {}, watchFolder() {}, window() {} }));
 
-const { default: GitGraph, age, diffArgs, layoutLanes, logArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
+const { default: GitGraph, age, diffArgs, layoutLanes, logArgs, numstatArgs, parseLog, parseNumstat, parseRefs } = await import("../herdr-app/.config/herdr-app/mods/git-graph/main.js");
 
 const commit = (hash: string, ...parents: string[]) => ({ hash, parents });
 
@@ -129,6 +129,31 @@ describe("git graph file diff", () => {
       expect(fromSub).toContain("report[1].txt");
       const relative = spawnSync("git", ["-c", "diff.relative=true", ...diffArgs("HEAD", "report[1].txt")], { cwd: path.join(repo, "sub"), encoding: "utf8" }).stdout;
       expect(relative).toContain("report[1].txt");
+    } finally {
+      fs.rmSync(repo, { recursive: true, force: true });
+    }
+  });
+
+  test("every listed file opens a diff from a subfolder with diff.relative", () => {
+    const { spawnSync } = require("node:child_process");
+    const fs = require("node:fs");
+    const os = require("node:os");
+    const path = require("node:path");
+    const repo = fs.mkdtempSync(path.join(os.tmpdir(), "git-graph-listing-"));
+    try {
+      fs.mkdirSync(path.join(repo, "sub"));
+      fs.writeFileSync(path.join(repo, "sub", "inner.txt"), "a\n");
+      fs.writeFileSync(path.join(repo, "outer.txt"), "b\n");
+      spawnSync("git", ["-C", repo, "init", "-q"]);
+      spawnSync("git", ["-C", repo, "add", "."]);
+      spawnSync("git", ["-C", repo, "-c", "user.name=t", "-c", "user.email=t@example.test", "commit", "-qm", "init"]);
+      const git = (...args: string[]) => spawnSync("git", ["-c", "diff.relative=true", ...args], { cwd: path.join(repo, "sub"), encoding: "utf8" });
+      const files = parseNumstat(git(...numstatArgs("HEAD")).stdout);
+      expect(files.map((f) => f.path).sort()).toEqual(["outer.txt", "sub/inner.txt"]);
+      for (const { path: file } of files) {
+        const out = git(...diffArgs("HEAD", file)).stdout;
+        expect(out).toContain(file);
+      }
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

@@ -23,6 +23,11 @@ export function diffArgs(hash, path) {
   return gitArgs("show", "--format=", "--no-ext-diff", "--no-relative", hash, "--", `:(top,literal)${path}`);
 }
 
+// The files a commit changed, with paths from the repo root so each one can be passed to diffArgs.
+export function numstatArgs(hash) {
+  return gitArgs("show", "--format=", "--no-relative", "--numstat", "-M", "-z", hash);
+}
+
 // All branches is `glola`, Current is `glol`.
 export function logArgs({ all, remotes, limit }) {
   const refs = all
@@ -225,7 +230,7 @@ export default class GitGraph extends View {
     cx.spawn(async (cx) => {
       const [body, files] = await Promise.all([
         this.git(...gitArgs("show", "-s", "--format=%b", hash)),
-        this.git(...gitArgs("show", "--format=", "--no-relative", "--numstat", "-M", "-z", hash)),
+        this.git(...numstatArgs(hash)),
       ]);
       if (this.selected !== hash) return;
       this.details = { body: body.stdout.trim(), files: parseNumstat(files.stdout) };
