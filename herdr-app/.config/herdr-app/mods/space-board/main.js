@@ -510,8 +510,10 @@ async function gitMerges({ exec, history, reflog, catalog, today, options }) {
 
   const merges = new Map();
   for (const [sha, { task, at }] of byCommit) {
-    const modifiedAt = catalog.get(task)?.brief?.modifiedAt;
-    if (localDate(new Date(at)) === today && Number.isFinite(modifiedAt) && at > modifiedAt
+    const { brief, archived } = catalog.get(task);
+    const modifiedAt = brief?.modifiedAt;
+    // Active briefs can reuse a task name. Archived ones have no active mtime to compare.
+    if (localDate(new Date(at)) === today && (archived || (Number.isFinite(modifiedAt) && at > modifiedAt))
       && (!merges.has(task) || at > merges.get(task).at)) {
       merges.set(task, { at, sha: sha.slice(0, 7) });
     }
@@ -532,31 +534,31 @@ export async function loadQueue({ exec, readText, repo, worktreeCache, now = Dat
     commandOutput(exec, errors, "git", ["log", "--first-parent", "--merges", since, mainRef, "--format=%H%x00%ct%x00%s", "--"], options),
     commandOutput(exec, errors, "git", ["reflog", "show", since, mainRef, "--date=unix", "--format=%H%x00%gD%x00%gs", "--"], options),
   ]);
-  const mtimes = new Map();
-  const archived = new Set();
+  const filesByTask = new Map();
   const fields = (files ?? "").split("\0");
   for (let i = 0; i + 1 < fields.length; i += 2) {
     const file = fields[i];
     if (!file.endsWith(".md") || file.endsWith(".review.md")) continue;
-    const name = file.slice(0, -3);
-    if (name.startsWith("done/")) archived.add(name.slice(5));
-    else mtimes.set(name, nonnegativeInteger(fields[i + 1]));
+    const archived = file.startsWith("done/");
+    const name = file.slice(archived ? 5 : 0, -3);
+    if (archived && filesByTask.has(name)) continue;
+    filesByTask.set(name, { file, archived, mtime: nonnegativeInteger(fields[i + 1]) });
   }
-  const catalog = new Map(await Promise.all([...mtimes].map(async ([name, mtime]) => {
-    const text = await briefText(readText, errors, repo.main, `${name}.md`);
+  const catalog = new Map(await Promise.all([...filesByTask].map(async ([name, { file, archived, mtime }]) => {
+    const text = await briefText(readText, errors, repo.main, file);
     const brief = text === null ? null : { ...parseBrief(text, name), modifiedAt: mtime === null ? null : mtime * 1000 };
-    return [name, { text, brief }];
+    return [name, { text, brief, archived }];
   })));
   const merges = await gitMerges({ exec, history: history ?? "", reflog: reflog ?? "", catalog, today, options });
   const merged = [];
-  for (const [task, { brief }] of catalog) {
+  for (const [task, { brief, archived }] of catalog) {
     const merge = merges.get(task);
-    if (merge) merged.push({ task, merged: true, mergedSha: merge.sha });
-    else if (brief?.mergedDate === today) merged.push({ task, merged: true, mergedSha: brief.mergedSha });
+    if (merge || brief?.mergedDate === today) {
+      merged.push({ task, merged: true, mergedSha: merge?.sha ?? brief?.mergedSha, archived });
+    }
     if (merge && brief) brief.merged = true;
   }
-  const hiddenTask = (task) => merges.has(task) || catalog.get(task)?.brief?.merged
-    || (archived.has(task) && !catalog.has(task));
+  const hiddenTask = (task) => merges.has(task) || catalog.get(task)?.brief?.merged || catalog.get(task)?.archived;
   const active = worktrees.filter(({ task, branch }) => !hiddenTask(task) && !hiddenTask(branchTask(branch)));
   const rows = await Promise.all(active.map(async (worktree) => {
     const report = await briefText(readText, errors, repo.main, `${worktree.task}.review.md`);
@@ -566,7 +568,7 @@ export async function loadQueue({ exec, readText, repo, worktreeCache, now = Dat
     const review = fromBrief !== undefined ? fromBrief : reviewVerdict(report ?? "");
     return { ...worktree, review };
   }));
-  const briefs = [...catalog.values()].map(({ brief }) => brief).filter(Boolean);
+  const briefs = [...catalog.values()].filter(({ brief, archived }) => brief && !archived).map(({ brief }) => brief);
   return { queue: [...merged, ...rows], briefs, worktrees, errors };
 }
 
@@ -982,7 +984,7 @@ export default class SpaceBoard extends View {
   }
 
   workerRow(t, w, selected) {
-    const merged = w.status === "done" && this.queue.rows.some((row) => row.merged && row.task === w.brief);
+    const merged = w.status === "done" && this.queue.rows.some((row) => row.merged && !row.archived && row.task === w.brief);
     const state = merged ? "merged" : workerDisplayState(w);
     const color = this.workerColor(t, state);
     const pool = workerPool(w.pool);

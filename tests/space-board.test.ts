@@ -668,7 +668,7 @@ describe("space board loaders", () => {
     expect(nextDay.queue.some(({ task }) => task === "today-merge")).toBe(false);
   });
 
-  test("uses today's named Git merges and keeps fallback rows and reused briefs", async () => {
+  test("uses today's named Git merges for active and archived briefs", async () => {
     const today = "2026-12-07";
     const time = (date: string) => Date.parse(date) / 1000;
     const modified = time(today + "T08:00:00");
@@ -679,9 +679,11 @@ describe("space board loaders", () => {
     const mergeCommits = [
       ["aaaaaaa1", mergedAt, "Merge branch 'fix/named-merge'"],
       ["aaaaaaa2", mergedAt, "Merge branch 'fix/reused'"],
+      ["a3a3a3a3", mergedAt, "Merge branch 'fix/archived-merge'"],
     ] as const;
     const reflog = [
       ["bbbbbbb2", mergedAt, "merge feat/tools/fast-forward: Fast-forward"],
+      ["b3b3b3b3", mergedAt, "merge fix/archived-fast-forward: Fast-forward"],
       ["fffffff6", mergedAt, "merge chore/off-main: Fast-forward"],
       ["ccccccc3", yesterday, "merge fix/earlier: Fast-forward"],
       ["ddddddd4", mergedAt, "merge ddddddd4: Fast-forward"],
@@ -690,7 +692,7 @@ describe("space board loaders", () => {
       if (command === "zsh") return names.map((name) => {
         const mtime = name === "reused" ? mergedAt + 1 : modified;
         return `${name}.md\0${mtime}\0`;
-      }).join("");
+      }).join("") + ["archived-merge", "archived-fast-forward", "reused"].map((name) => `done/${name}.md\0\0`).join("");
       if (args[0] === "worktree") return worktrees;
       if (args[0] === "log") {
         const rows = args.includes("--merges") ? mergeCommits : [
@@ -715,6 +717,7 @@ describe("space board loaders", () => {
     expect(result.errors).toEqual([]);
     expect(result.queue.map(({ task, mergedSha }) => [task, mergedSha])).toEqual([
       ["named-merge", "aaaaaaa"], ["fast-forward", "bbbbbbb"], ["fallback", "ddddddd"],
+      ["archived-merge", "a3a3a3a"], ["archived-fast-forward", "b3b3b3b"],
       ["earlier", undefined], ["reused", undefined],
     ]);
     expect(result.briefs.filter(({ merged }) => merged).map(({ name }) => name)).toEqual([
@@ -727,7 +730,7 @@ describe("space board loaders", () => {
     }
   });
 
-  test("loads the machine queue from actual brief timestamps and skips the archive", async () => {
+  test("shows today's archived merge record only in the merge queue", async () => {
     const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
     const briefDir = join(main, ".agents", "briefs");
     const now = Date.parse("2026-12-07T08:00:00Z");
@@ -740,18 +743,19 @@ describe("space board loaders", () => {
         ["stale.md", "## Acceptance\n- [ ] Done", stale],
         ["finished.md", "## Result\nFinished.", recent],
         ["done/archived.md", "## Merged\nFast-forwarded into main at abc1234 on 2026-12-07.", recent],
+        ["done/older.md", "## Merged\nFast-forwarded into main at def5678 on 2026-12-06.", recent],
       ] as const;
       for (const [name, content, mtime] of briefs) {
         const file = join(briefDir, name);
         await writeFile(file, content);
         await utimes(file, mtime, mtime);
       }
-      const exec = async (command: string, args: string[], options: { cwd: string }) => {
+      const exec = async (command: string, args: string[], options?: { cwd: string }) => {
         if (command === "git") {
           const stdout = args[0] === "worktree" ? `worktree ${main}\0\0worktree ${worktreeRoot}/archived\0\0` : "";
           return { code: 0, stdout, stderr: "" };
         }
-        const proc = Bun.spawnSync([command, ...args], { cwd: options.cwd });
+        const proc = Bun.spawnSync([command, ...args], { cwd: options?.cwd });
         return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
       };
       const readText = async (path: string) => {
@@ -761,7 +765,11 @@ describe("space board loaders", () => {
       const snapshot = await data.loadQueue({ exec, readText, repo: { main }, today: "2026-12-07" });
 
       expect(snapshot.errors).toEqual([]);
-      expect(snapshot.queue).toEqual([]);
+      expect(snapshot.queue.map((row) => [row.task, data.mergeQueueState(row, [])]))
+        .toEqual([["archived", "merged · abc1234"]]);
+      expect(snapshot.briefs.map(({ name }) => name)).toEqual(["finished", "ready task", "stale"]);
+      expect(await data.loadBriefs({ exec, readText, repo: { main }, names: ["archived"] }))
+        .toEqual({ briefs: [], errors: [] });
       expect(data.queuedBriefs(snapshot.briefs, [], main, snapshot.worktrees, "sp1", now)).toEqual(["ready task"]);
     } finally {
       await rm(main, { recursive: true, force: true });
