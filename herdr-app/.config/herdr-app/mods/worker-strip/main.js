@@ -202,7 +202,12 @@ function permissionBoxStart(lines, footer) {
 
 function previewEnd(lines, agent) {
   const claude = agent === "claude" || AGENT_ALIASES[agent] === "claude";
+  if (agent === "codex" && /^\s*Press enter to confirm or esc to cancel\b/.test(lines.at(-1) ?? "")) {
+    return lines.length;
+  }
   const codexHint = lines.findLastIndex((line) => /^\s*(?:← for agents · )?\? for shortcuts\b/.test(line));
+  // Only wrapped draft text and footer rows can follow the composer.
+  const codexPrompt = lines.findLastIndex((line, i) => i !== codexHint && /^\S/.test(line));
   for (let i = lines.length - 1; i >= 0; i--) {
     const prompt = lines[i].trimStart();
     if (claude && /^Esc to cancel\b/.test(prompt)) {
@@ -212,13 +217,14 @@ function previewEnd(lines, agent) {
     const bashPrompt = claude && lines[i].startsWith("!");
     if (!bashPrompt && !/^(?:[❯›](?=\s|$)|> Ask your question\b)/.test(prompt)) continue;
     const previous = lines[i - 1]?.trimStart() ?? "";
-    if (INPUT_RULE.test(previous)) return i - 1;
 
-    // Codex places the prompt at the left edge even with its footer hidden.
-    if (prompt.startsWith("›") && (i < codexHint || prompt === "› Ask Codex to do anything"
-      || (agent === "codex" && lines[i].startsWith("›")))) {
-      return /^⚠ \d+h limit: .* · \/status\s*$/.test(previous) ? i - 1 : i;
+    if (prompt.startsWith("›") && (agent === "codex" || i < codexHint || prompt === "› Ask Codex to do anything")) {
+      if (i === codexPrompt) {
+        return INPUT_RULE.test(previous) || /^⚠ \d+h limit: .* · \/status\s*$/.test(previous) ? i - 1 : i;
+      }
+      continue;
     }
+    if (INPUT_RULE.test(previous)) return i - 1;
   }
   return lines.length;
 }

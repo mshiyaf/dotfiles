@@ -418,6 +418,27 @@ describe("worker preview", () => {
     });
   });
 
+  test.each([
+    {
+      name: "an approval overlay",
+      // https://github.com/openai/codex/issues/11583
+      output: [
+        "• Checking the strip.",
+        "  Would you like to run the following command?",
+        "  $ bun test",
+        "› 1. Yes, proceed (y)",
+        "  2. No, and tell Codex what to do differently (esc)",
+        "  Press enter to confirm or esc to cancel",
+      ],
+    },
+    { name: "only transcript output", output: ["• Checking the strip.", "  Running the focused tests."] },
+  ])("keeps Codex output after a past message with $name", async ({ output }) => {
+    const history = "› Check whether the strip opens";
+    const read = async () => ok([history, "", ...output].join("\n"));
+    const preview = await strip.loadPreview(read, "t2", "codex");
+    expect(preview.lines.map(({ text }) => text)).toEqual([history, ...output].slice(-6));
+  });
+
   test("recognizes the ASCII input prompt below a rule", () => {
     const screen = "Worker output\n────────────────────\n> Ask your question...\nA keyboard hint";
     expect(strip.previewLines(screen)).toEqual([{ number: 1, text: "Worker output" }]);
