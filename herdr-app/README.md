@@ -92,6 +92,7 @@ They do not update on their own, so take a new version by copying it over and re
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start.
   That is at most 3 workers per space and 6 overall, 1.5 GB each while keeping 3 GB available, and one-minute load below the CPU count.
   Quota uses a 5-minute cache, with Amp account details omitted and Antigravity shown as `not read`.
+  Each bar shows the most-used quota window, and its tooltip lists the remaining shares and reset times for the pool.
   The board pauses polling and cancels its brief watcher while its column or the app window is hidden.
 - `worktree-support` runs read-only `git` in your repos, and `gh pr list` at most once a minute per GitHub repo.
   It refreshes worktree lists when focus changes, when a terminal ends, and every three seconds while the window is active.

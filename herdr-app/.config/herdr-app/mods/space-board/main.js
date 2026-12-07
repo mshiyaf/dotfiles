@@ -188,7 +188,7 @@ export function parseWorktrees(porcelain, mainPath) {
 
 const QUOTA_LABELS = [
   "Claude Work", "Claude Personal", "Codex Work", "Codex Personal",
-  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Cmd GOAT",
+  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Command Code",
 ];
 const AGY_QUOTA = { label: "agy", used: null, value: "not read" };
 
@@ -196,7 +196,7 @@ function poolLabel({ agent, account, pool }) {
   if (agent === "Amp") {
     return { orbs: "Amp orbs", agent: "Amp agent", credits: "Amp credits", daily: "Amp Free", default: "Amp" }[pool ?? "default"];
   }
-  if (agent === "CommandCode") return "Cmd GOAT";
+  if (agent === "CommandCode") return "Command Code";
   if (agent === "Claude" || agent === "Codex") {
     if (account === "work") return `${agent} Work`;
     if (account === "personal") return `${agent} Personal`;
@@ -220,6 +220,16 @@ function quotaUnits({ rows, agent, pool }) {
   return null;
 }
 
+const clampPercent = (value) => Math.max(0, Math.min(100, value));
+const percentLeft = (used) => `${Math.round(100 - clampPercent(used))}% left`;
+
+function quotaWindowDetail({ limit, used, resetAt }) {
+  const remaining = Number.isFinite(used) ? percentLeft(used) : "usage unavailable";
+  const reset = Number.isFinite(resetAt) && resetAt > 0
+    ? `resets ${new Date(resetAt).toLocaleString()}` : "reset unknown";
+  return `${limit}: ${remaining}, ${reset}`;
+}
+
 function readPools(json) {
   const pools = parseJson(json);
   if (!Array.isArray(pools)) return null;
@@ -230,10 +240,23 @@ function readPools(json) {
     // Amp's linked subscription names and account are private. Only show its own pools.
     const label = poolLabel(pool);
     if (typeof label !== "string") continue;
-    const left = Number.isFinite(pool.left) ? Math.max(0, Math.min(100, pool.left)) : null;
-    const used = left === null ? null : 100 - left;
-    const value = quotaUnits(pool) ?? (left === null ? "unavailable" : `${Math.round(left)}% left`);
+    const windows = (Array.isArray(pool.rows) ? pool.rows : [])
+      .filter((row) => typeof row?.limit === "string" && row.limit && row.limit !== "-");
+    let binding = null;
+    for (const window of windows) {
+      if (Number.isFinite(window.used) && (!binding || window.used > binding.used)) binding = window;
+    }
+    const used = binding ? clampPercent(binding.used)
+      : Number.isFinite(pool.left) ? 100 - clampPercent(pool.left) : null;
+    const units = quotaUnits(pool);
+    const value = binding ? `${percentLeft(used)} · ${binding.limit}`
+      : units ?? (used === null ? "unavailable" : percentLeft(used));
     const row = { label, used, value };
+    if (windows.length) {
+      const details = windows.map(quotaWindowDetail);
+      if (binding && units) details.push(units);
+      row.tooltip = details.join("\n");
+    }
     if (pool.agent === "Claude") {
       const previous = claudeAccounts.get(pool.account);
       if (!previous || (used != null && (previous.used == null || used > previous.used))) {
@@ -960,15 +983,20 @@ export default class SpaceBoard extends View {
     return div().h(4).w_full().rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`));
   }
 
-  poolRow(t, pool) {
-    return this.barRow(t, pool.label, pool.used ?? 0, pool.value, quotaTone(pool.used));
+  poolRow(t, pool, index) {
+    return this.barRow(t, pool.label, pool.used ?? 0, pool.value, quotaTone(pool.used), {
+      tooltip: pool.tooltip, id: `quota-pool-${index}`,
+    });
   }
 
-  barRow(t, label, pct, value, tone = "grey") {
+  barRow(t, label, pct, value, tone = "grey", { tooltip, id } = {}) {
     return h_flex().gap(10).items_center().py(2.5)
+      .when(tooltip, (row) => row.id(id).tooltip(tooltip))
       .child(div().w(96).flex_none().truncate().child(label))
       .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
-      .child(this.note(t, value, t.muted).w(80).flex_none().text_right());
+      .child(this.note(t, value, t.muted).flex_none().text_right()
+        .when(tooltip, (note) => note.min_w(80))
+        .when(!tooltip, (note) => note.w(80)));
   }
 
   machineRows(t) {
@@ -1027,7 +1055,7 @@ export default class SpaceBoard extends View {
     kids.push(...this.section(t, "Machine", machineRows, { detail: roomHint }));
 
     const quotaNote = this.stateNote(t, this.quota, "No quota data", "Could not load quota from ai-usage");
-    const quotaRows = this.quota.rows.map((pool) => this.poolRow(t, pool));
+    const quotaRows = this.quota.rows.map((pool, index) => this.poolRow(t, pool, index));
     if (quotaNote) quotaRows.push(quotaNote);
     kids.push(...this.section(t, "Quota used", [...quotaRows, this.poolRow(t, AGY_QUOTA)], { detail: "ai-usage · 5 min" }));
 
