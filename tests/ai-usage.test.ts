@@ -21,6 +21,7 @@ globalThis.fetch = async (input, init) => {
   }) + "\\n");
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
   if (process.env.FETCH_DELAY) await Bun.sleep(Number(process.env.FETCH_DELAY));
+  if (process.env.FETCH_STATUS === "invalid-json") return new Response("invalid JSON");
   const status = Number(process.env.FETCH_STATUS);
   if (status !== 200) return new Response(authorization, {
     status,
@@ -53,7 +54,7 @@ function fixture(useXdg = false) {
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
   const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now }: {
-    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
+    status?: number | "throw" | "invalid-json"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -151,6 +152,36 @@ test("reuses fresh quota in a private snapshot and honors explicit refresh", () 
   expect(env.requests()).toHaveLength(2);
 });
 
+test.each([
+  ["HTTP 401", 401],
+  ["invalid usage response", "invalid-json"],
+  ["no usage returned", 200],
+] as const)("reuses a fresh remote failure and refetches it at max age (%s)", (note, status) => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const live = goPool(env.run({ status, now }).stdout);
+  const cached = goPool(env.run({ status, now: now + 29_999, args: ["--max-age", "30"] }).stdout);
+  expect(env.requests()).toHaveLength(1);
+  expect(live).toMatchObject({ status: "unknown", rows: [unavailable(note)] });
+  expect(cached).toEqual(live);
+  expect(cached.rows[0].retryAt).toBeUndefined();
+
+  const recovered = env.run({ body: rollingUsage(50), now: now + 30_000, args: ["--max-age", "30"] });
+  expect(goPool(recovered.stdout).left).toBe(50);
+  expect(env.requests()).toHaveLength(2);
+});
+
+test("refresh bypasses a fresh remote failure recorded in the same millisecond", () => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  env.run({ status: 401, now });
+  const refreshed = env.run({ body: rollingUsage(50), now, args: ["--refresh"] });
+  expect(goPool(refreshed.stdout).left).toBe(50);
+  expect(env.requests()).toHaveLength(2);
+});
+
 test("refreshes only older account entries at the requested max age", () => {
   const env = fixture();
   env.writeKey();
@@ -189,14 +220,15 @@ test.each([
   expect(saved[goKey].rows[0].used).toBe(50);
 });
 
-test("concurrent callers share one refresh", async () => {
+test.each([200, 401])("concurrent callers share one refresh (HTTP %i)", async (status) => {
   const env = fixture();
   env.writeKey();
-  const callers = [1, 2].map(() => env.spawn({ body: rollingUsage(31), delay: 300 }));
+  const callers = [1, 2].map(() => env.spawn({ status, body: rollingUsage(31), delay: 300 }));
   for (const caller of callers) {
     const stdout = await new Response(caller.stdout).text();
     expect(await caller.exited, await new Response(caller.stderr).text()).toBe(0);
-    expect(goPool(stdout).left).toBe(69);
+    if (status === 200) expect(goPool(stdout).left).toBe(69);
+    else expect(goPool(stdout).rows).toMatchObject([unavailable("HTTP 401")]);
   }
   expect(env.requests()).toHaveLength(1);
 });
@@ -264,7 +296,7 @@ test.each([undefined, 0o640])("recovers from a local key error immediately (mode
   const goKey = JSON.stringify([pool.agent, pool.account]);
   env.editSnapshot((snapshot) => { snapshot[goKey].retryAt = now + hour; });
   env.writeKey();
-  const recovered = env.run({ body: rollingUsage(25), now: now + 1, args: mode === undefined ? [] : ["--refresh"] });
+  const recovered = env.run({ body: rollingUsage(25), now: now + 1 });
   expect(goPool(recovered.stdout).left).toBe(75);
   expect(env.requests()).toHaveLength(1);
 });
@@ -276,22 +308,27 @@ test.each([400, 401, 403, 500, 503])("backs off only transient HTTP failures (HT
   env.run({ now, body: rollingUsage(25) });
   const { stdout } = env.run({ now: now + 1, status, args: ["--refresh"], retryAfter: "480" });
   const retryAt = status >= 500 ? now + 1 + 480_000 : undefined;
-  expect(goPool(stdout).rows[0]).toMatchObject({ stale: true, lastError: `HTTP ${status}` });
+  expect(goPool(stdout).rows[0]).toMatchObject({ stale: true, fetchedAt: now, lastError: `HTTP ${status}` });
   expect(goPool(stdout).rows[0].retryAt).toBe(retryAt);
-  const recovered = env.run({ now: now + 2, body: rollingUsage(50) });
-  expect(goPool(recovered.stdout).left).toBe(status >= 500 ? 75 : 50);
-  expect(env.requests()).toHaveLength(status >= 500 ? 2 : 3);
+  const cached = env.run({ now: now + 2, body: rollingUsage(50) });
+  expect(goPool(cached.stdout)).toEqual(goPool(stdout));
+  expect(env.requests()).toHaveLength(2);
 });
 
-test.each([401, 403, 429, 500])("offers Claude login only for authentication errors (HTTP %i)", (status) => {
+test.each([200, 401, 403, 429, 500])("renders cached Claude errors like live errors (HTTP %i)", (status) => {
   const env = fixture();
   env.writeClaudeAccounts();
-  const { stdout } = env.run({ status, json: false });
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const { stdout } = env.run({ status, now, json: false });
+  const cached = env.run({ status, now: now + 1, json: false });
   expect(stdout.includes("run claude /login")).toBe(status === 401 || status === 403);
+  expect(stdout.includes("rate limited")).toBe(status === 429);
+  expect(cached.stdout).toBe(stdout);
   expect(env.requests()).toHaveLength(2);
+  const lastError = status === 200 ? "no limits returned" : `HTTP ${status}`;
   expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))).toMatchObject({
-    [JSON.stringify(["Claude", "personal"])]: { lastError: `HTTP ${status}` },
-    [JSON.stringify(["Claude", "work"])]: { lastError: `HTTP ${status}` },
+    [JSON.stringify(["Claude", "personal"])]: { lastError },
+    [JSON.stringify(["Claude", "work"])]: { lastError },
   });
 });
 

@@ -32,6 +32,7 @@ type SnapshotEntry = {
   rows: Row[];
   fetchedAt: number | null;
   lastError: string | null;
+  failedAt?: number;
   retryAt: number | null;
   failures?: number;
 };
@@ -50,11 +51,13 @@ class UsageError extends Error {
   }
 }
 
-function httpError(response: Response): UsageError {
+class RemoteUsageError extends UsageError {}
+
+function httpError(response: Response): RemoteUsageError {
   const header = response.headers.get("Retry-After")?.trim();
   const now = Date.now();
   const retryAt = !header ? NaN : /^\d+$/.test(header) ? now + Number(header) * 1000 : Date.parse(header);
-  return new UsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? retryAt : null);
+  return new RemoteUsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? retryAt : null);
 }
 
 function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[] {
@@ -73,9 +76,10 @@ const numberOrNull = (value: unknown) => value === null || finiteNumber(value);
 
 function validSnapshotEntry(id: string, value: unknown): value is SnapshotEntry {
   if (!isRecord(value)) return false;
-  const { rows, fetchedAt, lastError, retryAt, failures } = value;
+  const { rows, fetchedAt, lastError, failedAt, retryAt, failures } = value;
   return numberOrNull(fetchedAt) && numberOrNull(retryAt)
     && (lastError === null || typeof lastError === "string")
+    && (failedAt === undefined || (finiteNumber(failedAt) && Boolean(lastError) && retryAt === null))
     && (failures === undefined || (typeof failures === "number" && Number.isSafeInteger(failures) && failures >= 0))
     && Array.isArray(rows) && (fetchedAt === null ? rows.length === 0 && Boolean(lastError) : rows.length > 0)
     && rows.every((row: unknown) => isRecord(row)
@@ -121,6 +125,10 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       if (cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
         return failedRows(agent, cachedAccount, cached);
       }
+      if (!refresh && cached?.failedAt !== undefined
+        && (cached.failedAt >= requestedAt || now - cached.failedAt < maxAgeMs)) {
+        return failedRows(agent, cachedAccount, cached);
+      }
       if (cached && !cached.lastError && cached.fetchedAt !== null
         && (cached.fetchedAt >= requestedAt || (!refresh && now - cached.fetchedAt < maxAgeMs))) {
         return cached.rows;
@@ -134,14 +142,16 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
         return rows;
       } catch (error) {
-        const failure = error instanceof UsageError ? error : new UsageError("invalid usage response");
+        const failure = error instanceof UsageError ? error : new RemoteUsageError("invalid usage response");
         const previousFailures = canBackOff(cached?.lastError) ? cached?.failures ?? 0 : 0;
         const failures = canBackOff(failure.message) ? Math.min(previousFailures + 1, retryDelays.length) : 0;
+        const failedAt = Date.now();
         const entry = {
           rows: cached?.rows ?? [],
           fetchedAt: cached?.fetchedAt ?? null,
           lastError: failure.message,
-          retryAt: failures ? Math.max(failure.retryAt ?? 0, Date.now() + retryDelays[failures - 1]!) : null,
+          ...(failure instanceof RemoteUsageError && !failures ? { failedAt } : {}),
+          retryAt: failures ? Math.max(failure.retryAt ?? 0, failedAt + retryDelays[failures - 1]!) : null,
           failures,
         };
         snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
@@ -218,7 +228,7 @@ async function getJson(url: string, headers: Record<string, string>, redirect?: 
     body = await response.text();
   } catch (error) {
     if (error instanceof UsageError) throw error;
-    throw new UsageError(networkErrorNote);
+    throw new RemoteUsageError(networkErrorNote);
   }
   return JSON.parse(body);
 }
@@ -329,7 +339,7 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
     });
     const windows = ["secondary", "primary"].map((id) => ({ id, value: data.rate_limit?.[`${id}_window`] }))
       .filter(({ value }) => value);
-    if (!windows.some(({ value }) => percent(value.used_percent) !== null)) throw new UsageError("no limits returned");
+    if (!windows.some(({ value }) => percent(value.used_percent) !== null)) throw new RemoteUsageError("no limits returned");
     return windows.map(({ id, value }) => ({
       agent: "Codex",
       account: name,
@@ -385,7 +395,7 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
       resetAt: epoch(value.resets_at),
       note: planNote(auth.subscriptionType),
     }));
-    if (!rows.some((row) => row.used !== null)) throw new UsageError("no limits returned");
+    if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
     return rows;
   }, { active: isActive, plan: claudePlan(auth) })));
   return results.flat();
@@ -420,7 +430,7 @@ async function loadCommandCodeRows(auth: any): Promise<Row[]> {
     });
   }
   if (rows.some((row) => row.used !== null)) return rows;
-  if (typeof data.credits?.monthlyCredits !== "number") throw new UsageError("no usage returned");
+  if (typeof data.credits?.monthlyCredits !== "number") throw new RemoteUsageError("no usage returned");
   return rows.length ? rows : [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "monthly", used: null, resetAt: null, note: `$${data.credits.monthlyCredits.toFixed(2)} credits` }];
 }
 
@@ -463,7 +473,7 @@ async function openCodeGoRows(): Promise<Row[]> {
     const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
     return { ...pool, limit, used, resetAt };
   });
-  if (!rows.some((row) => row.used !== null)) throw new UsageError("no usage returned");
+  if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no usage returned");
   return rows;
 }
 
