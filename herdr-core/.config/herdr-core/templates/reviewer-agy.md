@@ -1,7 +1,7 @@
 ---
 name: reviewer-agy
 description: Review a branch read-only with Antigravity (Gemini) in plan mode.
-command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= agy --mode plan --model gemini-4-hydrogen-high
+command: env GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= agy --mode plan --model gemini-4-hydrogen-medium
 ---
 Read the brief at the path given in the task.
 Review only the given worktree and branch.
