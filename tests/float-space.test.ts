@@ -14,6 +14,45 @@ function deferred() {
   return { promise, resolve };
 }
 
+test("reopening retains an addition that completes while the terminal list loads", async () => {
+  const herdr = await import("herdr");
+  const start = deferred();
+  const list = deferred();
+  let stored: any = { tabs: [], active: null, page: "terminal", notes: "", size: 1, sequence: 0, started: true };
+  const spies = [
+    spyOn(herdr, "shared").mockImplementation(() => stored),
+    spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
+    spyOn(herdr, "hc").mockImplementation((args) => args[0] === "run" ? start.promise : list.promise),
+    spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
+    spyOn(herdr, "panes").mockReturnValue([]),
+    spyOn(herdr, "focused").mockReturnValue(null),
+    spyOn(herdr, "spaces").mockReturnValue([]),
+    spyOn(herdr, "home").mockReturnValue("/tmp"),
+    spyOn(herdr, "props").mockReturnValue({ role: "toggle" }),
+  ];
+  const live = (globalThis as any).__floatSpace;
+  const previousLive = { ...live };
+  Object.assign(live, { window: null, generation: 0, returnPane: null });
+  const pending: Promise<void>[] = [];
+  const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
+
+  try {
+    new FloatSpace().add(cx);
+    new FloatSpace().init({}, cx);
+
+    start.resolve({ code: 0, stdout: JSON.stringify({ address: "t201" }), stderr: "" });
+    await pending[0];
+    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t201"]);
+
+    list.resolve({ code: 0, stdout: JSON.stringify({ terminals: [{ address: "t201" }] }), stderr: "" });
+    await pending[1];
+    expect(stored.tabs.map((tab: { address: string }) => tab.address)).toEqual(["t201"]);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    Object.assign(live, previousLive);
+  }
+});
+
 test("concurrent adds retain both terminal tabs", async () => {
   const herdr = await import("herdr");
   const starts = [deferred(), deferred()];

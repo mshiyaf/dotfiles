@@ -37,10 +37,12 @@ function terminalState(s, address) {
 }
 
 // Drop tabs whose terminal ended while the window wasn't looking.
-async function reconcile(s) {
+async function reconcile(readState) {
   const r = await hc(["ls", "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc ls exited ${r.code}`);
   const alive = new Set(JSON.parse(r.stdout).terminals.map((t) => t.address));
+  // Read after the await so a concurrent add or tab change cannot be overwritten.
+  const s = readState();
   const tabs = s.tabs.filter((t) => alive.has(t.address));
   const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
   return { ...s, tabs, active, page: active ? s.page : "notes" };
@@ -78,7 +80,7 @@ function hide() {
 
 async function show() {
   live.returnPane = focused()?.pane ?? null;
-  let s = await reconcile(state());
+  let s = await reconcile(state);
   if (!s.tabs.length && !s.started) {
     const address = await startTerminal();
     s = { ...terminalState(state(), address), started: true };
@@ -207,7 +209,7 @@ export default class FloatSpace extends View {
     if (this.role !== "bar" || props()?.generation !== live.generation || !live.window) return;
     live.window = null;
     const before = state();
-    const s = await reconcile(before);
+    const s = await reconcile(state);
     if (s.tabs.length !== before.tabs.length) openWindow(s);
   }
 
