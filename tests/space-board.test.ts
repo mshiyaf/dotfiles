@@ -985,13 +985,13 @@ describe("space board loaders", () => {
   test("shows today's Git merge candidates without opening archived brief bodies", async () => {
     const now = Date.parse("2026-12-07T08:00:00Z");
     const previousTz = process.env.TZ;
-    process.env.TZ = "UTC";
-    setSystemTime(now);
     const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
     const briefDir = join(main, ".agents", "briefs");
     const recent = new Date(now - 60_000);
     const stale = new Date(now - 8 * 86_400_000);
     try {
+      process.env.TZ = "UTC";
+      setSystemTime(now);
       await mkdir(join(briefDir, "done"), { recursive: true });
       const briefs = [
         ["ready task.md", "## Result\n", recent],
