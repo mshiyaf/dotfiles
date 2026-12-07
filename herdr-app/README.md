@@ -101,6 +101,23 @@ They do not update on their own, so take a new version by copying it over and re
 - `worktree-actions` runs your editor or `xdg-open` when you pick those items.
   If a repo sets `git config herdr.worktreeRemove`, its "Remove worktree" runs that command with `sh -c`, after a confirm that shows it.
 
+## Verify board and strip changes
+
+Run these from the checkout with your changes.
+
+```bash
+bun test
+git diff --check
+herdr-app check "$PWD/herdr-app/.config/herdr-app/mods/space-board"
+herdr-app check "$PWD/herdr-app/.config/herdr-app/mods/worker-strip"
+```
+
+Once the live window has reloaded the changed mods from the stowed checkout, open the board and strip.
+Check that the merge queue shows the task name, check mark, and short SHA for a brief archived that day.
+The Workers header should show live counts against 3 per space and 6 overall.
+Check the strip in spaces with and without workers, and confirm the shortcut still hides it.
+Capture the live frame with `herdr-app shot /tmp/herdr-workspace.png`.
+
 ## Stow notes
 
 The app writes through these symlinks, so changing zoom in the GUI shows up as a change in this repo.
