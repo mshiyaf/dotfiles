@@ -223,57 +223,6 @@ describe("Command Code push guard hook", () => {
   });
 });
 
-describe("OpenCode push guard permissions", () => {
-  const config = JSON.parse(require("node:fs").readFileSync(resolve(repo, "opencode/.config/opencode/opencode.json"), "utf8"));
-  const rules: [string, string][] = Object.entries(config.agent.build.permission.bash);
-  // OpenCode matches each command against the rules in order; the last match wins.
-  const decide = (command: string) => {
-    let result = "ask";
-    for (const [pattern, action] of rules) {
-      const re = new RegExp("^" + pattern.replace(/[.+?^${}()|[\]\\]/g, "\\$&").replace(/\*/g, ".*") + "$");
-      if (re.test(command)) result = action as string;
-    }
-    return result;
-  };
-
-  // OpenCode splits `a && b` and `a | b` into separate commands before matching, so only single commands apply.
-  // `bash -c '...'` is not unwrapped, but it falls through to the catch-all "*": "ask".
-  const single = [
-    "git push",
-    "git push origin main",
-    "/usr/bin/git push origin main",
-    "git -C /tmp/repo push origin feature",
-    "git -c k=v push",
-    "git --git-dir=/tmp/r/.git push",
-    "git --git-dir /tmp/r/.git push",
-    "git --work-tree /tmp/r push",
-    "git --work-tree=/tmp/r push",
-    "git --no-pager push",
-    "bash -c 'git push origin main'",
-  ];
-
-  test.each(single)("asks for %s", (command) => {
-    expect(decide(command)).toBe("ask");
-  });
-
-  test.each(["git status", "git log --grep push", "git diff --check", "git -C /tmp/repo status"])(
-    "keeps %s allowed or unchanged",
-    (command) => {
-      const expected = command === "git -C /tmp/repo status" ? "ask" : "allow";
-      expect(decide(command)).toBe(expected);
-    },
-  );
-
-  test("stash push is not matched by the plain push rules", () => {
-    expect(decide("git stash push")).toBe("ask"); // the catch-all, same as before this change
-    expect(rules.filter(([p]) => p.startsWith("git push")).length).toBe(1);
-  });
-
-  test("the push rules are asks, never denies", () => {
-    for (const [pattern, action] of rules) if (/push/.test(pattern)) expect(action).toBe("ask");
-  });
-});
-
 describe("Amp push guard", () => {
   test.each([...pushCommands, "bash --rcfile -lc -c 'git push'", "bash -o pipefail -c 'git push'"])("blocks %s", (command) => {
     expect(blockedCommandReason(command)).not.toBeNull();

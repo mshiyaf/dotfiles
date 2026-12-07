@@ -44,7 +44,6 @@ for (const directory of readdirSync(skillsRoot, { withFileTypes: true }).filter(
 for (const file of [
   "agents/models.json",
   "agents/.claude/settings.json",
-  "opencode/.config/opencode/opencode.json",
   "amp/.config/amp/settings.json",
   "antigravity/.gemini/antigravity-cli/settings.json",
 ]) {
