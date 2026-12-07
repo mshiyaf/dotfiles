@@ -623,6 +623,8 @@ type Pool = {
   // Effective remaining quota: usage draws from every window in the pool,
   // so the binding constraint is the *least* remaining known window.
   left: number | null;
+  binding: number | null;
+  bindingExpired: boolean;
   // True when some quota window reports no usage percentage. `left` then only
   // reflects the known windows; do not treat it as the full picture.
   usageIncomplete: boolean;
@@ -669,40 +671,45 @@ function quotaWindow(row: Row, now: number) {
 }
 
 function jsonPool(pool: Pool, now: number) {
-  const rows = pool.rows.map((row) => quotaWindow(row, now));
-  const binding = rows.reduce<number | null>((best, row, index) => {
-    if (row.used === null) return best;
-    return best === null || row.used > rows[best]!.used! ? index : best;
-  }, null);
-  const pace: Pace = pool.left === 0 ? "empty"
+  const { bindingExpired, ...data } = pool;
+  const rows = data.rows.map((row) => quotaWindow(row, now));
+  const pace: Pace = bindingExpired ? "unknown"
+    : pool.left === 0 ? "empty"
     : rows.some((row) => row.windowMs === 5 * hourMs && (row.used ?? 0) > 0.8 && !row.resetSoon) ? "hot"
     : rows.some((row) => row.ahead && !row.resetSoon) ? "ahead"
     : rows.some((row) => row.used !== null && row.elapsed !== null) ? "on-pace"
     : "unknown";
-  return { ...pool, rows, binding, pace };
+  return { ...data, rows, pace };
 }
 
-function buildPools(rows: Row[]): Pool[] {
+function buildPools(rows: Row[], now: number): Pool[] {
   const groups = new Map<string, Row[]>();
   for (const row of rows) {
     const key = `${row.agent} ${row.account} ${row.pool}`;
     groups.set(key, [...(groups.get(key) ?? []), row]);
   }
-  const now = Date.now();
   const pools = [...groups.values()].map((group): Pool => {
     const [{ agent, account, pool }] = group;
-    const lefts = group.filter((row) => row.used !== null).map((row) => 100 - row.used!);
-    const left = lefts.length ? Math.min(...lefts) : null;
-    const usageIncomplete = left !== null && group.some((row) => row.used === null);
+    const current = group.map((row) => row.resetAt !== null && row.resetAt <= now
+      ? { ...row, used: null, resetAt: null, windowMs: windowLength(row) ?? undefined }
+      : row);
+    const binding = current.reduce<number | null>((best, row, index) => {
+      if (row.used === null) return best;
+      return best === null || row.used > current[best]!.used! ? index : best;
+    }, null);
+    const used = binding === null ? null : current[binding]!.used!;
+    const left = used === null ? null : 100 - used;
+    const bindingExpired = group.some((row) => row.used !== null && (used === null || row.used > used));
+    const usageIncomplete = left !== null && current.some((row) => row.used === null);
     const status: PoolStatus = left === null ? "unknown" : left <= 0 ? "blocked" : "usable";
     const futureResets = (window: Row[]) =>
       window.map((row) => row.resetAt).filter((reset): reset is number => reset !== null && reset > now);
     // For blocked pools the deadline that matters is the binding window's
     // reset (that is when the pool frees), not any earlier non-binding reset.
-    const binding = status === "blocked" ? group.filter((row) => row.used !== null && 100 - row.used === left) : [];
-    const resets = futureResets(binding.length ? binding : group);
+    const blocked = status === "blocked" ? current.filter((row) => row.used !== null && row.used === used) : [];
+    const resets = futureResets(blocked.length ? blocked : current);
     const nextResetAt = resets.length ? Math.min(...resets) : null;
-    return { agent, account, pool, rows: group, left, usageIncomplete, nextResetAt, status };
+    return { agent, account, pool, rows: current, left, binding, bindingExpired, usageIncomplete, nextResetAt, status };
   });
   return pools.sort(comparePools);
 }
@@ -796,9 +803,9 @@ async function main() {
     throw new Error("--max-age requires a non-negative number of seconds");
   }
   const { rows, accounts } = await sharedRows(maxAgeMs, args.includes("--refresh"));
-  const pools = buildPools(rows);
+  const now = Date.now();
+  const pools = buildPools(rows, now);
   if (args.includes("--json")) {
-    const now = Date.now();
     console.log(JSON.stringify(pools.map((pool) => ({
       ...jsonPool(pool, now), ...accounts.get(sourceKey(pool.agent, pool.account)),
     })), null, 2));

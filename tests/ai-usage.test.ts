@@ -289,6 +289,29 @@ test("recomputes pace on cache hits and keeps missing resets unknown", () => {
   expect(env.requests()).toHaveLength(2);
 });
 
+test.each([
+  [100, undefined, null, null, "unknown"],
+  [100, 55, 45, 1, "unknown"],
+  [95, 97, 3, 1, "on-pace"],
+] as const)("ignores stale %s%% quota after its reset with weekly usage %s", (used, weekly, left, binding, pace) => {
+  const env = fixture();
+  env.writeKey();
+  const resetAt = paceNow + 5 * 60_000;
+  env.run({ now: paceNow, body: { usage: {
+    rolling: { percent: used, resetsAt: new Date(resetAt).toISOString() },
+    ...(weekly === undefined ? {} : { weekly: { percent: weekly, resetsAt: new Date(paceNow + hour).toISOString() } }),
+  } } });
+  const now = resetAt + 10 * 60_000;
+  const { stdout } = env.run({ now, status: 429 });
+  const quota = goPool(stdout);
+  expect(quota).toMatchObject({ left, binding, pace, status: left === null ? "unknown" : "usable" });
+  expect(quota.rows[0]).toMatchObject({
+    used: null, resetAt: null, windowMs: 5 * hour, ahead: false, stale: true, fetchedAt: paceNow,
+  });
+  expect(env.run({ now, json: false }).stdout).not.toContain("no known reset");
+  expect(env.requests()).toHaveLength(2);
+});
+
 test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usage", (rolling) => {
   const env = fixture(true);
   env.writeKey(0o400);
