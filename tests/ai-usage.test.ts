@@ -415,6 +415,52 @@ test.each([
   expect(stderr).toBe("");
 });
 
+function childState(pid: number) {
+  return Bun.spawnSync(["ps", "-o", "stat=", "-p", String(pid)]).stdout.toString().trim();
+}
+
+function killChild(pid: number) {
+  try { process.kill(pid, "SIGKILL"); } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+  }
+}
+
+const lingeringAgyChild = '/bin/sleep 45 >/dev/null &\nprintf "%s\\n" "$!" > agy-child.pid';
+
+test("kills the Antigravity process group after a successful usage response", () => {
+  const env = fixture();
+  const pidFile = path.join(env.root, "agy-child.pid");
+  env.writeAgy(`${lingeringAgyChild}\nprintf '%s\\n' '{"status":"SUCCESS","command":{"data":{"groups":[{"buckets":[{"window":"weekly","remaining_fraction":0.5}]}]}}}'`);
+
+  const { stdout } = env.run();
+  const pid = Number(fs.readFileSync(pidFile, "utf8"));
+  try {
+    expect(agyUsage(stdout).left).toBe(50);
+    expect(childState(pid)).toMatch(/^(?:$|Z)/);
+  } finally {
+    killChild(pid);
+  }
+});
+
+test.each([["SIGINT", 130], ["SIGTERM", 143]] as const)("kills the Antigravity process group on %s", async (signal, code) => {
+  const env = fixture();
+  const pidFile = path.join(env.root, "agy-child.pid");
+  env.writeAgy(`${lingeringAgyChild}\nwait`);
+  const caller = env.spawn();
+  try {
+    const stopWaitingAt = Date.now() + 2000;
+    while (!fs.existsSync(pidFile) && Date.now() < stopWaitingAt) await Bun.sleep(10);
+    const pid = Number(fs.readFileSync(pidFile, "utf8"));
+    process.kill(caller.pid, signal);
+    const exit = await caller.exited;
+    expect(childState(pid)).toMatch(/^(?:$|Z)/);
+    expect(exit).toBe(code);
+  } finally {
+    if (caller.exitCode === null && caller.signalCode === null) caller.kill("SIGKILL");
+    if (fs.existsSync(pidFile)) killChild(Number(fs.readFileSync(pidFile, "utf8")));
+  }
+});
+
 test("kills the Antigravity child holding stdout open on timeout", () => {
   const env = fixture();
   const pidFile = path.join(env.root, "agy-child.pid");

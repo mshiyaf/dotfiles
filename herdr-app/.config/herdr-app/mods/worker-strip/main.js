@@ -207,7 +207,7 @@ function previewEnd(lines, agent) {
   }
   const codexHint = lines.findLastIndex((line) => /^\s*(?:← for agents · )?\? for shortcuts\b/.test(line));
   // Only wrapped draft text and footer rows can follow the composer.
-  const codexPrompt = lines.findLastIndex((line, i) => i !== codexHint && /^\S/.test(line));
+  const codexPrompt = lines.findLastIndex((line, i) => i !== codexHint && /^\S/.test(line) && !/^› \d+\./.test(line));
   for (let i = lines.length - 1; i >= 0; i--) {
     const prompt = lines[i].trimStart();
     if (claude && /^Esc to cancel\b/.test(prompt)) {
@@ -222,7 +222,7 @@ function previewEnd(lines, agent) {
       if (i === codexPrompt) {
         return INPUT_RULE.test(previous) || /^⚠ \d+h limit: .* · \/status\s*$/.test(previous) ? i - 1 : i;
       }
-      continue;
+      if (agent === "codex") continue;
     }
     if (INPUT_RULE.test(previous)) return i - 1;
   }

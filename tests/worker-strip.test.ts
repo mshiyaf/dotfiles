@@ -397,6 +397,11 @@ describe("worker preview", () => {
     },
     { name: "Codex draft with all hints hidden", agent: "codex", footer: ["› Can you check the second item?"] },
     {
+      name: "Command Code prompt with an unindented status line",
+      agent: "command-code",
+      footer: ["─".repeat(70), "› Ask your question...", "Context 17% used", "? for shortcuts"],
+    },
+    {
       name: "Claude Code Bash mode",
       agent: "claude-code",
       footer: ["─".repeat(70), "!git status", "─".repeat(70), "  ! bash mode"],
@@ -430,6 +435,10 @@ describe("worker preview", () => {
         "  2. No, and tell Codex what to do differently (esc)",
         "  Press enter to confirm or esc to cancel",
       ],
+    },
+    {
+      name: "a selection overlay with the cursor on the last option",
+      output: ["• Checking the strip.", "Select a model", "  esc to go back", "› 1. GPT-6.2"],
     },
     { name: "only transcript output", output: ["• Checking the strip.", "  Running the focused tests."] },
   ])("keeps Codex output after a past message with $name", async ({ output }) => {

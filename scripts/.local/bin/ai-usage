@@ -469,18 +469,32 @@ function runAntigravityUsage(): Promise<AntigravityUsageResult> {
     const child = spawn("agy", ["usage", "--json"], { detached, stdio: ["ignore", "pipe", "ignore"] });
     const chunks: Buffer[] = [];
     let bytes = 0;
-    const finish = (result: AntigravityUsageResult) => {
-      clearTimeout(timer);
-      resolve(result);
-    };
-    const stop = (note: string) => {
-      // A descendant can keep stdout open even after agy exits.
+    let finished = false;
+    const killGroup = () => {
+      // Descendants can outlive agy, regardless of whether they keep stdout open.
       try {
         if (detached && child.pid !== undefined) process.kill(-child.pid, "SIGKILL");
         else child.kill("SIGKILL");
       } catch (error) {
         if ((error as NodeJS.ErrnoException).code !== "ESRCH") child.kill("SIGKILL");
       }
+    };
+    const interrupt = () => process.exit(130);
+    const terminate = () => process.exit(143);
+    process.once("exit", killGroup);
+    process.once("SIGINT", interrupt);
+    process.once("SIGTERM", terminate);
+    const finish = (result: AntigravityUsageResult) => {
+      if (finished) return;
+      finished = true;
+      clearTimeout(timer);
+      process.off("exit", killGroup);
+      process.off("SIGINT", interrupt);
+      process.off("SIGTERM", terminate);
+      killGroup();
+      resolve(result);
+    };
+    const stop = (note: string) => {
       finish({ note });
       child.stdout.destroy();
     };
