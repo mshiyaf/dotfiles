@@ -370,7 +370,7 @@ export async function loadWorkers({ exec, space, repo }) {
   return { workers, allWorkers: all, counts, errors };
 }
 
-export async function loadBriefs({ readText, repo, names = [] }) {
+export async function loadBriefs({ exec: runCommand = exec, readText, repo, names = [] }) {
   const briefs = [];
   const errors = [];
   if (!repo?.main) return { briefs, errors };
@@ -379,8 +379,14 @@ export async function loadBriefs({ readText, repo, names = [] }) {
       errors.push(`Invalid brief name: ${String(name)}`);
       continue;
     }
-    const text = await briefText(readText, errors, repo.main, `${name}.md`, true);
-    if (text !== null) briefs.push(parseBrief(text, name));
+    const readErrors = [];
+    const text = await briefText(readText, readErrors, repo.main, `${name}.md`, true);
+    if (text !== null) {
+      briefs.push(parseBrief(text, name));
+      continue;
+    }
+    const archived = await commandOutput(runCommand, [], "test", ["-f", `${repo.main}/.agents/briefs/done/${name}.md`]);
+    if (archived === null) errors.push(...readErrors);
   }
   return { briefs, errors };
 }
@@ -396,12 +402,15 @@ function worksIn(worker, path) {
     .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
 }
 
-export function queuedBriefs(briefs, workers, main, worktrees, space) {
+const BRIEF_MAX_AGE = 7 * 24 * 60 * 60 * 1000;
+
+export function queuedBriefs(briefs, workers, main, worktrees, space, now = Date.now()) {
   const paths = [main, ...worktrees.map(({ path }) => path)].filter(Boolean);
   const staffed = new Set(workers
     .filter((worker) => (space && worker.space === space) || paths.some((path) => worksIn(worker, path)))
     .map(({ brief }) => brief));
-  return briefs.filter((brief) => !brief.hasResult && !brief.merged && !staffed.has(brief.name))
+  return briefs.filter((brief) => !brief.hasResult && !brief.merged && !staffed.has(brief.name)
+      && Number.isFinite(brief.modifiedAt) && brief.modifiedAt >= now - BRIEF_MAX_AGE && brief.modifiedAt <= now)
     .map(({ name }) => name);
 }
 
@@ -419,31 +428,82 @@ async function loadWorktrees(exec, errors, main) {
   return parseWorktrees(output ?? "", main);
 }
 
+// zsh supplies mtimes in seconds without depending on the platform's stat flags.
+const LIST_BRIEFS = [
+  "zmodload zsh/stat || exit",
+  "for file in .agents/briefs/*.md(N.) .agents/briefs/done/*.md(N.); do",
+  '  if [[ "$file" == .agents/briefs/done/* ]]; then mtime=;',
+  '  else mtime=$(zstat +mtime -- "$file" 2>/dev/null) || mtime=; fi',
+  '  printf "%s\\0%s\\0" "${file#.agents/briefs/}" "$mtime"',
+  "done",
+].join("\n");
+
+const branchTask = (branch) => branch?.split("/").at(-1);
+
+function gitMerges(history, reflog, briefs) {
+  const byCommit = new Map();
+  for (const entry of reflog.split("\n")) {
+    const [sha, action] = entry.split("\0");
+    const branch = action?.match(/^merge ([^\s~^:?*\[\\]+): (?:Fast-forward|Merge made by\b)/)?.[1];
+    if (branch && branch !== "HEAD" && !/^[a-f0-9]{4,64}$/i.test(branch) && !byCommit.has(sha)) byCommit.set(sha, branch);
+  }
+  const merges = new Map();
+  // Walk the current first-parent history, so an old reflog entry for a reset off main cannot win.
+  for (const entry of history.split("\n")) {
+    const [sha, date, parents, subject] = entry.split("\0");
+    if (!date) continue;
+    const branch = byCommit.get(sha) ?? (parents.includes(" ")
+      ? subject.match(/^Merge (?:branch|remote-tracking branch) '([^']+)'|^Merge pull request #\d+ from (\S+)$/)?.slice(1).find(Boolean)
+      : null);
+    const task = branchTask(branch);
+    if (briefs.has(task) && !merges.has(task)) merges.set(task, { date: date.slice(0, 10), sha: sha.slice(0, 7) });
+  }
+  return merges;
+}
+
 export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const errors = [];
   if (!repo?.main) return { queue: [], briefs: [], worktrees: [], errors };
   const options = { cwd: repo.main };
-  const [worktrees, files] = await Promise.all([
+  // A glob with a metacharacter matches the exact ref and also handles repos without main.
+  const mainRef = "--branches=mai[n]";
+  const [worktrees, files, history, reflog] = await Promise.all([
     loadWorktrees(exec, errors, repo.main),
-    // N lets a repo without any briefs expand to zero files.
-    commandOutput(exec, errors, "zsh", ["-fc", 'for file in .agents/briefs/*.md(N.); do printf "%s\\0" "${file:t}"; done'], options),
+    commandOutput(exec, errors, "zsh", ["-fc", LIST_BRIEFS], options),
+    commandOutput(exec, errors, "git", ["log", "--first-parent", mainRef, "--date=iso-local", "--format=%H%x00%cd%x00%P%x00%s", "--"], options),
+    commandOutput(exec, errors, "git", ["reflog", "show", mainRef, "--format=%H%x00%gs", "--"], options),
   ]);
-  const names = new Set([
-    ...(files ?? "").split("\0").filter((name) => name.endsWith(".md") && !name.endsWith(".review.md")).map((name) => name.slice(0, -3)),
-    ...worktrees.map(({ task }) => task),
-  ]);
-  const catalog = new Map(await Promise.all([...names].map(async (name) => {
+  const mtimes = new Map();
+  const archived = new Set();
+  const fields = (files ?? "").split("\0");
+  for (let i = 0; i + 1 < fields.length; i += 2) {
+    const file = fields[i];
+    if (!file.endsWith(".md") || file.endsWith(".review.md")) continue;
+    const name = file.slice(0, -3);
+    if (name.startsWith("done/")) archived.add(name.slice(5));
+    else mtimes.set(name, nonnegativeInteger(fields[i + 1]));
+  }
+  const catalog = new Map(await Promise.all([...mtimes].map(async ([name, mtime]) => {
     const text = await briefText(readText, errors, repo.main, `${name}.md`);
-    return [name, { text, brief: text === null ? null : parseBrief(text, name) }];
+    const brief = text === null ? null : { ...parseBrief(text, name), modifiedAt: mtime === null ? null : mtime * 1000 };
+    return [name, { text, brief }];
   })));
-  const merged = [...catalog.values()]
-    .filter(({ brief }) => brief?.mergedDate === today)
-    .map(({ brief }) => ({ task: brief.name, merged: true, mergedSha: brief.mergedSha }));
-  const rows = await Promise.all(worktrees.filter(({ task }) => !catalog.get(task).brief?.merged).map(async (worktree) => {
+  const merges = gitMerges(history ?? "", reflog ?? "", catalog);
+  const merged = [];
+  for (const [task, { brief }] of catalog) {
+    const merge = merges.get(task);
+    if (merge?.date === today) merged.push({ task, merged: true, mergedSha: merge.sha });
+    else if (brief?.mergedDate === today) merged.push({ task, merged: true, mergedSha: brief.mergedSha });
+    if (merge && brief) brief.merged = true;
+  }
+  const hiddenTask = (task) => merges.has(task) || catalog.get(task)?.brief?.merged
+    || (archived.has(task) && !catalog.has(task));
+  const active = worktrees.filter(({ task, branch }) => !hiddenTask(task) && !hiddenTask(branchTask(branch)));
+  const rows = await Promise.all(active.map(async (worktree) => {
     const report = await briefText(readText, errors, repo.main, `${worktree.task}.review.md`);
     // The coordinator records each review round in the brief after reading the report, so the
     // brief's last round wins; a .review.md report only counts while the brief has no round yet.
-    const fromBrief = briefReviewVerdict(catalog.get(worktree.task).text ?? "");
+    const fromBrief = briefReviewVerdict(catalog.get(worktree.task)?.text ?? "");
     const review = fromBrief !== undefined ? fromBrief : reviewVerdict(report ?? "");
     return { ...worktree, review };
   }));
@@ -891,7 +951,7 @@ export default class SpaceBoard extends View {
     return h_flex().gap(6).items_center().py(2)
       .child(h_flex().w(14).flex_none().items_center()
         .child(q.merged ? div().text_color(color).child("✓") : div().size(7).rounded(4).bg(color)))
-      .child(this.mono(div()).flex_1().min_w(0).truncate().child(`wt/${q.task}`))
+      .child(this.mono(div()).flex_1().min_w(0).truncate().child(q.task))
       .child(this.note(t, state, t.muted).flex_none());
   }
 

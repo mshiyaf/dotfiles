@@ -154,8 +154,11 @@ describe("space board worker and resource parsers", () => {
   });
 
   test("queues only briefs awaiting a live worker, result, and merge", () => {
-    const briefs = ["todo", "elsewhere", "live", "in-other-space", "result", "merged"].map((name) => ({
+    const now = Date.parse("2026-12-07T08:00:00Z");
+    const cutoff = now - 7 * 86_400_000;
+    const briefs = ["todo", "elsewhere", "live", "in-other-space", "result", "merged", "stale", "unknown"].map((name) => ({
       name, hasResult: name === "result", merged: name === "merged",
+      modifiedAt: name === "unknown" ? null : name === "stale" ? cutoff - 1 : cutoff,
     }));
     const worktrees = [{ path: "/worktrees/current/other" }];
     const workers = [
@@ -163,7 +166,7 @@ describe("space board worker and resource parsers", () => {
       { brief: "elsewhere", space: "sp2", cwd: "/some/other/repo" },
       { brief: "in-other-space", space: "sp3", cwd: "/worktrees/current/other/src" },
     ];
-    expect(data.queuedBriefs(briefs, workers, "/repo", worktrees, "sp1")).toEqual(["todo", "elsewhere"]);
+    expect(data.queuedBriefs(briefs, workers, "/repo", worktrees, "sp1", now)).toEqual(["todo", "elsewhere"]);
   });
 
   test("reads usable memory in MiB and the one-minute load", () => {
@@ -505,13 +508,15 @@ describe("space board loaders", () => {
       if (path === `${briefDir}/missing.md`) return null;
       throw new Error("read denied");
     };
-    const result = await data.loadBriefs({ readText, repo, names: ["noctalia-hc-followups", "missing", "denied"] });
+    const { exec } = stubExec(({ args }) => args[1] === `${briefDir}/done/archived.md`
+      ? "" : { code: 1, stdout: "", stderr: "" });
+    const result = await data.loadBriefs({ exec, readText, repo, names: ["noctalia-hc-followups", "missing", "denied", "archived"] });
     expect(result.briefs).toEqual([data.parseBrief(followups, "noctalia-hc-followups")]);
     expect(result.errors).toEqual([expect.stringContaining("missing.md"), expect.stringContaining("read denied")]);
   });
 
   test("keeps today's merges after removal and prefers the brief's last review round over a report", async () => {
-    const tasks = ["old-merge", "review-file", "report-only", "round-pending", "brief-review", "reader", "occupied", "unreviewed"];
+    const tasks = ["old-merge", "review-file", "report-only", "round-pending", "brief-review", "reader", "occupied", "unreviewed", "archived"];
     const worktrees = [`worktree ${repo.main}\nbranch refs/heads/main`, ...tasks.map((task) => (
       `worktree ${worktreeRoot}/${task}\nbranch refs/heads/feat/${task}`
     ))].join("\n\n");
@@ -520,7 +525,11 @@ describe("space board loaders", () => {
       if (command === "git" && args.join(" ") === "worktree list --porcelain -z") {
         return worktrees.replaceAll("\n", "\0") + "\0\0";
       }
-      if (command === "zsh") return "old-merge.md\0today-merge.md\0review-file.md\0report-only.md\0round-pending.md\0brief-review.md\0review-file.review.md\0report-only.review.md\0round-pending.review.md\0";
+      if (command === "zsh") return [
+        "old-merge.md", "today-merge.md", "review-file.md", "report-only.md", "round-pending.md", "brief-review.md",
+        "review-file.review.md", "report-only.review.md", "round-pending.review.md", "done/archived.md",
+      ].map((file) => file + "\0" + "1796570000" + "\0").join("");
+      if (args[0] === "log" || args[0] === "reflog") return "";
       throw new Error(`unexpected argument list: ${args.join(" ")}`);
     });
     const files = {
@@ -555,6 +564,43 @@ describe("space board loaders", () => {
     ]);
     const nextDay = await data.loadQueue({ exec, readText, repo, today: "2026-12-07" });
     expect(nextDay.queue.some(({ task }) => task === "today-merge")).toBe(false);
+  });
+
+  test("uses named Git merges on main and keeps fallback rows for unattributed fast-forwards", async () => {
+    const today = "2026-12-07";
+    const date = `${today} 10:00:00 +0530`;
+    const names = ["named-merge", "fast-forward", "earlier", "fallback", "unattributed", "off-main"];
+    const { exec } = stubExec(({ command, args }) => {
+      if (command === "zsh") return names.map((name) => `${name}.md\0` + "1796620000\0").join("");
+      if (args[0] === "worktree") return "";
+      if (args[0] === "log") return [
+        ["aaaaaaa1", date, "p1 p2", "Merge branch 'fix/named-merge'"],
+        ["bbbbbbb2", date, "p", "fix: an arbitrarily named change"],
+        ["ccccccc3", "2026-12-06 22:30:00 +0530", "p", "fix: earlier change"],
+        ["ddddddd4", date, "p", "reflog no longer names a branch for this"],
+        ["eeeeeee5", date, "p", "commit subject mentions unattributed"],
+      ].map((fields) => fields.join("\0")).join("\n");
+      if (args[0] === "reflog") return [
+        ["bbbbbbb2", "merge feat/tools/fast-forward: Fast-forward"],
+        ["fffffff6", "merge chore/off-main: Fast-forward"],
+        ["ccccccc3", "merge fix/earlier: Fast-forward"],
+        ["ddddddd4", "merge ddddddd4: Fast-forward"],
+      ].map((fields) => fields.join("\0")).join("\n");
+      throw new Error(`Unexpected command ${args.join(" ")}`);
+    });
+    const result = await data.loadQueue({
+      exec, repo, today, readText: async (path: string) => path.endsWith("/fallback.md")
+        ? `## Merged\nFast-forwarded into main at ddddddd4 on ${today}.`
+        : path.endsWith("/fast-forward.md") ? `## Merged\nFast-forwarded into main at 0000000 on ${today}.` : "## Acceptance\n- [ ] Done",
+    });
+
+    expect(result.errors).toEqual([]);
+    expect(result.queue.map(({ task, mergedSha }) => [task, mergedSha])).toEqual([
+      ["named-merge", "aaaaaaa"], ["fast-forward", "bbbbbbb"], ["fallback", "ddddddd"],
+    ]);
+    expect(result.briefs.filter(({ merged }) => merged).map(({ name }) => name)).toEqual([
+      "named-merge", "fast-forward", "earlier", "fallback",
+    ]);
   });
 
   test("returns quota and preserves machine readings when one command rejects", async () => {
