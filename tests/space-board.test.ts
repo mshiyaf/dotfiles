@@ -837,7 +837,7 @@ describe("space board loaders", () => {
     expect(queue).toHaveLength(9);
   });
 
-  test("shows today's archived merge record without loading archived brief bodies", async () => {
+  test("shows today's Git merge candidates without opening archived brief bodies", async () => {
     const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
     const briefDir = join(main, ".agents", "briefs");
     const now = Date.parse("2026-12-07T08:00:00Z");
@@ -850,7 +850,7 @@ describe("space board loaders", () => {
         ["stale.md", "## Acceptance\n- [ ] Done", stale],
         ["finished.md", "## Result\nFinished.", recent],
         ["done/archived.md", "## Merged\nFast-forwarded into main at abc1234 on 2026-12-07.", recent],
-        ["done/older.md", "## Merged\nFast-forwarded into main at def5678 on 2026-12-06.", recent],
+        ["done/older.md", "## Merged\nFast-forwarded into main at def5678 on 2026-12-07.", recent],
         ["done/example.md", "~~~md\n## Merged at aaa1234 on 2026-12-07\n~~~", recent],
       ] as const;
       for (const [name, content, mtime] of briefs) {
@@ -858,12 +858,17 @@ describe("space board loaders", () => {
         await writeFile(file, content);
         await utimes(file, mtime, mtime);
       }
+      let listing = "";
       const exec = async (command: string, args: string[], options?: { cwd: string }) => {
         if (command === "git") {
-          const stdout = args[0] === "worktree" ? `worktree ${main}\0\0worktree ${worktreeRoot}/archived\0\0` : "";
+          const stdout = args[0] === "worktree"
+            ? `worktree ${main}\0\0worktree ${worktreeRoot}/archived\0\0worktree ${worktreeRoot}/older\0\0`
+            : args[0] === "log"
+              ? ["abc1234", now / 1000, "Merge branch 'feat/archived'"].join("\0") : "";
           return { code: 0, stdout, stderr: "" };
         }
         const proc = Bun.spawnSync([command, ...args], { cwd: options?.cwd });
+        if (command === "zsh") listing = proc.stdout.toString();
         return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
       };
       const readText = mock(async (path: string) => {
@@ -875,6 +880,8 @@ describe("space board loaders", () => {
       expect(snapshot.errors).toEqual([]);
       expect(snapshot.queue.map((row) => [row.task, data.mergeQueueState(row, [])]))
         .toEqual([["archived", "merged · abc1234"]]);
+      expect(listing).toContain("done/older.md\0");
+      expect(listing).not.toContain("## Merged");
       expect(readText.mock.calls.map(([path]) => path)).toEqual(
         ["finished.md", "ready task.md", "stale.md"].map((name) => join(briefDir, name)),
       );

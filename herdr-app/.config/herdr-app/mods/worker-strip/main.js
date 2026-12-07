@@ -191,33 +191,49 @@ export function stripAnsi(text) {
     .replace(/[\x00-\x08\x0b-\x1f]/g, "");
 }
 
-function previewEnd(lines) {
+const INPUT_RULE = /^(?:─{3,}|━{3,}|-{5,}\s*$)/;
+
+function permissionBoxStart(lines, footer) {
+  const question = lines.findLastIndex((line, i) => i < footer && /^Do you want to .+\?$/.test(line.trim()));
+  if (question === -1 || !lines.slice(question + 1, footer).some((line) => /^\s*❯\s*\d+\./.test(line))) return null;
+  const rule = lines.findLastIndex((line, i) => i < question && INPUT_RULE.test(line.trimStart()));
+  return rule === -1 ? question : rule;
+}
+
+function previewEnd(lines, agent) {
+  const claude = agent === "claude" || AGENT_ALIASES[agent] === "claude";
   const codexHint = lines.findLastIndex((line) => /^\s*(?:← for agents · )?\? for shortcuts\b/.test(line));
   for (let i = lines.length - 1; i >= 0; i--) {
     const prompt = lines[i].trimStart();
-    if (!/^(?:[❯›](?=\s|$)|> Ask your question\b)/.test(prompt)) continue;
+    if (claude && /^Esc to cancel\b/.test(prompt)) {
+      const start = permissionBoxStart(lines, i);
+      if (start !== null) return start;
+    }
+    const bashPrompt = claude && lines[i].startsWith("!");
+    if (!bashPrompt && !/^(?:[❯›](?=\s|$)|> Ask your question\b)/.test(prompt)) continue;
     const previous = lines[i - 1]?.trimStart() ?? "";
-    if (/^(?:─{3,}|━{3,}|-{5,}\s*$)/.test(previous)) return i - 1;
+    if (INPUT_RULE.test(previous)) return i - 1;
 
-    // Codex has no rule in its plain-text screen. Its placeholder or footer identifies the prompt.
-    if (prompt.startsWith("›") && (i < codexHint || prompt === "› Ask Codex to do anything")) {
+    // Codex places the prompt at the left edge even with its footer hidden.
+    if (prompt.startsWith("›") && (i < codexHint || prompt === "› Ask Codex to do anything"
+      || (agent === "codex" && lines[i].startsWith("›")))) {
       return /^⚠ \d+h limit: .* · \/status\s*$/.test(previous) ? i - 1 : i;
     }
   }
   return lines.length;
 }
 
-export function previewLines(text) {
+export function previewLines(text, agent) {
   const lines = stripAnsi(text).trimEnd().split("\n")
-    .filter((line) => line.trim() && !/^\s*\[hc\](?:\s|$)/.test(line));
-  return lines.slice(0, previewEnd(lines)).slice(-PREVIEW_LINES)
+    .filter((line) => line.trim() && !/^\s*\[hc\] (?:incomplete|only its screen)\b/.test(line));
+  return lines.slice(0, previewEnd(lines, agent)).slice(-PREVIEW_LINES)
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 
-export async function loadPreview(exec, address) {
+export async function loadPreview(exec, address, agent) {
   const errors = [];
   const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(READ_LINES)]);
-  return { lines: output === null ? [] : previewLines(output), error: errors.length > 0 };
+  return { lines: output === null ? [] : previewLines(output, agent), error: errors.length > 0 };
 }
 
 function findShownStrip(node) {
@@ -289,7 +305,10 @@ export default class WorkerStrip extends View {
     if (hasWorkers === this.stripHasWorkers) return;
     const strip = window()?.visible && findShownStrip(layout());
     if (!strip) return;
+    const firstPoll = this.stripHasWorkers === null;
     this.stripHasWorkers = hasWorkers;
+    // Only the compact height is part of the layout definition. Preserve saved heights on startup.
+    if (firstPoll && strip.size?.px != null && strip.size.px !== COMPACT_HEIGHT) return;
     const px = hasWorkers ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
     if (strip.size?.px !== px) run("layout.resize", { id: strip.id, px });
   }
@@ -297,7 +316,7 @@ export default class WorkerStrip extends View {
   refreshWorkers(cx) {
     const space = this.workerSpace;
     if (!space) {
-      this.resizeStrip(false);
+      if (this.stripHasWorkers !== null) this.resizeStrip(false);
       return;
     }
     if (this.workerRequest) return;
@@ -328,13 +347,14 @@ export default class WorkerStrip extends View {
   refreshPreview(cx) {
     const address = this.selected;
     if (!address || this.previewRequest) return;
+    const agent = this.workers?.find((worker) => worker.address === address)?.agent;
     const request = {};
     const isCurrent = () => this.previewRequest === request && visible() && focused()?.space === this.workerSpace;
     this.previewRequest = request;
     cx.spawn(async (cx) => {
       try {
         if (!isCurrent()) return;
-        const preview = await loadPreview(exec, address);
+        const preview = await loadPreview(exec, address, agent);
         if (!isCurrent()) return;
         this.preview = preview;
         cx.notify();

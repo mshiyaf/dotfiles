@@ -87,9 +87,9 @@ They do not update on their own, so take a new version by copying it over and re
   Both worker views use the space label when present and check the launch and foreground folders for unlabelled workers.
   It polls `hc ls --json`, `hc get`, memory, and load every 3 seconds and uses Herdr Core's status message on blocked or error rows.
   It watches the repo's `.agents/briefs` folder and refreshes worktrees, briefs, and review reports every 10 seconds.
-  The merge queue shows merges from today on main, using named Git merges and merge records from active and archived briefs.
+  The merge queue shows today's named Git merges on main and merge records from active briefs.
   It shows up to five merged rows, newest first, with a count for any additional merges and a row for every unmerged worktree.
-  Archived briefs under `.agents/briefs/done/` appear only as merge history.
+  It matches archived brief filenames under `.agents/briefs/done/` to today's named Git merges.
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start or which limit prevents a launch.
   That is at most 3 workers per space and 6 overall, 1.5 GB each while keeping 3 GB available, and one-minute load below the CPU count.
   Quota uses a 5-minute cache of `ai-usage --json`, shows Antigravity as `agy`, and omits Amp account details.

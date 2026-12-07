@@ -51,7 +51,7 @@ test("polls only with the strip and window shown", async () => {
 
 test("resizes at worker-count transitions while respecting manual heights and hides", async () => {
   const herdr = await import("herdr");
-  const block = { id: "strip", size: { px: 150 }, hidden: false };
+  const block = { id: "strip", size: { px: 210 }, hidden: false };
   let haveWorker = false;
   let hideDuringPoll = false;
   let listingFails = false;
@@ -75,7 +75,7 @@ test("resizes at worker-count transitions while respecting manual heights and hi
   ];
   try {
     const view = new strip.default();
-    Object.assign(view, { workerSpace: "s1", tabsScroll: { scroll_to_item() {} }, refreshPreview() {} });
+    Object.assign(view, { workerSpace: "s1", stripHasWorkers: null, tabsScroll: { scroll_to_item() {} }, refreshPreview() {} });
     const cx = { notify() {} };
     const refresh = () => {
       let pending: Promise<void> | undefined;
@@ -84,16 +84,17 @@ test("resizes at worker-count transitions while respecting manual heights and hi
     };
 
     await refresh();
-    expect(run.mock.calls).toEqual([["layout.resize", { id: "strip", px: 32 }]]);
+    expect(run).not.toHaveBeenCalled();
+    expect(block.size.px).toBe(210);
     block.size.px = 70;
     await refresh();
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
     expect(block.size.px).toBe(70);
 
     haveWorker = true;
     hideDuringPoll = true;
     await refresh();
-    expect(run).toHaveBeenCalledTimes(1);
+    expect(run).not.toHaveBeenCalled();
     expect(block.hidden).toBe(true);
 
     block.hidden = false;
@@ -102,23 +103,43 @@ test("resizes at worker-count transitions while respecting manual heights and hi
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 150 });
     block.size.px = 210;
     await refresh();
-    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
     expect(block.size.px).toBe(210);
 
     listingFails = true;
     await refresh();
     expect(view.workerError).toBe(true);
-    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
     listingFails = false;
     await refresh();
     expect(view.workerError).toBe(false);
-    expect(run).toHaveBeenCalledTimes(2);
+    expect(run).toHaveBeenCalledTimes(1);
     expect(block.size.px).toBe(210);
 
     haveWorker = false;
     await refresh();
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 32 });
-    expect(run).toHaveBeenCalledTimes(3);
+    expect(run).toHaveBeenCalledTimes(2);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
+test.each([
+  [210, true, []], [150, false, []], [32, true, [["layout.resize", { id: "strip", px: 150 }]]],
+] as const)("starts a shown strip at %i px with workers present: %s", async (px, hasWorkers, calls) => {
+  const herdr = await import("herdr");
+  const run = spyOn(herdr, "run").mockImplementation(() => {});
+  const spies = [
+    run,
+    spyOn(herdr, "layout").mockReturnValue({ id: "strip", size: { px } }),
+    spyOn(herdr, "window").mockReturnValue({ visible: true }),
+  ];
+  try {
+    const view = new strip.default();
+    view.stripHasWorkers = null;
+    view.resizeStrip(hasWorkers);
+    expect(run.mock.calls).toEqual(calls);
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
@@ -349,10 +370,49 @@ describe("worker preview", () => {
   });
 
   test("keeps a plain shell prompt and drops interleaved Herdr notices", () => {
-    const screen = "❯ lg\n~/dev/github.com/mshiyaf/dotfiles main\n[hc] incomplete history\n❯";
+    const screen = [
+      "❯ lg", "~/dev/github.com/mshiyaf/dotfiles main",
+      "[hc] incomplete history", "[hc] restarted the task",
+      "[hc] only its screen: it is blocked; read again once it stops for its history",
+      "❯",
+    ].join("\n");
     expect(strip.previewLines(screen).map(({ text }) => text)).toEqual([
-      "❯ lg", "~/dev/github.com/mshiyaf/dotfiles main", "❯",
+      "❯ lg", "~/dev/github.com/mshiyaf/dotfiles main", "[hc] restarted the task", "❯",
     ]);
+  });
+
+  test.each([
+    {
+      name: "Codex draft with no shortcuts hint",
+      agent: "codex",
+      footer: [
+        "⚠ 5h limit: 40% left · resets at 3:55 PM · /status",
+        "› Can you check the second item",
+        "  after the tests finish?",
+        "  board-agy-quota · feat/board-agy-quota · GPT-6.2-Sol high · Context 17% used",
+      ],
+    },
+    { name: "Codex draft with all hints hidden", agent: "codex", footer: ["› Can you check the second item?"] },
+    {
+      name: "Claude Code Bash mode",
+      agent: "claude-code",
+      footer: ["─".repeat(70), "!git status", "─".repeat(70), "  ! bash mode"],
+    },
+    {
+      // https://code.claude.com/docs/en/permissions#permission-system
+      name: "Claude Code permission dialog",
+      agent: "claude-code",
+      footer: [
+        "─".repeat(70), " Bash command", "   npm test", " This command requires approval",
+        " Do you want to proceed?", " ❯ 1. Yes", "   2. No", " Esc to cancel · Tab to amend",
+      ],
+    },
+  ])("keeps worker output above a $name", async ({ agent, footer }) => {
+    const output = "● I checked the focused tests.";
+    const read = async () => ok([output, ...footer].join("\n"));
+    expect(await strip.loadPreview(read, "t2", agent)).toEqual({
+      error: false, lines: [{ number: 1, text: output }],
+    });
   });
 
   test("recognizes the ASCII input prompt below a rule", () => {
