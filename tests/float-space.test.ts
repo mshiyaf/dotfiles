@@ -42,13 +42,14 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
     () => stored.tabs.map((tab) => ({ address: tab.address, state: "live" })),
   );
   const notify = spyOn(herdr, "notify").mockImplementation(() => {});
+  const focused = spyOn(herdr, "focused").mockReturnValue(null);
+  const panes = spyOn(herdr, "panes").mockReturnValue([]);
+  const run = spyOn(herdr, "run").mockImplementation(() => {});
   const spies = [
-    hc, props, terminals, notify,
+    hc, props, terminals, notify, focused, panes, run,
     spyOn(herdr, "shared").mockImplementation(() => stored),
     spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
     spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
-    spyOn(herdr, "panes").mockReturnValue([]),
-    spyOn(herdr, "focused").mockReturnValue(null),
     spyOn(herdr, "spaces").mockReturnValue([]),
     spyOn(herdr, "home").mockReturnValue("/tmp"),
   ];
@@ -63,7 +64,7 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
   };
 
   return {
-    cx, hc, live, pending, props, terminals, notify,
+    cx, hc, live, pending, props, terminals, notify, focused, panes, run,
     get stored() { return stored; },
     get startCount() { return startCount; },
     restore() {
@@ -135,6 +136,33 @@ test("a launch without an address saves nothing and reports an error", async () 
     // The rejected launch released its slot.
     view.add(mod.cx);
     expect(mod.startCount).toBe(2);
+  } finally {
+    mod.restore();
+  }
+});
+
+test("a launch that finishes after hiding keeps the pane to return to", async () => {
+  const start = deferred();
+  const mod = await setup(tabState(1), [start.promise]);
+  mod.panes.mockReturnValue([{ pane: "A" }, { pane: "B" }]);
+  Object.assign(mod.live, { window: "float-window", generation: 1, returnPane: "A" });
+  mod.focused.mockReturnValue({ pane: "A" });
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx); // `+` while the window is open on pane A
+    view.key({ key: "escape", modifiers: {} }, mod.cx); // Esc hides, focus returns to A
+    expect(mod.live.window).toBeNull();
+
+    // The user moves to pane B before the new shell finishes starting.
+    mod.focused.mockReturnValue({ pane: "B" });
+    start.resolve(launched("t601"));
+    await mod.pending[0];
+    expect(mod.live.returnPane).toBe("B");
+
+    // Closing again returns focus to B, where the user is now.
+    view.key({ key: "escape", modifiers: {} }, mod.cx);
+    expect(mod.run).toHaveBeenLastCalledWith("pane.focus", { pane: "B" });
   } finally {
     mod.restore();
   }
