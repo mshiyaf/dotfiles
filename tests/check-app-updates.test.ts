@@ -89,8 +89,8 @@ function fixture(): Fixture {
   return { root, home, bin, probeLog };
 }
 
-function run(env: Fixture, app: string, extra: Record<string, string> = {}) {
-  const result = Bun.spawnSync([script, app], {
+function run(env: Fixture, app: string, extra: Record<string, string> = {}, scriptPath = script) {
+  const result = Bun.spawnSync([scriptPath, app], {
     cwd: env.root,
     env: {
       HOME: env.home,
@@ -113,6 +113,23 @@ function probes(env: Fixture, program?: string): Probe[] {
   const entries = fs.readFileSync(env.probeLog, "utf8").trim();
   const parsed = entries ? entries.split("\n").map((line) => JSON.parse(line) as Probe) : [];
   return program ? parsed.filter((probe) => probe.program === program) : parsed;
+}
+
+function isolatedAllScript(env: Fixture) {
+  const sourceBin = path.dirname(script);
+  const targetBin = path.join(env.root, "scripts/.local/bin");
+  const targetShare = path.join(env.root, "scripts/.local/share");
+  fs.mkdirSync(targetBin, { recursive: true });
+  fs.mkdirSync(targetShare, { recursive: true });
+  const scriptPath = path.join(targetBin, "check-app-updates");
+  fs.copyFileSync(script, scriptPath);
+  fs.copyFileSync(
+    path.join(sourceBin, "../share/manual-apps.sh"),
+    path.join(targetShare, "manual-apps.sh"),
+  );
+  // Keep the all-apps integration test isolated from the real /opt installation.
+  fs.appendFileSync(path.join(targetShare, "manual-apps.sh"), "\ncommand_code_local() { return 1; }\n");
+  return scriptPath;
 }
 
 function installT3code(env: Fixture, version: string) {
@@ -201,6 +218,64 @@ describe("check-app-updates", () => {
 
     expect(result.exitCode).toBe(0);
     expect(result.stdout).toBe(`${green}✓ claude: 1.2.3 (up to date)${reset}\n`);
+    expect(result.stderr).toBe("");
+    expect(probes(env)).toEqual([
+      { program: "claude", args: ["--version"] },
+      { program: "npm", args: ["view", "@anthropic-ai/claude-code", "version"] },
+    ]);
+  });
+
+  test("reports a failed tool version check and continues with the next tool", () => {
+    const env = fixture();
+    for (const tool of [
+      "agy", "amp", "claude", "codex", "gh", "herdr", "mise", "pacman", "rustc", "rustup", "uv",
+    ]) {
+      fs.rmSync(path.join(env.bin, tool));
+    }
+
+    const result = run(env, "all", {
+      GITHUB_TOKEN: "fixture-token",
+      STUB_OPENCODE2_OUTPUT: "v2.0.0",
+      STUB_NPM_OUTPUT: "2.0.0",
+    }, isolatedAllScript(env));
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toContain(`${yellow}⚠ opencode: ? (version check failed)${reset}\n`);
+    expect(result.stdout).toContain(`${green}✓ opencode2: 2.0.0 (up to date)${reset}\n`);
+    expect(result.stderr).toBe("");
+    expect(probes(env).filter(({ program }) => program !== "curl")).toEqual([
+      { program: "opencode", args: ["--version"] },
+      { program: "opencode2", args: ["--version"] },
+      { program: "npm", args: ["view", "@opencode-ai/cli", "dist-tags.latest"] },
+    ]);
+  });
+
+  test("reports a failed version command inside a pipeline as unknown", () => {
+    const env = fixture();
+
+    const result = run(env, "claude", {
+      GITHUB_TOKEN: "fixture-token",
+      STUB_NPM_OUTPUT: "1.2.3",
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe(`${yellow}⚠ claude: ? (version check failed)${reset}\n`);
+    expect(result.stderr).toBe("");
+    expect(probes(env)).toEqual([
+      { program: "claude", args: ["--version"] },
+    ]);
+  });
+
+  test("reports an unknown tool when its upstream check fails", () => {
+    const env = fixture();
+
+    const result = run(env, "claude", {
+      GITHUB_TOKEN: "fixture-token",
+      STUB_CLAUDE_OUTPUT: "1.2.3 (Claude Code)",
+    });
+
+    expect(result.exitCode).toBe(1);
+    expect(result.stdout).toBe(`${yellow}⚠ claude: 1.2.3 (couldn't reach upstream)${reset}\n`);
     expect(result.stderr).toBe("");
     expect(probes(env)).toEqual([
       { program: "claude", args: ["--version"] },

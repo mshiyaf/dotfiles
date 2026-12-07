@@ -352,9 +352,17 @@ tool_installed() { command -v "$(tool_bin "$1")" >/dev/null 2>&1; }
 # Prints "<state>\t<installed>\t<detail>"; state is current, outdated or unknown.
 tool_status() {
   local key="$1" installed latest detail
-  installed=$(bash -c "${TOOL_VERSION[$key]}" 2>/dev/null | head -1)
+  # The inner shell needs pipefail too: several probes are pipelines themselves.
+  # Always print a complete record so callers' read does not hit EOF and exit.
+  if ! installed=$(bash -o pipefail -c "${TOOL_VERSION[$key]}" 2>/dev/null | head -1); then
+    printf 'unknown\t?\tversion check failed\n'
+    return 0
+  fi
   if [ -n "${TOOL_LATEST[$key]+x}" ]; then
-    latest=$(bash -c "${TOOL_LATEST[$key]}" 2>/dev/null | head -1)
+    if ! latest=$(bash -o pipefail -c "${TOOL_LATEST[$key]}" 2>/dev/null | head -1); then
+      printf 'unknown\t%s\tcouldn'\''t reach upstream\n' "$installed"
+      return 0
+    fi
     if [ -z "$latest" ]; then
       printf 'unknown\t%s\tcouldn'\''t reach upstream\n' "$installed"
     elif [ "$latest" = "$installed" ]; then
