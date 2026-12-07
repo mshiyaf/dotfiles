@@ -35,7 +35,7 @@ DEFAULT_PACKAGES := agents alacritty amp antigravity commandcode fastfetch git h
 #   make stow PKG="alacritty nvim tmux"
 PKG ?= $(DEFAULT_PACKAGES)
 
-.PHONY: help list stow restow unstow bootstrap check agents-sync amp-global-sync verify-agent-workflow
+.PHONY: help list stow restow unstow bootstrap check hooks agents-sync amp-global-sync verify-agent-workflow
 
 help:
 	@echo "Targets:"
@@ -45,6 +45,7 @@ help:
 	@echo "  make unstow [PKG=\"a b c\"]       Remove package symlinks"
 	@echo "  make bootstrap                  Guided new-machine setup (see docs/NEW-MACHINE.md)"
 	@echo "  make check                      Report linked packages and missing apps"
+	@echo "  make hooks                      Scan pushes for secrets with gitleaks (.githooks)"
 	@echo "  make agents-sync                Regenerate Claude/Codex subagents and Codex skill links"
 	@echo "  make amp-global-sync            Sync orb-safe skills/plugins to local Personal repo checkouts"
 	@echo "  make verify-agent-workflow      Validate agent config, scripts, and safety tests"
@@ -99,6 +100,10 @@ bootstrap:
 # Read-only report: which packages are linked and which apps they still need.
 check:
 	./bootstrap.sh --check
+
+# Use the tracked hooks in .githooks: pre-push scans pushed commits with gitleaks.
+hooks:
+	git config core.hooksPath .githooks
 
 agents-sync:
 	./scripts/.local/bin/agents-sync

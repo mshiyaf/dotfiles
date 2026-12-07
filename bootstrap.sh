@@ -376,6 +376,8 @@ system_extras() {
     install_system_file "USB notify udev rule" udev/99-usb-notify.rules /etc/udev/rules.d/99-usb-notify.rules 644 udevadm control --reload-rules
   fi
   install_system_file "TCP BBR congestion control" sysctl/99-bbr.conf /etc/sysctl.d/99-bbr.conf 644 sysctl --system
+  if [ "$(git -C "$REPO" config --get core.hooksPath)" = .githooks ]; then ok "pre-push secret scan enabled"
+  else run git -C "$REPO" config core.hooksPath .githooks && ok "pre-push secret scan enabled (.githooks)"; fi
   info "sddm/ (HiDPI login screen) is tuned to one laptop panel; see docs/NEW-MACHINE.md"
 }
 

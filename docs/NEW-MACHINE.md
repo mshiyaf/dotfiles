@@ -62,6 +62,8 @@ Bootstrap handles that by backing the file up first.
    - Vendor-installed tools (Claude Code, Amp, herdr, ...) are printed for you to run; bootstrap never pipes an installer into a shell.
 5. **Stow.** Runs `agents-sync` (only for a real install into `$HOME`), shows the paths that will be replaced, asks, removes them and runs `make stow` for the chosen packages.
 6. **System files.** Offers the keyd Caps Lock mapping, the USB notify udev rule, and TCP BBR (all need sudo), skipping ones already installed.
+   Also points this repo's git hooks at `.githooks` (`make hooks`), so every push is scanned for secrets with `gitleaks`.
+   A push stops when `gitleaks` is missing or finds a leak; `git push --no-verify` skips the scan once.
 7. **Next steps.** Prints what is left (see below).
 
 ## Flags
