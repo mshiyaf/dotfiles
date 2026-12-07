@@ -600,13 +600,37 @@ fs.lstatSync = ((file, options) => {
     expectRefused(launch, link);
   });
 
-  test("refuses a helper link that reaches the bundled codex through another link", () => {
-    const { aliases, home, launch } = bundledFixture(rootExecutable);
-    const hop = path.join(home, "hop");
-    fs.symlinkSync(rootExecutable, hop);
+  test.each(["PATH codex", "bundled codex", "bundled path linking to the PATH codex"])(
+    "refuses a helper link that goes through another link to the %s",
+    (destination) => {
+      const linked = destination === "bundled path linking to the PATH codex";
+      const bundled = linked ? path.join(fs.realpathSync(temporaryHome()), "codex") : rootExecutable;
+      const { aliases, bin, home, launch } = bundledFixture(bundled);
+      if (linked) fs.symlinkSync(path.join(bin, "codex"), bundled);
+      const hop = path.join(home, "hop");
+      fs.symlinkSync(destination === "PATH codex" ? path.join(bin, "codex") : bundled, hop);
+      const link = path.join(aliases, "apply_patch");
+      fs.symlinkSync(hop, link);
+      expectRefused(launch, link);
+    },
+  );
+
+  test("refuses a helper link that hides a linked folder behind ..", () => {
+    const { aliases, bin, home, launch } = bundledFixture(rootExecutable);
+    fs.mkdirSync(path.join(home, "other"));
+    fs.symlinkSync(path.join(home, "other"), path.join(home, "hop"));
     const link = path.join(aliases, "apply_patch");
-    fs.symlinkSync(hop, link);
+    // Normalized as text this is the PATH codex, but the kernel follows "hop" first.
+    fs.symlinkSync(`${home}/hop/../${path.basename(bin)}/codex`, link);
     expectRefused(launch, link);
+  });
+
+  test("accepts a relative helper link that points directly at the PATH codex", () => {
+    const { aliases, bin, launch } = bundledFixture(rootExecutable);
+    const target = fs.realpathSync(path.join(bin, "codex"));
+    fs.symlinkSync(path.relative(fs.realpathSync(aliases), target), path.join(aliases, "apply_patch"));
+    const result = launch();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
   });
 
   test.each(["absolute", "relative"])("refuses a helper link (%s) naming a bundled path that links to the PATH codex", (spelling) => {
