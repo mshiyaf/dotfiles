@@ -229,3 +229,46 @@ test("closing an exited terminal saves a replacement even when the tab count sta
     Object.assign(live, previousLive);
   }
 });
+
+test("overlapping first opens share one initial terminal launch", async () => {
+  const herdr = await import("herdr");
+  const start = deferred();
+  const list = deferred();
+  let stored = { ...tabState(0), started: false };
+  let startCount = 0;
+  const spies = [
+    spyOn(herdr, "shared").mockImplementation(() => stored),
+    spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
+    spyOn(herdr, "hc").mockImplementation((args) => {
+      if (args[0] === "ls") return list.promise;
+      startCount++;
+      return start.promise;
+    }),
+    spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
+    spyOn(herdr, "panes").mockReturnValue([]),
+    spyOn(herdr, "focused").mockReturnValue(null),
+    spyOn(herdr, "spaces").mockReturnValue([]),
+    spyOn(herdr, "home").mockReturnValue("/tmp"),
+    spyOn(herdr, "props").mockReturnValue({ role: "toggle" }),
+  ];
+  const live = (globalThis as any).__floatSpace;
+  const previousLive = { ...live };
+  Object.assign(live, { window: null, generation: 0, returnPane: null, pending: 0 });
+  const pending: Promise<void>[] = [];
+  const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
+
+  try {
+    new FloatSpace().init({}, cx);
+    new FloatSpace().init({}, cx);
+    list.resolve({ code: 0, stdout: JSON.stringify({ terminals: [] }), stderr: "" });
+    start.resolve({ code: 0, stdout: JSON.stringify({ address: "t501" }), stderr: "" });
+    await Promise.all(pending);
+
+    expect(startCount).toBe(1);
+    expect(stored.tabs.map((tab) => tab.address)).toEqual(["t501"]);
+    expect(stored).toMatchObject({ active: "t501", started: true });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    Object.assign(live, previousLive);
+  }
+});

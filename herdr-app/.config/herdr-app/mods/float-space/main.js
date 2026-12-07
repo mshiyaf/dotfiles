@@ -39,9 +39,21 @@ async function startTerminal() {
   return JSON.parse(r.stdout).address;
 }
 
-function terminalState(s, address) {
-  const sequence = s.sequence + 1;
-  return { ...s, sequence, tabs: [...s.tabs, { address, title: `Terminal ${sequence}` }], active: address, page: "terminal" };
+async function launchTab() {
+  const pending = live.pending ?? 0;
+  if (state().tabs.length + pending >= MAX_TABS) throw new Error(`At most ${MAX_TABS} terminals.`);
+  live.pending = pending + 1;
+  let address;
+  try {
+    address = await startTerminal();
+  } finally {
+    live.pending--;
+  }
+  changeWindow((s) => {
+    const sequence = s.sequence + 1;
+    const tabs = [...s.tabs, { address, title: `Terminal ${sequence}` }];
+    return { ...s, sequence, tabs, active: address, page: "terminal", started: true };
+  });
 }
 
 // Drop tabs whose terminal ended while the window wasn't looking.
@@ -102,12 +114,8 @@ async function show() {
   live.returnPane = focused()?.pane ?? null;
   const reconcileTabs = await reconcile();
   const s = updateState(reconcileTabs) ?? state();
-  if (!s.tabs.length && !s.started) {
-    const address = await startTerminal();
-    changeWindow((current) => ({ ...terminalState(current, address), started: true }));
-  } else {
-    openWindow(s);
-  }
+  if (s.tabs.length || s.started) openWindow(s);
+  else if (!live.pending) await launchTab();
 }
 
 class Bar {
@@ -168,18 +176,11 @@ export default class FloatSpace extends View {
   }
 
   add(cx) {
-    const s = state();
-    const pending = live.pending ?? 0;
-    if (s.tabs.length + pending >= MAX_TABS) return fail(`At most ${MAX_TABS} terminals.`);
-    live.pending = pending + 1;
     cx.spawn(async () => {
       try {
-        const address = await startTerminal();
-        changeWindow((current) => terminalState(current, address));
+        await launchTab();
       } catch (error) {
         fail(error);
-      } finally {
-        live.pending--;
       }
     });
   }
