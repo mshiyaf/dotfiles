@@ -828,7 +828,7 @@ describe("Herdr Core worker templates", () => {
 
     fs.mkdirSync(localBin, { recursive: true });
     fs.mkdirSync(shims, { recursive: true });
-    for (const name of ["ai-launch", "claude", "codex", "cmd", "pi"]) {
+    for (const name of ["agy", "ai-launch", "claude", "codex", "cmd", "pi"]) {
       fs.writeFileSync(path.join(localBin, name), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
     }
     fs.writeFileSync(path.join(shims, "bun"), "#!/bin/sh\nexit 0\n", { mode: 0o700 });
