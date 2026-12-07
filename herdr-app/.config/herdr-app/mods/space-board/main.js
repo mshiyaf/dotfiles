@@ -292,11 +292,13 @@ const QUOTA_TIMEOUT = 30_000;
 const WORKTREE_TTL = 10_000;
 
 async function commandOutput(exec, errors, command, args, options = {}) {
+  const { ignoreError, ...execOptions } = options;
   const label = [command, ...args].join(" ");
   const context = options.cwd ? ` (${options.cwd})` : "";
   try {
-    const result = await exec(command, args, { timeout: COMMAND_TIMEOUT, ...options });
+    const result = await exec(command, args, { timeout: COMMAND_TIMEOUT, ...execOptions });
     if (result.code === 0 && typeof result.stdout === "string") return result.stdout;
+    if (ignoreError?.(result)) return null;
     errors.push(`${label}${context}: ${result.stderr?.trim() || `exit ${result.code}`}`);
   } catch (error) {
     errors.push(`${label}${context}: ${error?.message ?? String(error)}`);
@@ -324,7 +326,11 @@ function nonnegativeInteger(text) {
 
 export async function loadRepo({ exec, cwd }) {
   const errors = [];
-  const output = cwd ? await commandOutput(exec, errors, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], { cwd }) : null;
+  const output = cwd ? await commandOutput(exec, errors, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
+    cwd,
+    ignoreError: (result) => result.code === 128
+      && result.stderr?.trim() === "fatal: not a git repository (or any of the parent directories): .git",
+  }) : null;
   const commonDir = output?.trimEnd();
   const main = commonDir?.endsWith("/.git") ? commonDir.slice(0, -5) || "/" : null;
   const name = main?.split("/").at(-1) || null;

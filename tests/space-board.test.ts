@@ -639,6 +639,23 @@ describe("space board loaders", () => {
     expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
   });
 
+  test("treats a terminal outside Git as having no repository", async () => {
+    const cwd = "/home/dev";
+    const outside = stubExec(() => ({
+      code: 128,
+      stdout: "",
+      stderr: "fatal: not a git repository (or any of the parent directories): .git\n",
+    }));
+    expect(await data.loadRepo({ exec: outside.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
+
+    const failed = stubExec(() => ({ code: 128, stdout: "", stderr: "fatal: bad object HEAD\n" }));
+    expect(await data.loadRepo({ exec: failed.exec, cwd })).toEqual({
+      main: null,
+      name: null,
+      errors: [`git rev-parse --path-format=absolute --git-common-dir (${cwd}): fatal: bad object HEAD`],
+    });
+  });
+
   test("scopes workers by space and counts only working and blocked workers against caps", async () => {
     const terminal = (address: string, status: string, space: string, extra = {}) => ({
       address, state: "live", agent: "codex", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
