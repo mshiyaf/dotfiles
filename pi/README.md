@@ -35,3 +35,12 @@ hc run --bg --cwd /path/to/worktree implementer-pi 'Read /path/to/brief.md on br
 Run `pi --list-models opencode-go` after login to see the model IDs available on your setup.
 Check which thinking levels the selected model supports before choosing a level.
 For another model, use the [direct Herdr launch](../herdr-core/README.md#start-pi-on-another-opencode-go-model).
+
+## Recover a kept worker after SIGKILL
+
+With Herdr Core 0.1.23, `hc run --keep` reopens the terminal in a shell after `kill -9` ends Pi as its first process.
+Herdr discards the saved resume command on SIGKILL, even after Pi has saved the session and registered the command.
+Run `hc --skill` and see the recovery notes for the signal behavior of your installed version.
+
+In the recovered shell, run `pi --resume` from the worker's worktree and select its session, or open it directly with `pi --session <id>`.
+If you launched Pi with `--session-dir`, pass the same directory when resuming.
