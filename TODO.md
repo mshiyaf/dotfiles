@@ -19,7 +19,7 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Decided (2026-12-03): any tool we adopt must run the real CLIs and leave sessions in their normal place.
   T3 Code is dropped: OpenCode history kept inside it couldn't be resumed elsewhere, and Herdr's phone app already opens the real terminal.
 - [ ] Pilot two extra worker pools (checked 2026-12-05; map: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6)).
-  Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models; Go now, GOAT ($10, capped per 5 h and week) next, MOAT (pay-as-you-go credits, no 5 h or weekly cap) only if credit spend grows.
+  Command Code (`cmd`): bulk tier for tests, docs, lint and renames on cheap open models on the Go plan (decided 2026-12-07: GOAT not taken; OpenCode Go through Pi is the bulk pool).
   The `implementer-cmd` template launches interactive workers and the `hc-status` mod reports their status.
   Verify the pilot on a live task after stowing both packages.
   agy: UI, large-context reading and research on its own Google quota.
