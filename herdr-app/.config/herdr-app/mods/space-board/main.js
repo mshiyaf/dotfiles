@@ -588,6 +588,12 @@ export async function loadQuota({ exec }) {
 // per new worker, and the 1-minute load below the core count. Keep the two in step.
 export const WORKER_LIMITS = { perSpace: 3, total: 6, keepFreeMb: 3 * 1024, perWorkerMb: 1.5 * 1024 };
 
+export function workerSummary(counts) {
+  if (!counts) return null;
+  const total = `${counts.total} of ${WORKER_LIMITS.total} total`;
+  return counts.here == null ? total : `${counts.here} of ${WORKER_LIMITS.perSpace} here · ${total}`;
+}
+
 // How many more workers may start in this space; null when a reading or the counts are unknown,
 // so the board never claims room it cannot vouch for.
 export function workerRoom({ availableMb, load1, cpus }, counts) {
@@ -1068,15 +1074,12 @@ export default class SpaceBoard extends View {
       this.briefs.rows.forEach((brief, i) => kids.push(...this.briefBlock(t, brief, i === 0, i === last ? briefNote : null)));
     }
 
-    const counts = this.workerCounts;
-    const total = counts && `${counts.workingTotal} of ${counts.total} total`;
-    const workerSummary = counts && (counts.here == null ? total : `${counts.workingHere} of ${counts.here} here · ${total}`);
     const workerNote = this.stateNote(t, this.workers, "No workers in this space", "Could not load all worker details");
     const head = kids.length + 2; // the divider and label come before the first worker row
     const selected = this.current()?.address;
     const workerRows = this.workers.rows.map((w) => this.workerRow(t, w, w.address === selected));
     if (workerNote) workerRows.push(workerNote);
-    kids.push(...this.section(t, "Workers", workerRows, { detail: workerSummary }));
+    kids.push(...this.section(t, "Workers", workerRows, { detail: workerSummary(this.workerCounts) }));
     this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge", "Could not load the full merge queue");

@@ -85,6 +85,15 @@ test("keeps the last worker counts when a refresh fails", async () => {
   expect(board.workerCounts).toEqual(counts);
 });
 
+test("shows live workers against the space and overall limits", () => {
+  const counts = { here: 2, total: 4, workingHere: 1, workingTotal: 3 };
+  expect(data.workerSummary(counts)).toBe("2 of 3 here · 4 of 6 total");
+  expect(data.workerSummary({ here: 0, total: 0, workingHere: 0, workingTotal: 0 }))
+    .toBe("0 of 3 here · 0 of 6 total");
+  expect(data.workerSummary({ ...counts, here: null })).toBe("4 of 6 total");
+  expect(data.workerSummary(null)).toBeNull();
+});
+
 describe("space board worker and resource parsers", () => {
   test("changes quota tone only past the thresholds", () => {
     expect([null, 0, 50, 50.1, 80, 80.1, 100].map(data.quotaTone)).toEqual([
