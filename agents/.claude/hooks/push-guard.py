@@ -59,6 +59,11 @@ def could_be(word, name):
     for text in (word, word.rsplit("/", 1)[-1]):
         if is_brace(text):
             return True  # brace expansion: any text
+        first = EXPANSION.search(text)
+        if first and first.start() and name.startswith(text[: first.start()]):
+            # The expansion may finish name and then split the word: push${x}HEAD
+            # with x=' origin ' is push, origin, HEAD.
+            return True
         parts, pos = [], 0
         for m in EXPANSION.finditer(text):
             parts += [re.escape(text[pos : m.start()]), ".*"]

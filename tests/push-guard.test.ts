@@ -93,6 +93,10 @@ export const deepPushCommands = [
   "{git,push}",
   "$x -c 'git push'",
   "$x 'git push'",
+  // A literal prefix before an expansion that could still grow into push.
+  "x=' origin '; git push${x}HEAD",
+  "git pu${x}",
+  "git pu$x-y",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
