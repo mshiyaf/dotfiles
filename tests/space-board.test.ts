@@ -599,26 +599,42 @@ describe("space board loaders", () => {
     expect(nextDay.queue.some(({ task }) => task === "today-merge")).toBe(false);
   });
 
-  test("uses named Git merges on main and keeps fallback rows for unattributed fast-forwards", async () => {
+  test("uses today's named Git merges and keeps fallback rows and reused briefs", async () => {
     const today = "2026-12-07";
-    const date = `${today} 10:00:00 +0530`;
-    const names = ["named-merge", "fast-forward", "earlier", "fallback", "unattributed", "off-main"];
-    const { exec } = stubExec(({ command, args }) => {
-      if (command === "zsh") return names.map((name) => `${name}.md\0` + "1796620000\0").join("");
-      if (args[0] === "worktree") return "";
-      if (args[0] === "log") return [
-        ["aaaaaaa1", date, "p1 p2", "Merge branch 'fix/named-merge'"],
-        ["bbbbbbb2", date, "p", "fix: an arbitrarily named change"],
-        ["ccccccc3", "2026-12-06 22:30:00 +0530", "p", "fix: earlier change"],
-        ["ddddddd4", date, "p", "reflog no longer names a branch for this"],
-        ["eeeeeee5", date, "p", "commit subject mentions unattributed"],
-      ].map((fields) => fields.join("\0")).join("\n");
-      if (args[0] === "reflog") return [
-        ["bbbbbbb2", "merge feat/tools/fast-forward: Fast-forward"],
-        ["fffffff6", "merge chore/off-main: Fast-forward"],
-        ["ccccccc3", "merge fix/earlier: Fast-forward"],
-        ["ddddddd4", "merge ddddddd4: Fast-forward"],
-      ].map((fields) => fields.join("\0")).join("\n");
+    const time = (date: string) => Date.parse(date) / 1000;
+    const modified = time(today + "T08:00:00");
+    const mergedAt = time(today + "T10:00:00");
+    const yesterday = time("2026-12-06T22:30:00");
+    const names = ["named-merge", "fast-forward", "earlier", "reused", "fallback", "unattributed", "off-main"];
+    const worktrees = ["earlier", "reused"].map((name) => `worktree ${worktreeRoot}/${name}\0\0`).join("");
+    const mergeCommits = [
+      ["aaaaaaa1", mergedAt, "Merge branch 'fix/named-merge'"],
+      ["aaaaaaa2", mergedAt, "Merge branch 'fix/reused'"],
+    ] as const;
+    const reflog = [
+      ["bbbbbbb2", mergedAt, "merge feat/tools/fast-forward: Fast-forward"],
+      ["fffffff6", mergedAt, "merge chore/off-main: Fast-forward"],
+      ["ccccccc3", yesterday, "merge fix/earlier: Fast-forward"],
+      ["ddddddd4", mergedAt, "merge ddddddd4: Fast-forward"],
+    ] as const;
+    const { exec, calls } = stubExec(({ command, args }) => {
+      if (command === "zsh") return names.map((name) => {
+        const mtime = name === "reused" ? mergedAt + 1 : modified;
+        return `${name}.md\0${mtime}\0`;
+      }).join("");
+      if (args[0] === "worktree") return worktrees;
+      if (args[0] === "log") {
+        const rows = args.includes("--merges") ? mergeCommits : [
+          ...mergeCommits.map(([sha, , subject]) => [sha, today, "p1 p2", subject]),
+          ["bbbbbbb2", "2026-12-06", "p", "fix: committed before midnight"],
+          ["ccccccc3", "2026-12-06", "p", "fix: previously merged"],
+        ];
+        return rows.map((fields) => fields.join("\0")).join("\n");
+      }
+      if (args[0] === "reflog") return reflog.map(([sha, at, action]) => (
+        (args.includes("--date=unix") ? [sha, `main@{${at}}`, action] : [sha, action]).join("\0")
+      )).join("\n");
+      if (args[0] === "merge-base") return { code: args[2] === "fffffff6" ? 1 : 0, stdout: "", stderr: "" };
       throw new Error(`Unexpected command ${args.join(" ")}`);
     });
     const result = await data.loadQueue({
@@ -630,10 +646,16 @@ describe("space board loaders", () => {
     expect(result.errors).toEqual([]);
     expect(result.queue.map(({ task, mergedSha }) => [task, mergedSha])).toEqual([
       ["named-merge", "aaaaaaa"], ["fast-forward", "bbbbbbb"], ["fallback", "ddddddd"],
+      ["earlier", undefined], ["reused", undefined],
     ]);
     expect(result.briefs.filter(({ merged }) => merged).map(({ name }) => name)).toEqual([
-      "named-merge", "fast-forward", "earlier", "fallback",
+      "named-merge", "fast-forward", "fallback",
     ]);
+    const queue = data.queuedBriefs(result.briefs, [], repo.main, result.worktrees, "sp1", (mergedAt + 5) * 1000);
+    expect(queue).toEqual(["earlier", "reused", "unattributed", "off-main"]);
+    for (const call of calls.filter(({ args }) => ["log", "reflog"].includes(args[0]))) {
+      expect(call.args).toContain(`--since=${today} 00:00:00`);
+    }
   });
 
   test("loads the machine queue from actual brief timestamps and skips the archive", async () => {

@@ -467,23 +467,42 @@ const LIST_BRIEFS = [
 
 const branchTask = (branch) => branch?.split("/").at(-1);
 
-function gitMerges(history, reflog, briefs) {
+async function gitMerges({ exec, history, reflog, catalog, today, options }) {
   const byCommit = new Map();
-  for (const entry of reflog.split("\n")) {
-    const [sha, action] = entry.split("\0");
-    const branch = action?.match(/^merge ([^\s~^:?*\[\\]+): (?:Fast-forward|Merge made by\b)/)?.[1];
-    if (branch && branch !== "HEAD" && !/^[a-f0-9]{4,64}$/i.test(branch) && !byCommit.has(sha)) byCommit.set(sha, branch);
-  }
-  const merges = new Map();
-  // Walk the current first-parent history, so an old reflog entry for a reset off main cannot win.
   for (const entry of history.split("\n")) {
-    const [sha, date, parents, subject] = entry.split("\0");
-    if (!date) continue;
-    const branch = byCommit.get(sha) ?? (parents.includes(" ")
-      ? subject.match(/^Merge (?:branch|remote-tracking branch) '([^']+)'|^Merge pull request #\d+ from (\S+)$/)?.slice(1).find(Boolean)
-      : null);
+    const [sha, time, subject] = entry.split("\0");
+    const branch = subject?.match(/^Merge (?:branch|remote-tracking branch) '([^']+)'|^Merge pull request #\d+ from (\S+)$/)
+      ?.slice(1).find(Boolean);
     const task = branchTask(branch);
-    if (briefs.has(task) && !merges.has(task)) merges.set(task, { date: date.slice(0, 10), sha: sha.slice(0, 7) });
+    if (catalog.has(task)) byCommit.set(sha, { task, at: Number(time) * 1000 });
+  }
+  const reflogMerges = new Map();
+  for (const entry of reflog.split("\n")) {
+    const [sha, selector, action] = entry.split("\0");
+    const branch = action?.match(/^merge ([^\s~^:?*\[\\]+): (?:Fast-forward|Merge made by\b)/)?.[1];
+    if (!branch || branch === "HEAD" || /^[a-f0-9]{4,64}$/i.test(branch) || reflogMerges.has(sha)) continue;
+    const task = branchTask(branch);
+    const time = nonnegativeInteger(selector?.match(/@\{(\d+)\}$/)?.[1]);
+    if (time !== null && catalog.has(task) && localDate(new Date(time * 1000)) === today) {
+      reflogMerges.set(sha, { task, at: time * 1000 });
+    }
+  }
+  // A reset can leave an entry in the reflog after the commit has left main.
+  // Confirm only the named candidates, including tips committed before today.
+  const confirmed = await Promise.all([...reflogMerges].map(async ([sha, merge]) => {
+    const onMain = byCommit.has(sha) || await commandOutput(exec, [], "git",
+      ["merge-base", "--is-ancestor", sha, "refs/heads/main"], options) !== null;
+    return onMain ? [sha, merge] : null;
+  }));
+  for (const entry of confirmed) if (entry) byCommit.set(...entry);
+
+  const merges = new Map();
+  for (const [sha, { task, at }] of byCommit) {
+    const modifiedAt = catalog.get(task)?.brief?.modifiedAt;
+    if (localDate(new Date(at)) === today && Number.isFinite(modifiedAt) && at > modifiedAt
+      && (!merges.has(task) || at > merges.get(task).at)) {
+      merges.set(task, { at, sha: sha.slice(0, 7) });
+    }
   }
   return merges;
 }
@@ -494,11 +513,12 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
   const options = { cwd: repo.main };
   // A glob with a metacharacter matches the exact ref and also handles repos without main.
   const mainRef = "--branches=mai[n]";
+  const since = `--since=${today} 00:00:00`;
   const [worktrees, files, history, reflog] = await Promise.all([
     loadWorktrees(exec, errors, repo.main),
     commandOutput(exec, errors, "zsh", ["-fc", LIST_BRIEFS], options),
-    commandOutput(exec, errors, "git", ["log", "--first-parent", mainRef, "--date=iso-local", "--format=%H%x00%cd%x00%P%x00%s", "--"], options),
-    commandOutput(exec, errors, "git", ["reflog", "show", mainRef, "--format=%H%x00%gs", "--"], options),
+    commandOutput(exec, errors, "git", ["log", "--first-parent", "--merges", since, mainRef, "--format=%H%x00%ct%x00%s", "--"], options),
+    commandOutput(exec, errors, "git", ["reflog", "show", since, mainRef, "--date=unix", "--format=%H%x00%gD%x00%gs", "--"], options),
   ]);
   const mtimes = new Map();
   const archived = new Set();
@@ -515,11 +535,11 @@ export async function loadQueue({ exec, readText, repo, today = localDate() }) {
     const brief = text === null ? null : { ...parseBrief(text, name), modifiedAt: mtime === null ? null : mtime * 1000 };
     return [name, { text, brief }];
   })));
-  const merges = gitMerges(history ?? "", reflog ?? "", catalog);
+  const merges = await gitMerges({ exec, history: history ?? "", reflog: reflog ?? "", catalog, today, options });
   const merged = [];
   for (const [task, { brief }] of catalog) {
     const merge = merges.get(task);
-    if (merge?.date === today) merged.push({ task, merged: true, mergedSha: merge.sha });
+    if (merge) merged.push({ task, merged: true, mergedSha: merge.sha });
     else if (brief?.mergedDate === today) merged.push({ task, merged: true, mergedSha: brief.mergedSha });
     if (merge && brief) brief.merged = true;
   }
