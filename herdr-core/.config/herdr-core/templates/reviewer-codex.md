@@ -10,7 +10,6 @@ Do not run tests, builds or anything that needs write access; the coordinator re
 Lead with findings tagged BLOCKING, SHOULD-FIX, or NIT.
 Give each finding a file:line reference and a concrete failure case.
 End the final message with a one-line verdict, MERGE or FIX FIRST.
-Report completion or a blocker to the coordinator with `hc send`.
-For a completed review use `hc send <coordinator> '<brief name> review: <verdict>, <count> findings, <brief path>, <concise findings>'`.
-If `hc send` fails in the read-only sandbox, put the full report in your final message; the coordinator reads your screen when you finish.
+Do not run `hc`: the read-only sandbox cannot open its start lock, so `hc send` always fails here.
+Put the full report in your final message; the coordinator waits for your turn to end and reads it.
 The coordinator records the verdict and findings in the brief's Result.
