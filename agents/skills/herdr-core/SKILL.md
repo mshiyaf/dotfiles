@@ -49,6 +49,7 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
 - Pick the model and effort by task size, using each role's default template and model.
   Before each launch, check the default pool's pace with `ai-usage --json`.
   A pool is ahead of pace when its used share of a window is larger than the share of that window already elapsed, or when its 5-hour window is above 80%.
+  A window that resets within 30 minutes never counts against its pool: its remaining quota is use it or lose it, so among pools on pace prefer the one whose window resets soonest.
   Then use the role's backup instead, and keep the default once it is back on pace:
   bulk work `implementer-pi` (Kimi) -> Codex Work -> `implementer-claude` -> `implementer-cmd`; hard work Claude <-> Codex; one-shot text DeepSeek -> GLM-5.3 on Go.
   UI, large-context reading and research go to `implementer-agy`, with Claude or Codex as backup; `reviewer-agy` adds a third model family for reviews.
