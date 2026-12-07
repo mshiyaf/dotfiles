@@ -97,6 +97,10 @@ export const deepPushCommands = [
   "x=' origin '; git push${x}HEAD",
   "git pu${x}",
   "git pu$x-y",
+  // An expansion on an alias name still resolves the alias.
+  "unset x; git -c alias.publish=push publish$x",
+  "git -c alias.publish=push pub${x}",
+  "git -c 'alias.publish=!git push' publish$x",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.

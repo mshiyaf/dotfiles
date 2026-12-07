@@ -431,7 +431,16 @@ def git_is_push(args, depth):
         # so the next word may be the real subcommand. A bare $x is not read as push
         # itself, matching the command word rule.
         partial = EXPANSION.sub("", sub) != ""
-        return (partial and could_be(sub, "push")) or git_is_push(args[:i] + args[i + 1 :], depth)
+        if partial and could_be(sub, "push"):
+            return True
+        # It could also be an alias name: resolve every alias it could become.
+        if partial and any(could_be(sub, key) and alias_is_push(key, aliases, depth) for key in aliases):
+            return True
+        return git_is_push(args[:i] + args[i + 1 :], depth)
+    return alias_is_push(sub, aliases, depth)
+
+
+def alias_is_push(sub, aliases, depth):
     for _ in range(5):
         if sub not in aliases:
             break
