@@ -12,6 +12,7 @@ type Row = {
   limit: string;
   used: number | null;
   resetAt: number | null;
+  windowMs?: number;
   note?: string;
   stale?: true;
   fetchedAt?: number;
@@ -291,6 +292,7 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
       limit: windowLabel(window.limit_window_seconds, "quota"),
       used: percent(window.used_percent),
       resetAt: epoch(window.reset_at) ?? (window.reset_after_seconds ? Date.now() + Number(window.reset_after_seconds) * 1000 : null),
+      ...(Number(window.limit_window_seconds) > 0 ? { windowMs: Number(window.limit_window_seconds) * 1000 } : {}),
       note: planNote(data.plan_type),
     }));
   })));
@@ -600,6 +602,7 @@ function render(pools: Pool[]): string {
 }
 
 type PoolStatus = "usable" | "blocked" | "unknown";
+type Pace = "empty" | "hot" | "ahead" | "on-pace" | "unknown";
 
 type Pool = {
   agent: string;
@@ -622,6 +625,51 @@ type Pool = {
 const RESET_GROUP_TOLERANCE_MS = 15 * 60_000;
 
 const resetGroup = (resetAt: number) => Math.round(resetAt / RESET_GROUP_TOLERANCE_MS);
+
+const hourMs = 3_600_000;
+const dayMs = 24 * hourMs;
+
+function windowLength(row: Row): number | null {
+  if (row.windowMs && Number.isFinite(row.windowMs)) return row.windowMs;
+  if (row.limit === "daily") return dayMs;
+  if (row.limit === "weekly") return 7 * dayMs;
+  if (row.limit === "monthly" && row.resetAt !== null) {
+    const previous = new Date(row.resetAt);
+    const resetDay = previous.getUTCDate();
+    previous.setUTCDate(0);
+    previous.setUTCDate(Math.min(resetDay, previous.getUTCDate()));
+    return row.resetAt - previous.getTime();
+  }
+  const match = row.limit.match(/^(\d+)(h|d)(?:\s|$)/);
+  return match ? Number(match[1]) * (match[2] === "h" ? hourMs : dayMs) : null;
+}
+
+function quotaWindow(row: Row, now: number) {
+  const windowMs = windowLength(row);
+  const used = row.used === null ? null : row.used / 100;
+  const remaining = row.resetAt === null ? null : row.resetAt - now;
+  const resetsInMs = remaining === null ? null : Math.max(0, remaining);
+  const elapsed = windowMs && resetsInMs !== null ? Math.max(0, 1 - resetsInMs / windowMs) : null;
+  return {
+    ...row, used, windowMs, elapsed, resetsInMs,
+    ahead: used !== null && elapsed !== null && used > elapsed,
+    resetSoon: remaining !== null && remaining >= 0 && remaining <= 30 * 60_000,
+  };
+}
+
+function jsonPool(pool: Pool, now: number) {
+  const rows = pool.rows.map((row) => quotaWindow(row, now));
+  const binding = rows.reduce<number | null>((best, row, index) => {
+    if (row.used === null) return best;
+    return best === null || row.used > rows[best]!.used! ? index : best;
+  }, null);
+  const pace: Pace = pool.left === 0 ? "empty"
+    : rows.some((row) => row.windowMs === 5 * hourMs && (row.used ?? 0) > 0.8 && !row.resetSoon) ? "hot"
+    : rows.some((row) => row.ahead && !row.resetSoon) ? "ahead"
+    : rows.some((row) => row.used !== null && row.elapsed !== null) ? "on-pace"
+    : "unknown";
+  return { ...pool, rows, binding, pace };
+}
 
 function buildPools(rows: Row[]): Pool[] {
   const groups = new Map<string, Row[]>();
@@ -738,7 +786,10 @@ async function main() {
   }
   const rows = await sharedRows(maxAgeMs, args.includes("--refresh"));
   const pools = buildPools(rows);
-  if (args.includes("--json")) console.log(JSON.stringify(pools, null, 2));
+  if (args.includes("--json")) {
+    const now = Date.now();
+    console.log(JSON.stringify(pools.map((pool) => jsonPool(pool, now)), null, 2));
+  }
   else console.log(`${suggestion(pools)}\n\n${render(pools)}`);
 }
 

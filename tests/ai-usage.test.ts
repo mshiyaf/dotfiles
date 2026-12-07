@@ -10,6 +10,7 @@ const roots: string[] = [];
 
 const fetchStub = `
 import fs from "node:fs";
+if (process.env.TEST_NOW) Date.now = () => Number(process.env.TEST_NOW);
 globalThis.fetch = async (input, init) => {
   const authorization = init?.headers?.Authorization;
   fs.appendFileSync(process.env.FETCH_LOG, JSON.stringify({
@@ -51,8 +52,8 @@ function fixture(useXdg = false) {
 
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
-  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "" }: {
-    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string;
+  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now }: {
+    status?: number | "throw"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -68,6 +69,7 @@ function fixture(useXdg = false) {
       FETCH_DELAY: String(delay),
       FETCH_RETRY_AFTER: retryAfter,
       TEST_KEY: key,
+      TEST_NOW: now === undefined ? "" : String(now),
       NO_COLOR: "1",
     },
     stdout: "pipe" as const,
@@ -190,7 +192,7 @@ test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", 
     const now = Date.now();
     const { stdout } = env.run({ status: "throw", args: ["--refresh"] });
     const { rows } = goPool(stdout);
-    expect(rows[0]).toMatchObject({ used: 31, stale: true, lastError: "usage request failed" });
+    expect(rows[0]).toMatchObject({ used: 0.31, stale: true, lastError: "usage request failed" });
     expect(rows[0].retryAt - now).toBeGreaterThanOrEqual(minutes * 60_000);
     expect(rows[0].retryAt - now).toBeLessThan(minutes * 60_000 + 2_000);
     expireBackoff();
@@ -216,6 +218,50 @@ test.each([401, 403, 429, 500])("offers Claude login only for authentication err
   });
 });
 
+const hour = 3600_000;
+const day = 24 * hour;
+const paceNow = Date.parse("2026-02-15T00:00:00Z");
+
+test.each([
+  [100, 0.25, 10, "empty", 0],
+  [81, 2, 10, "hot", 0],
+  [80, 2, 10, "ahead", 0],
+  [85, 0.5, 51, "ahead", 0],
+  [98, 0.5, 50, "on-pace", 0],
+  [40, 2, 60, "ahead", 1],
+] as const)("reports %s%% 5h usage with %s hours to reset and %s%% weekly as %s", (used, resetIn, weekly, pace, binding) => {
+  const env = fixture();
+  env.writeKey();
+  const { stdout } = env.run({ now: paceNow, body: { usage: {
+    rolling: { percent: used, resetsAt: new Date(paceNow + resetIn * hour).toISOString() },
+    weekly: { percent: weekly, resetsAt: new Date(paceNow + 3.5 * day).toISOString() },
+    monthly: { percent: 30, resetsAt: "2026-03-01T00:00:00Z" },
+  } } });
+  const quota = goPool(stdout);
+  expect(quota).toMatchObject({ binding, pace });
+  expect(quota.rows[0]).toMatchObject({
+    windowMs: 5 * hour, used: used / 100, elapsed: 1 - resetIn / 5,
+    ahead: used / 100 > 1 - resetIn / 5, resetsInMs: resetIn * hour, resetSoon: resetIn <= 0.5,
+  });
+  expect(quota.rows[1]).toMatchObject({ windowMs: 7 * day, elapsed: 0.5, used: weekly / 100, ahead: weekly > 50 });
+  expect(quota.rows[2]).toMatchObject({ windowMs: 28 * day, elapsed: 0.5, resetsInMs: 14 * day, used: 0.3 });
+});
+
+test("recomputes pace on cache hits and keeps missing resets unknown", () => {
+  const env = fixture();
+  env.writeKey();
+  const original = goPool(env.run({ now: paceNow, body: rollingUsage(40) }).stdout);
+  expect(original).toMatchObject({ pace: "unknown", binding: 0 });
+  expect(original.rows[0]).toMatchObject({ used: 0.4, windowMs: 5 * hour, elapsed: null, resetsInMs: null, resetSoon: false, ahead: false });
+
+  const body = { usage: { rolling: { percent: 80, resetsAt: new Date(paceNow + hour).toISOString() } } };
+  const refreshed = env.run({ now: paceNow + 1, body, args: ["--refresh"] });
+  expect(goPool(refreshed.stdout).pace).toBe("on-pace");
+  const cached = env.run({ now: paceNow + 60_000 });
+  expect(goPool(cached.stdout).rows[0].resetsInMs).toBe(hour - 60_000);
+  expect(env.requests()).toHaveLength(2);
+});
+
 test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usage", (rolling) => {
   const env = fixture(true);
   env.writeKey(0o400);
@@ -229,16 +275,16 @@ test.each([0, 33])("maps the OpenCode Go quota windows at %i percent rolling usa
   } };
 
   const { stdout, stderr } = env.run({ body });
-  expect(goPool(stdout)).toEqual({
+  expect(goPool(stdout)).toMatchObject({
     ...pool,
     left: 58,
     usageIncomplete: false,
     nextResetAt: (rolling ? rollingReset : weeklyReset).getTime(),
     status: "usable",
     rows: [
-      { ...pool, limit: "5h", used: rolling, resetAt: rolling ? rollingReset.getTime() : null },
-      { ...pool, limit: "7d", used: 27, resetAt: weeklyReset.getTime() },
-      { ...pool, limit: "monthly", used: 42, resetAt: monthlyReset.getTime() },
+      { ...pool, limit: "5h", used: rolling / 100, resetAt: rolling ? rollingReset.getTime() : null },
+      { ...pool, limit: "7d", used: 0.27, resetAt: weeklyReset.getTime() },
+      { ...pool, limit: "monthly", used: 0.42, resetAt: monthlyReset.getTime() },
     ],
   });
   expect(stderr).toBe("");
@@ -264,9 +310,9 @@ test("treats a rate-limited window as exhausted even when reported usage is belo
     nextResetAt: rollingReset.getTime(),
     status: "blocked",
     rows: [
-      { limit: "5h", used: 100, resetAt: rollingReset.getTime() },
-      { limit: "7d", used: 87, resetAt: weeklyReset.getTime() },
-      { limit: "monthly", used: 42, resetAt: monthlyReset.getTime() },
+      { limit: "5h", used: 1, resetAt: rollingReset.getTime() },
+      { limit: "7d", used: 0.87, resetAt: weeklyReset.getTime() },
+      { limit: "monthly", used: 0.42, resetAt: monthlyReset.getTime() },
     ],
   });
 });
@@ -329,10 +375,10 @@ test("reads each Antigravity quota bucket from agy usage --json", () => {
 
   const { stdout } = env.run();
   const { rows } = agyUsage(stdout);
-  expect(rows).toEqual([
-    { ...agyPool, limit: "weekly", used: expect.closeTo(41), resetAt: reset.getTime() },
+  expect(rows).toMatchObject([
+    { ...agyPool, limit: "weekly", used: expect.closeTo(0.41), resetAt: reset.getTime() },
     { ...agyPool, limit: "1h", used: 0, resetAt: null },
-    { ...agyPool, limit: "daily", used: 100, resetAt: reset.getTime() },
+    { ...agyPool, limit: "daily", used: 1, resetAt: reset.getTime() },
   ]);
 });
 
@@ -344,7 +390,7 @@ test("keeps waiting for Antigravity while another quota source can finish", () =
   env.writeAgy(`/bin/sleep 11\n[ -s fetch.jsonl ] || exit 4\nprintf '%s\\n' '${response}'`);
 
   const { stdout } = env.run();
-  expect(agyUsage(stdout).rows).toEqual([{ ...agyPool, limit: "weekly", used: 50, resetAt: null }]);
+  expect(agyUsage(stdout).rows).toMatchObject([{ ...agyPool, limit: "weekly", used: 0.5, resetAt: null }]);
   expect(env.requests()).toHaveLength(1);
 }, 15_000);
 
