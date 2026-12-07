@@ -281,11 +281,22 @@ function checkLink(link: string, target: string) {
   if (fs.readlinkSync(link) !== target) throw new Error(`Unexpected target for ${link}; expected ${target}`);
 }
 
+// The ChatGPT desktop app bundles its own codex, which links the same helpers into
+// whichever Codex home it runs with, and leftovers can survive a killed session.
+// Fixed on purpose: no setting or environment variable may widen this exception.
+const chatgptCodex = "/usr/lib/chatgpt/resources/codex";
+
+// Root ownership means the system packaged it, and the user cannot rewrite it.
+function isPackagedExecutable(file: string): boolean {
+  const stat = fs.lstatSync(file, { throwIfNoEntry: false });
+  return Boolean(stat?.isFile() && stat.uid === 0 && (stat.mode & 0o111) !== 0);
+}
+
 function codexExecutableAlias(entry: string, folder: string, resolved: string, executable: string): boolean {
   // Codex creates these aliases for its own sandbox and patch helpers.
   return /^tmp\/arg0-linux\/codex-arg0[A-Za-z0-9]+\/(?:apply_patch|applypatch|codex-linux-sandbox)$/.test(
     path.relative(folder, entry),
-  ) && resolved === executable;
+  ) && (resolved === executable || (resolved === chatgptCodex && isPackagedExecutable(resolved)));
 }
 
 function checkPrivateLinks(directory: string, folder: string, codexExecutable?: string) {

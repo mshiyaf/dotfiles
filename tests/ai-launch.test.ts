@@ -461,6 +461,95 @@ describe("ai-launch", () => {
     expect(result.stderr.toString()).toContain(`Link leaves the account folder: ${alias}`);
   });
 
+  const helpers = ["apply_patch", "applypatch", "codex-linux-sandbox"];
+  const bundledCodex = "/usr/lib/chatgpt/resources/codex";
+  // Tests cannot create root-owned files, so system files stand in for the packaged binary.
+  const rootExecutable = fs.realpathSync("/usr/bin/true");
+
+  // The launcher has no setting for the bundled path, so tests run a copy with the constant replaced.
+  function bundledFixture(bundled?: string) {
+    const codex = fixture("codex");
+    expect(codex.run().exitCode).toBe(1);
+    codex.login();
+    const aliases = path.join(codex.profile, "tmp/arg0-linux/codex-arg0test");
+    fs.mkdirSync(aliases, { recursive: true });
+    let launcher = script;
+    if (bundled) {
+      const source = fs.readFileSync(script, "utf8");
+      expect(source.split(`"${bundledCodex}"`)).toHaveLength(2);
+      launcher = path.join(codex.home, "ai-launch-copy.ts");
+      fs.writeFileSync(launcher, source.replace(`"${bundledCodex}"`, () => JSON.stringify(bundled)));
+    }
+    const launch = () => codex.spawn([process.execPath, launcher, "codex", "work"]);
+    return { ...codex, aliases, launch };
+  }
+
+  function expectRefused(launch: ReturnType<typeof bundledFixture>["launch"], link: string) {
+    const result = launch();
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain(`Link leaves the account folder: ${link}`);
+  }
+
+  test("accepts Codex helper links to the bundled and the PATH codex side by side", () => {
+    const { aliases, bin, profile, launch } = bundledFixture(rootExecutable);
+    const pathAliases = path.join(profile, "tmp/arg0-linux/codex-arg0other");
+    fs.mkdirSync(pathAliases);
+    for (const name of helpers) {
+      fs.symlinkSync(rootExecutable, path.join(aliases, name));
+      fs.symlinkSync(path.join(bin, "codex"), path.join(pathAliases, name));
+    }
+    const result = launch();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+
+  test.skipIf(!fs.existsSync(bundledCodex))("accepts helper links to the installed ChatGPT app's codex", () => {
+    const { aliases, launch } = bundledFixture();
+    for (const name of helpers) fs.symlinkSync(bundledCodex, path.join(aliases, name));
+    const result = launch();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+
+  test.each([
+    "tmp/arg0-linux/codex-arg0test/codex",
+    "tmp/arg0-linux/codex-arg0test/nested/apply_patch",
+    "tmp/arg0-linux/other/apply_patch",
+    "tmp/apply_patch",
+  ])("refuses a link to the bundled codex at %s", (name) => {
+    const { profile, launch } = bundledFixture(rootExecutable);
+    const link = path.join(profile, name);
+    fs.mkdirSync(path.dirname(link), { recursive: true });
+    fs.symlinkSync(rootExecutable, link);
+    expectRefused(launch, link);
+  });
+
+  test("refuses a helper link to any other root-owned executable", () => {
+    const { aliases, launch } = bundledFixture(rootExecutable);
+    const link = path.join(aliases, "apply_patch");
+    fs.symlinkSync(fs.realpathSync("/usr/bin/env"), link);
+    expectRefused(launch, link);
+  });
+
+  test.each([
+    ["owned by the user", 0o700],
+    ["owned by the user and read-only", 0o500],
+  ])("refuses a bundled codex that is %s", (_, mode) => {
+    const home = temporaryHome();
+    const bundled = path.join(fs.realpathSync(home), "codex");
+    fs.writeFileSync(bundled, "#!/bin/sh\n", { mode });
+    const { aliases, launch } = bundledFixture(bundled);
+    const link = path.join(aliases, "apply_patch");
+    fs.symlinkSync(bundled, link);
+    expectRefused(launch, link);
+  });
+
+  test("refuses a root-owned bundled codex that is not executable", () => {
+    const bundled = fs.realpathSync("/etc/passwd");
+    const { aliases, launch } = bundledFixture(bundled);
+    const link = path.join(aliases, "apply_patch");
+    fs.symlinkSync(bundled, link);
+    expectRefused(launch, link);
+  });
+
   test("prints a safe move command when a late default source conflicts with a real directory", () => {
     const { profile, toolHome, login, run } = fixture("claude");
     const defaultHooks = path.join(toolHome, "hooks");
