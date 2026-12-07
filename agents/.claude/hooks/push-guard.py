@@ -19,6 +19,10 @@ real subcommand, and strings handed to a shell (`bash -c`, eval, here-strings,
 an expansion ($x, ${x}, `...`, braces, globs) is unknown: it is matched against
 git and the shells as a wildcard, and any later word that starts a push denies.
 
+The command is also read a second way, by the guard's older logic (the legacy
+section below). A push found by either reading denies, so a change to the
+current reading can never allow what the older guard denied.
+
 Known limit: a push fed to a shell through a pipe (`echo 'git push' | sh`) is
 not seen, because only the shell's own arguments are scanned.
 """
@@ -558,7 +562,7 @@ def scan_string(text, depth=0):
     return False
 
 
-def is_push(value):
+def current_is_push(value):
     """value is a command string or an argv list."""
     if isinstance(value, str):
         return scan_string(value)
@@ -569,6 +573,275 @@ def is_push(value):
         # and a lone "git push" string some tools put in a one-element array.
         return len(value) == 1 and scan_string(value[0])
     raise GuardError("unrecognised command field type")
+
+
+# ---------------------------------------------------------------------------
+# Legacy reading: the checking logic of the guard before word adjacency was kept
+# (main at 2575aec), unchanged apart from the legacy_ prefix. It splits words at
+# characters such as $ and :, so it denies some commands the current reading
+# allows. Both readings run and either one denying (or failing) denies, so the
+# guard never allows what this older guard denied. Do not change this section;
+# it shares only helpers both readings use the same way (read_quoted,
+# decode_ansi_c, preprocess_sub, split_heredocs, unwrap, shell_command_strings).
+# ---------------------------------------------------------------------------
+
+
+def legacy_lex(text):
+    """Return a list of (is_operator, text) tokens."""
+    text = text.replace("\\\n", "")
+    lexer = shlex.shlex(text, posix=True, punctuation_chars=PUNCT)
+    lexer.whitespace = " \t\r"
+    lexer.commenters = ""
+    out = []
+    for token in lexer:
+        if token and all(c in PUNCT for c in token):
+            out.extend((True, atom) for atom in ATOMS.findall(token))
+        else:
+            out.append((False, token))
+    return out
+
+
+def legacy_segments(text):
+    """Split text into simple commands: (words, here_string_bodies)."""
+    tokens = legacy_lex(text)
+    result = []
+    words, heres = [], []
+
+    def end():
+        nonlocal words, heres
+        if words or heres:
+            result.append((words, heres))
+        words, heres = [], []
+
+    i = 0
+    while i < len(tokens):
+        is_op, token = tokens[i]
+        if is_op and token in REDIRECTS:
+            if words and words[-1].isdigit() and i > 0 and not tokens[i - 1][0]:
+                words.pop()  # fd number of `2>`, `2>&1`
+            if i + 1 < len(tokens) and not tokens[i + 1][0]:
+                if token == "<<<":
+                    heres.append(tokens[i + 1][1])
+                i += 2
+            else:
+                i += 1
+            continue
+        if is_op:
+            end()
+        else:
+            words.append(token)
+        i += 1
+    end()
+    return result
+
+
+def legacy_preprocess(text):
+    """Return (text with $'...' decoded and $"..." unwrapped, substitution bodies).
+
+    Substitutions ($(...) and backticks) are not looked for inside single quotes.
+    """
+    out, subs, i, n = [], [], 0, len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            out.append(text[i : i + 2])
+            i += 2
+        elif c == "'":
+            j = read_quoted(text, i, "'")
+            out.append(text[i:j])
+            i = j
+        elif c == "$" and text[i + 1 : i + 2] == "'":
+            j = read_quoted(text, i + 1, "'")
+            # Decode escapes, then re-quote safely.
+            decoded = decode_ansi_c(text[i + 2 : j - 1])
+            out.append("'" + decoded.replace("'", "'\\''") + "'")
+            i = j
+        elif c == "$" and text[i + 1 : i + 2] == '"':
+            i += 1  # locale string: drop the $, keep the double-quoted part
+        elif c == "$" and text[i + 1 : i + 2] == "(":
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text[j] == "'":
+                    j = read_quoted(text, j, "'")
+                    continue
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            subs.append(text[i + 2 : j - 1 if depth == 0 else j])
+            out.append(text[i:j])
+            i = j
+        elif c == "`":
+            j = text.find("`", i + 1)
+            j = n if j < 0 else j
+            subs.append(text[i + 1 : j])
+            out.append(text[i : j + 1])
+            i = j + 1
+        elif c == '"':
+            # Copy a double-quoted section, still looking for substitutions inside it.
+            j = i + 1
+            out.append('"')
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    out.append(text[j : j + 2])
+                    j += 2
+                elif text.startswith("$(", j) or text[j] == "`":
+                    inner_text, inner_subs, used = preprocess_sub(text, j)
+                    subs += inner_subs
+                    out.append(text[j : j + used])
+                    j += used
+                else:
+                    out.append(text[j])
+                    j += 1
+            out.append('"')
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out), subs
+
+
+def legacy_feeds_shell(prefix):
+    """True if the last simple command in prefix is a shell reading its script from stdin."""
+    try:
+        segs = legacy_segments(prefix)
+    except ValueError:
+        # The heredoc sits inside an open quote or substitution, such as "$(cat <<'EOF'.
+        # Look only at what follows the innermost opener; if that still fails, scan the body.
+        tail = re.split(r"\$\(|`|\(", prefix)[-1]
+        try:
+            segs = legacy_segments(tail)
+        except ValueError:
+            return True
+    if not segs:
+        return False
+    words = list(segs[-1][0])
+    while words:
+        if ASSIGN.match(words[0]) or words[0] in KEYWORDS:
+            words = words[1:]
+            continue
+        rest, more = unwrap(os.path.basename(words[0]), words[1:])
+        if rest is None:
+            break
+        words = rest
+    return bool(words) and os.path.basename(words[0]) in SHELLS and not shell_command_strings(words[1:])
+
+
+def legacy_git_is_push(args, depth):
+    aliases = {}
+    i = 0
+    while i < len(args):
+        a = args[i]
+        if not a.startswith("-") or a == "-":
+            break
+        name = a.split("=", 1)[0]
+        if a == "--exec-path":
+            # Ambiguous: a flag, or (per older docs) a spaced value. Check both readings.
+            return legacy_git_is_push(args[i + 1 :], depth) or legacy_git_is_push(args[i + 2 :], depth)
+        if "=" not in a and (a in GIT_VALUE_OPTS or name in GIT_VALUE_OPTS):
+            if a == "-c" and i + 1 < len(args) and args[i + 1].startswith("alias."):
+                key, _, value = args[i + 1][6:].partition("=")
+                aliases[key] = value
+            i += 2
+        else:
+            if name == "--config-env" and a.split("=", 1)[1:2] and a.split("=", 1)[1].startswith("alias."):
+                aliases[a.split("=", 1)[1][6:].split("=")[0]] = "push"
+            i += 1
+    if i >= len(args):
+        return False
+    sub = args[i]
+    for _ in range(5):
+        if sub not in aliases:
+            break
+        value = aliases[sub]
+        if value.startswith("!"):
+            return legacy_scan_string(value[1:], depth + 1)
+        words = shlex.split(value)
+        sub = words[0] if words else ""
+    return sub == "push"
+
+
+def legacy_scan_words(words, heres, depth):
+    if depth > MAX_DEPTH:
+        raise GuardError("nesting too deep")
+    words = list(words)
+    extra = []
+    while words:
+        if ASSIGN.match(words[0]) or words[0] in KEYWORDS:
+            words = words[1:]
+            continue
+        rest, more = unwrap(os.path.basename(words[0]), words[1:])
+        if rest is None:
+            break
+        # env -S "a b" c: the split string is the start of the command, the rest its arguments.
+        extra += [m + " " + " ".join(shlex.quote(w) for w in rest) for m in more]
+        words = rest
+    for text in extra:
+        if legacy_scan_string(text, depth + 1):
+            return True
+    if not words:
+        return False
+    prog, args = os.path.basename(words[0]), words[1:]
+    if prog == "git-push":
+        return True
+    if prog == "git":
+        return legacy_git_is_push(args, depth)
+    if prog in SHELLS:
+        for text in shell_command_strings(args) + heres:
+            if legacy_scan_string(text, depth + 1):
+                return True
+        return False
+    if prog == "eval":
+        return legacy_scan_string(" ".join(args), depth + 1)
+    if prog == "su":
+        for k, a in enumerate(args):
+            if a in ("-c", "--command") and k + 1 < len(args) and legacy_scan_string(args[k + 1], depth + 1):
+                return True
+        return False
+    if prog == "find":
+        for k, a in enumerate(args):
+            if a in ("-exec", "-execdir", "-ok", "-okdir") and legacy_scan_words(args[k + 1 :], [], depth + 1):
+                return True
+    return False
+
+
+def legacy_scan_string(text, depth=0):
+    if depth > MAX_DEPTH:
+        raise GuardError("nesting too deep")
+    text, bodies = split_heredocs(text)
+    for prefix, body in bodies:
+        # A heredoc fed to a shell is a script; anything else is data and never scanned.
+        if legacy_feeds_shell(prefix) and legacy_scan_string(body, depth + 1):
+            return True
+    text, subs = legacy_preprocess(text)
+    for inner in subs:
+        if legacy_scan_string(inner, depth + 1):
+            return True
+    for words, heres in legacy_segments(text):
+        if legacy_scan_words(words, heres, depth):
+            return True
+    return False
+
+
+def legacy_is_push(value):
+    """value is a command string or an argv list."""
+    if isinstance(value, str):
+        return legacy_scan_string(value)
+    if isinstance(value, list) and all(isinstance(v, str) for v in value):
+        if legacy_scan_words(value, [], 0):
+            return True
+        # An argv array is the command itself, but still look inside substitutions
+        # and a lone "git push" string some tools put in a one-element array.
+        return len(value) == 1 and legacy_scan_string(value[0])
+    raise GuardError("unrecognised command field type")
+
+
+# ---------------------------------------------------------------------------
+# End of the legacy reading.
+# ---------------------------------------------------------------------------
+
+
+def is_push(value):
+    """True if either reading finds a push. An error in either one propagates (fail closed)."""
+    return legacy_is_push(value) or current_is_push(value)
 
 
 def payload_commands(payload):

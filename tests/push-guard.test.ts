@@ -119,6 +119,9 @@ export const deepPushCommands = [
   "git -C $(echo) git push",
   "git -C $x git push",
   "git --git-dir ${x} d push",
+  // The older guard's reading denies these; the guard keeps it as a second reading.
+  'A=$(echo ")") git push',
+  "stdbuf -oL $(true) git push",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -151,6 +154,94 @@ export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log
 
 // Safe because the text is only quoted; hooks that match the whole command string may differ.
 export const quotedPushText = ["echo git push", "printf '%s\\n' 'git push origin main'"];
+
+// Every exact case from the push guard reviews, for the check against the older guard.
+const reviewCases = [
+  "x=' origin '; git push${x}HEAD",
+  "unset x; git -c alias.publish=push publish$x",
+  "env -S 'git push' {origin,HEAD}",
+  "unset x y; $x git${y} push",
+  "A=$(printf x)suffix git push",
+  'A=$(echo ")") git push',
+  "stdbuf -oL $(true) git push",
+  "x='push origin '; git ${x}HEAD",
+  "x=' push '; git -C .${x}origin",
+  "git [pP]ush",
+  "cat <<-true\n\\\n\ttrue\ngit push\ntrue",
+  'echo "$(case x in x) git push;; esac)" # don\'t',
+  "cat <<E\n$(git push)\nE",
+  "echo `date",
+  'echo "$(case x in y) : esac;; x) git push;; esac)" # don\'t',
+  "cat <<E\n$\\\n(git push)\nE",
+  'cat <<"E\\$" # don\'t\nE$\ngit push',
+  "echo `date # \\` ",
+  "setopt extendedglob; git push[0-9]#",
+  "bash -i -c 'shopt -u interactive_comments\n: # git push'",
+  "g$'it\\0\\'x' push",
+  "echo $(echo $'it\\'s'",
+  "PATH=/usr/bin:$PATH git push",
+  "$x git push",
+  "env PATH=$PATH git push",
+  "FOO=1 git push",
+  "FOO=a:b git push origin main",
+  "ls && FOO=a,b git push",
+  "${x:- }git push",
+  "repeat 1 git push",
+  "=git push",
+  "echo 'git push' | sh",
+  "git \"$x\" git${y} $(echo) git-push",
+  "bash $(echo) git push",
+  ". $(echo) git push",
+  "git -C $(echo) git push",
+  "git push:x",
+  "git-push!",
+  "git push%",
+  "{git,push}",
+  "git push$x",
+];
+
+// The guard as it was on main before word adjacency was kept (2575aec). The current guard
+// must deny every command it denied.
+const mainGuardRev = "2575aec4fb03a13527ee0c3fffe3d6d57f10ff29";
+
+function compareWithMainGuard(commands: string[]) {
+  const fs = require("node:fs");
+  const dir = fs.mkdtempSync(resolve(require("node:os").tmpdir(), "push-guard-main-"));
+  try {
+    const shown = Bun.spawnSync(["git", "-C", repo, "show", `${mainGuardRev}:agents/.claude/hooks/push-guard.py`]);
+    expect(shown.exitCode).toBe(0);
+    fs.writeFileSync(resolve(dir, "main_guard.py"), shown.stdout);
+    const harness = `
+import importlib.util, json, sys
+def load(name, path):
+    spec = importlib.util.spec_from_file_location(name, path)
+    mod = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(mod)
+    return mod
+def denies(fn, value):
+    try:
+        return bool(fn(value))
+    except Exception:
+        return True
+main, cur = load("main_guard", sys.argv[1]), load("cur_guard", sys.argv[2])
+out = {"allowed": [], "legacy_differs": []}
+for c in json.load(sys.stdin):
+    m = denies(main.is_push, c)
+    if m and not denies(cur.is_push, c):
+        out["allowed"].append(c)
+    if hasattr(cur, "legacy_is_push") and m != denies(cur.legacy_is_push, c):
+        out["legacy_differs"].append(c)
+print(json.dumps(out))
+`;
+    const proc = Bun.spawnSync(["python3", "-I", "-B", "-c", harness, resolve(dir, "main_guard.py"), resolve(repo, "agents/.claude/hooks/push-guard.py")], {
+      stdin: new TextEncoder().encode(JSON.stringify(commands)),
+    });
+    expect(proc.stderr.toString()).toBe("");
+    return JSON.parse(proc.stdout.toString());
+  } finally {
+    fs.rmSync(dir, { recursive: true, force: true });
+  }
+}
 
 function runHook(script: string, command: string, env: Record<string, string> = {}) {
   const proc = Bun.spawnSync([resolve(repo, script)], {
@@ -194,6 +285,20 @@ describe("Claude Code push guard hook", () => {
     expect(settings.permissions.ask).toContain("Bash(git push*)");
     const entry = settings.hooks.PreToolUse.find((h: any) => h.matcher === "Bash");
     expect(entry.hooks[0].command).toContain("hooks/push-guard.sh");
+  });
+});
+
+describe("push guard against the older guard on main", () => {
+  const all = [...pushCommands, ...deepPushCommands, ...dataPushText, ...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...reviewCases];
+  // Each case also with common prefixes and suffixes, so the set covers more shapes.
+  const cases = [...new Set(all.flatMap((c) => [c, `ls; ${c}`, `${c} 2>&1`, `bash -c ${JSON.stringify(c)}`, `$x ${c}`, `A=$B ${c}`]))];
+
+  test("never allows a command the older guard denies", () => {
+    expect(compareWithMainGuard(cases).allowed).toEqual([]);
+  });
+
+  test("the legacy reading decides exactly as the older guard", () => {
+    expect(compareWithMainGuard(cases).legacy_differs).toEqual([]);
   });
 });
 
