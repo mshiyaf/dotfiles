@@ -116,6 +116,30 @@ test("a background terminal that died does not fill the tab limit", async () => 
   }
 });
 
+test("a saved tab still holds its slot while the terminal list lags", async () => {
+  const first = deferred();
+  const second = deferred();
+  const mod = await setup(tabState(11), [first.promise, second.promise]);
+  // terminals() keeps listing only the original eleven after the new tab is saved.
+  const listed = mod.stored.tabs.map((tab) => tab.address);
+  mod.terminals.mockImplementation(() => listed.map((address) => ({ address, state: "live" })));
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+    first.resolve(launched("t701"));
+    await mod.pending[0];
+    expect(mod.stored.tabs).toHaveLength(12);
+
+    // The new tab is not in terminals() yet, but it still fills the last slot.
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+  } finally {
+    mod.restore();
+  }
+});
+
 test("a launch without an address saves nothing and reports an error", async () => {
   const start = deferred();
   const mod = await setup(tabState(1), [start.promise]);

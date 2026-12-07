@@ -44,8 +44,11 @@ async function startTerminal() {
 // Tabs whose terminal is still running. Shared with the limit check so a shell that died
 // while the window stood open does not hold a slot.
 function liveTabs() {
-  const alive = new Set(terminals().filter((t) => t.state === "live").map((t) => t.address));
-  return state().tabs.filter((tab) => alive.has(tab.address)).length;
+  const states = new Map(terminals().map((t) => [t.address, t.state]));
+  return state().tabs.filter((tab) => {
+    const known = states.get(tab.address);
+    return known === undefined || known === "live";
+  }).length;
 }
 
 async function launchTab() {
