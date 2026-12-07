@@ -258,6 +258,56 @@ async function commandCodeRows(): Promise<Row[]> {
   }
 }
 
+async function openCodeGoRows(): Promise<Row[]> {
+  const pool = { agent: "OpenCode Go", account: "default", pool: "default" };
+  const unavailable = (note: string): Row[] => [{ ...pool, limit: "-", used: null, resetAt: null, note }];
+  const config = process.env.XDG_CONFIG_HOME || path.join(home, ".config");
+  const file = path.join(config, "ai-usage", "opencode-go.key");
+  let key: string;
+  try {
+    const fd = fs.openSync(file, fs.constants.O_RDONLY | fs.constants.O_NONBLOCK);
+    try {
+      const stat = fs.fstatSync(fd);
+      if (!stat.isFile()) return unavailable("key path must be a regular file");
+      if ((stat.mode & 0o777) & ~0o600) {
+        const note = "key file must have mode 600 or stricter";
+        console.warn(`ai-usage: ${pool.agent} ${note}`);
+        return unavailable(note);
+      }
+      key = fs.readFileSync(fd, "utf8").split("\n", 1)[0]!.trim();
+    } finally {
+      fs.closeSync(fd);
+    }
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code === "ENOENT") return unavailable("not logged in");
+    const note = "could not read key file";
+    console.warn(`ai-usage: ${pool.agent} ${note}`);
+    return unavailable(note);
+  }
+  if (!key) return unavailable("not logged in");
+
+  try {
+    const response = await fetch("https://opencode.ai/inference/go/v1/usage", {
+      headers: { Authorization: `Bearer ${key}`, accept: "application/json" },
+      redirect: "error",
+      signal: AbortSignal.timeout(timeoutMs),
+    });
+    if (!response.ok) return unavailable(`HTTP ${response.status}`);
+
+    const data = await response.json();
+    const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
+    const rows = windows.map(([window, limit]) => {
+      const quota = data?.usage?.[window];
+      const used = typeof quota?.percent === "number" ? percent(quota.percent) : null;
+      const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
+      return { ...pool, limit, used, resetAt };
+    });
+    return rows.some((row) => row.used !== null) ? rows : unavailable("no usage returned");
+  } catch {
+    return unavailable("usage request failed");
+  }
+}
+
 async function ampRows(): Promise<Row[]> {
   try {
     const output = execFileSync("amp", ["usage"], { encoding: "utf8", timeout: timeoutMs });
@@ -481,7 +531,9 @@ async function main() {
     console.log("Usage: ai-usage [--json]\n\nShow quota use for installed coding agents, ranked by which pool to spend first.");
     return;
   }
-  const rows = (await Promise.all([codexRows(), claudeRows(), commandCodeRows(), ampRows(), Promise.resolve(antigravityRows())])).flat();
+  const rows = (await Promise.all([
+    codexRows(), claudeRows(), commandCodeRows(), openCodeGoRows(), ampRows(), Promise.resolve(antigravityRows()),
+  ])).flat();
   const pools = buildPools(rows);
   if (args.has("--json")) console.log(JSON.stringify(pools.map(({ rows: poolRows, ...pool }) => ({ ...pool, rows: poolRows })), null, 2));
   else console.log(`${suggestion(pools)}\n\n${render(pools)}`);

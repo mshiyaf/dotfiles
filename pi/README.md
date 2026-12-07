@@ -24,6 +24,27 @@ Pi includes `opencode-go` and discovers `~/.agents/skills/` directly.
 Worktrees under your home directory also inherit `~/AGENTS.md`.
 Pi stores its user settings, credentials, and sessions locally in `~/.pi/agent/` by default.
 
+### OpenCode Go usage
+
+Create a dedicated personal API key in your OpenCode Go workspace for `ai-usage`.
+Run this block and paste the key at the hidden prompt.
+
+```sh
+bash -c '
+  set -e -C
+  dir="${XDG_CONFIG_HOME:-$HOME/.config}/ai-usage"
+  install -d -m 700 "$dir"
+  umask 077
+  IFS= read -rs -p "OpenCode Go API key: " key
+  printf "\n"
+  printf "%s\n" "$key" > "$dir/opencode-go.key"
+  ls -l "$dir/opencode-go.key"
+'
+```
+
+Check that the file shows `-rw-------`.
+`ai-usage --json` and the space board show the 5-hour, weekly, and monthly quota windows once the key is saved.
+
 ## Launch a worker
 
 The `implementer-pi` template launches Pi interactively with Kimi K3.1 Pro and high thinking.

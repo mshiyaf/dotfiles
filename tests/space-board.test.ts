@@ -361,6 +361,19 @@ detached
     expect(amp.tooltip).toContain("620 h");
   });
 
+  test.each(["7d", "monthly"])("shows the OpenCode Go %s binding window", (limit) => {
+    const [go] = data.parsePools(JSON.stringify([{
+      agent: "OpenCode Go", account: "default", pool: "default", left: 27, rows: [
+        { limit: "5h", used: 0, resetAt: null },
+        { limit: "7d", used: limit === "7d" ? 73 : 32, resetAt: null },
+        { limit: "monthly", used: limit === "monthly" ? 73 : 32, resetAt: null },
+      ],
+    }]));
+
+    expect(go).toMatchObject({ label: "OpenCode Go", used: 73, value: `27% left · ${limit}` });
+    expect(go.tooltip).toContain("5h: 100% left, reset unknown");
+  });
+
   test("reserves the same fixed value width for every quota bar", async () => {
     const box = {
       gap() { return this; }, items_center() { return this; }, py() { return this; },

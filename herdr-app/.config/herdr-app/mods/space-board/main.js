@@ -188,7 +188,7 @@ export function parseWorktrees(porcelain, mainPath) {
 
 const QUOTA_LABELS = [
   "Claude Work", "Claude Personal", "Codex Work", "Codex Personal",
-  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Command Code",
+  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Command Code", "OpenCode Go",
 ];
 const AGY_QUOTA = { label: "agy", used: null, value: "not read" };
 
@@ -197,6 +197,7 @@ function poolLabel({ agent, account, pool }) {
     return { orbs: "Amp orbs", agent: "Amp agent", credits: "Amp credits", daily: "Amp Free", default: "Amp" }[pool ?? "default"];
   }
   if (agent === "CommandCode") return "Command Code";
+  if (agent === "OpenCode Go") return "OpenCode Go";
   if (agent === "Claude" || agent === "Codex") {
     if (account === "work") return `${agent} Work`;
     if (account === "personal") return `${agent} Personal`;

@@ -50,7 +50,7 @@ When you are a space's coordinator (one Claude per Herdr space), these are the u
   A pool is ahead of pace when its used share of a window is larger than the share of that window already elapsed, or when its 5-hour window is above 80%.
   Then use the role's backup instead, and keep the default once it is back on pace:
   bulk work `implementer-pi` (Kimi) -> Codex Work -> `implementer-claude` -> `implementer-cmd`; hard work Claude <-> Codex; one-shot text DeepSeek -> GLM-5.3 on Go.
-  `ai-usage` cannot read OpenCode Go; ask the user for the Console's 5-hour, weekly and monthly percentages when Go use is heavy.
+  Use `ai-usage --json` for OpenCode Go's 5-hour, weekly and monthly percentages after the user configures the dedicated key documented in `pi/README.md`.
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
   Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.
   Use `implementer-claude` for Claude Work, or launch an explicit account with `hc run --bg --cwd <worktree> ai-launch claude work` or `hc run --bg --cwd <worktree> ai-launch codex work --yolo --no-daemon`.
