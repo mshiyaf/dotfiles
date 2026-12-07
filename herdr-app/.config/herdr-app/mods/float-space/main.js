@@ -41,8 +41,9 @@ async function startTerminal() {
   return address;
 }
 
-// Tabs whose terminal is still running. Shared with the limit check so a shell that died
-// while the window stood open does not hold a slot.
+// Tabs that still hold a slot, for the limit check. A saved tab counts until terminals()
+// reports it dead, so a shell that died while the window stood open frees its slot while a
+// tab the terminal list has not caught up with is not missed.
 function liveTabs() {
   const states = new Map(terminals().map((t) => [t.address, t.state]));
   return state().tabs.filter((tab) => {
