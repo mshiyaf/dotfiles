@@ -394,7 +394,7 @@
                       "id": "strip",
                       "type": "block",
                       "size": {
-                        "px": 150
+                        "px": 32
                       },
                       "hidden": true,
                       "content": {

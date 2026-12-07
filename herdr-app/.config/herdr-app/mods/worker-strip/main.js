@@ -6,6 +6,9 @@ const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
 const WORKTREE_TTL = 10_000;
 const PREVIEW_LINES = 6;
+// Keep the compact size in step with the initial strip size in the Workspace layout.
+const COMPACT_HEIGHT = 32;
+const PREVIEW_HEIGHT = 150;
 // Read more than we show, so blank screen lines can be dropped and six real ones remain.
 const READ_LINES = PREVIEW_LINES * 2;
 
@@ -201,12 +204,27 @@ export async function loadPreview(exec, address) {
   return { lines: output === null ? [] : previewLines(output), error: errors.length > 0 };
 }
 
+function findShownStrip(node) {
+  if (!node || node.hidden) return null;
+  if (node.id === "strip") return node;
+  for (const child of node.children ?? []) {
+    const strip = findShownStrip(child);
+    if (strip) return strip;
+  }
+  return null;
+}
+
 export function stripVisible(node, windowVisible) {
-  if (!windowVisible || !node || node.hidden) return false;
-  return node.id === "strip" || (node.children ?? []).some((child) => stripVisible(child, windowVisible));
+  return !!windowVisible && !!findShownStrip(node);
 }
 
 const visible = () => stripVisible(layout(), window()?.visible);
+
+function resizeStrip(workerCount) {
+  const strip = window()?.visible && findShownStrip(layout());
+  const px = workerCount ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
+  if (strip && strip.size?.px !== px) run("layout.resize", { id: strip.id, px });
+}
 
 export default class WorkerStrip extends View {
   init(_props, cx) {
@@ -258,7 +276,11 @@ export default class WorkerStrip extends View {
 
   refreshWorkers(cx) {
     const space = this.workerSpace;
-    if (!space || this.workerRequest) return;
+    if (!space) {
+      resizeStrip(0);
+      return;
+    }
+    if (this.workerRequest) return;
     const cwd = focused()?.cwd ?? this.cwd;
     const request = {};
     const isCurrent = () => this.workerRequest === request && visible() && focused()?.space === space
@@ -275,6 +297,7 @@ export default class WorkerStrip extends View {
         this.selectWorker(workers[index]?.address ?? null, cx);
         if (workers.length && index !== previousIndex) this.tabsScroll.scroll_to_item(index);
         this.workerError = errors.length > 0;
+        resizeStrip(workers.length);
         cx.notify();
       } finally {
         if (this.workerRequest === request) this.workerRequest = null;

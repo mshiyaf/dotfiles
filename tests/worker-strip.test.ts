@@ -24,7 +24,7 @@ test("toggles the hidden strip under the terminals and beside the board", () => 
     type: "column",
     children: [
       { id: "main", content: { tab: "active" } },
-      { id: "strip", hidden: true, size: { px: 150 }, content: { mod: "worker-strip" } },
+      { id: "strip", hidden: true, size: { px: 32 }, content: { mod: "worker-strip" } },
     ],
   });
   expect(sheet?.children?.at(-1)?.id).toBe("board");
@@ -47,6 +47,62 @@ test("polls only with the strip and window shown", async () => {
   expect(await strip.loadWorkers({ exec, space: "s1", isCurrent: () => visible }))
     .toEqual({ workers: [], errors: [] });
   expect(exec).toHaveBeenCalledTimes(1);
+});
+
+test("collapses an empty strip and restores the preview without overriding a hide", async () => {
+  const herdr = await import("herdr");
+  const block = { id: "strip", size: { px: 150 }, hidden: false };
+  let haveWorker = false;
+  let hideDuringPoll = false;
+  const worker = {
+    address: "t2", state: "live", agent: "codex", parent: "t1", labels: { "herdr.space": "s1" },
+  };
+  const run = spyOn(herdr, "run").mockImplementation((_, { px }) => {
+    block.size = { px };
+  });
+  const spies = [
+    run,
+    spyOn(herdr, "layout").mockReturnValue({ id: "root", children: [block] }),
+    spyOn(herdr, "window").mockReturnValue({ visible: true }),
+    spyOn(herdr, "focused").mockReturnValue({ space: "s1" }),
+    spyOn(herdr, "exec").mockImplementation(async (_, [command]) => {
+      if (command === "get") return ok(JSON.stringify(worker));
+      if (hideDuringPoll) block.hidden = true;
+      return ok(JSON.stringify({ terminals: haveWorker ? [worker] : [] }));
+    }),
+  ];
+  try {
+    const view = new strip.default();
+    Object.assign(view, { workerSpace: "s1", tabsScroll: { scroll_to_item() {} }, refreshPreview() {} });
+    const cx = { notify() {} };
+    const refresh = () => {
+      let pending: Promise<void> | undefined;
+      view.refreshWorkers({ spawn: (task: (cx: { notify(): void }) => Promise<void>) => { pending = task(cx); } });
+      return pending;
+    };
+
+    await refresh();
+    expect(run.mock.calls).toEqual([["layout.resize", { id: "strip", px: 32 }]]);
+    await refresh();
+    expect(run).toHaveBeenCalledTimes(1);
+
+    haveWorker = true;
+    hideDuringPoll = true;
+    await refresh();
+    expect(run).toHaveBeenCalledTimes(1);
+    expect(block.hidden).toBe(true);
+
+    block.hidden = false;
+    hideDuringPoll = false;
+    await refresh();
+    expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 150 });
+    haveWorker = false;
+    await refresh();
+    expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 32 });
+    expect(run).toHaveBeenCalledTimes(3);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
 });
 
 test("stopping cancels the timer and invalidates both requests", () => {
