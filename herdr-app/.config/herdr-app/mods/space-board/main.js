@@ -18,12 +18,6 @@ function parseJson(text) {
   }
 }
 
-export function quotaTone(usedPercent) {
-  if (usedPercent > 80) return "red";
-  if (usedPercent > 50) return "amber";
-  return "grey";
-}
-
 function readHcListing(json) {
   const listing = parseJson(json);
   if (!Array.isArray(listing?.terminals)) return null;
@@ -222,16 +216,18 @@ function quotaUnits({ rows, agent, pool }) {
 }
 
 const clampPercent = (value) => Math.max(0, Math.min(100, value));
-const percentLeft = (used) => `${Math.round(100 - clampPercent(used))}% left`;
+const percentLeft = (used) => `${Math.round(100 - clampPercent(used))}%`;
+const windowLabel = (limit) => limit === "weekly" ? "7d" : limit;
+const quotaTones = new Map([["empty", "red"], ["hot", "red"], ["ahead", "amber"], ["on-pace", "grey"]]);
 
 function quotaWindowDetail({ limit, used, resetAt }) {
-  const remaining = Number.isFinite(used) ? percentLeft(used) : "usage unavailable";
+  const remaining = Number.isFinite(used) ? `${percentLeft(used * 100)} left` : "usage unavailable";
   const reset = Number.isFinite(resetAt) && resetAt > 0
     ? `resets ${new Date(resetAt).toLocaleString()}` : "reset unknown";
   return `${limit}: ${remaining}, ${reset}`;
 }
 
-function readPools(json) {
+function readPools(json, now = Date.now()) {
   const pools = parseJson(json);
   if (!Array.isArray(pools)) return null;
   const rows = [];
@@ -241,21 +237,25 @@ function readPools(json) {
     // Amp's linked subscription names and account are private. Only show its own pools.
     const label = poolLabel(pool);
     if (typeof label !== "string") continue;
-    const windows = (Array.isArray(pool.rows) ? pool.rows : [])
-      .filter((row) => typeof row?.limit === "string" && row.limit && row.limit !== "-")
-      .map((row) => pool.agent === "Antigravity" && row.limit === "weekly" ? { ...row, limit: "7d" } : row);
-    let binding = null;
-    for (const window of windows) {
-      if (Number.isFinite(window.used) && (!binding || window.used > binding.used)) binding = window;
-    }
-    const used = binding ? clampPercent(binding.used)
+    const sourceRows = Array.isArray(pool.rows) ? pool.rows : [];
+    const binding = Number.isInteger(pool.binding) ? sourceRows[pool.binding] : null;
+    const windows = sourceRows.filter((row) => typeof row?.limit === "string" && row.limit && row.limit !== "-");
+    const used = Number.isFinite(binding?.used) ? clampPercent(binding.used * 100)
       : Number.isFinite(pool.left) ? 100 - clampPercent(pool.left) : null;
     const units = quotaUnits(pool);
-    const value = binding ? `${percentLeft(used)} · ${binding.limit}`
-      : units ?? (used === null ? "unavailable" : percentLeft(used));
-    const row = { label, used, value };
+    const value = binding && used !== null ? `${percentLeft(used)} left · ${windowLabel(binding.limit)}`
+      : units ?? (used === null ? "unavailable" : `${percentLeft(used)} left`);
+    const row = { label, used, value, tone: quotaTones.get(pool.pace) ?? "dim" };
+    if (Number.isFinite(binding?.elapsed)) row.elapsed = binding.elapsed;
+    const detail = windows.filter((window) => window !== binding).map(({ limit, used }) => {
+      const short = limit === "monthly" ? "mo" : windowLabel(limit);
+      return `${short} ${Number.isFinite(used) ? percentLeft(used * 100) : "unavailable"}`;
+    });
+    const stale = sourceRows.find((window) => window?.stale && Number.isFinite(window.fetchedAt));
+    if (stale) detail.push(`cached ${Math.max(0, Math.floor((now - stale.fetchedAt) / 60_000))}m`);
+    if (detail.length) row.detail = detail.join(" · ");
     if (windows.length) {
-      const details = windows.map(quotaWindowDetail);
+      const details = windows.map((window) => quotaWindowDetail({ ...window, limit: windowLabel(window.limit) }));
       if (binding && units) details.push(units);
       row.tooltip = details.join("\n");
     }
@@ -283,8 +283,8 @@ export function itemTitle(text) {
   return plain.split(/(?<=[.;])\s/)[0].replace(/[.;]$/, "").trim();
 }
 
-export function parsePools(json) {
-  return readPools(json) ?? [];
+export function parsePools(json, now) {
+  return readPools(json, now) ?? [];
 }
 
 const COMMAND_TIMEOUT = 2500;
@@ -636,7 +636,7 @@ export async function loadMachine({ exec }) {
 
 // ---- View ----
 
-// ai-usage reads logins, so it runs at most once per 5 minutes however often the board opens.
+// Poll the shared ai-usage snapshot at most once per five minutes while the board is visible.
 // Module scope: the last attempt outlives a hide and restore (and a reopened board).
 const QUOTA_TTL = 300000;
 const MERGED_ROW_LIMIT = 5;
@@ -1036,22 +1036,28 @@ export default class SpaceBoard extends View {
       .child(this.note(t, state, t.muted).flex_none());
   }
 
-  bar(t, pct, tone) {
-    const color = tone === "red" ? t.blocked : tone === "amber" ? t.working : t.muted;
-    return div().h(4).w_full().rounded(2).bg(t.raised).child(div().h(4).rounded(2).bg(color).w(`${Math.max(0, Math.min(100, pct))}%`));
+  bar(t, pct, tone, elapsed) {
+    const color = tone === "red" ? t.blocked : tone === "amber" ? t.working : tone === "dim" ? t.dim : t.muted;
+    return div().relative().h(4).w_full().rounded(2).bg(t.raised)
+      .child(div().h(4).rounded(2).bg(color).w(`${clampPercent(pct)}%`))
+      .when(Number.isFinite(elapsed), (bar) => {
+        const mark = div().absolute().top(-1).w(1).h(6).bg(t.foreground);
+        return bar.child(elapsed >= 1 ? mark.right(0) : mark.left(`${clampPercent(elapsed * 100)}%`));
+      });
   }
 
   poolRow(t, pool, index) {
-    return this.barRow(t, pool.label, pool.used ?? 0, pool.value, quotaTone(pool.used), {
-      tooltip: pool.tooltip, id: `quota-pool-${index}`, valueWidth: 112,
+    const row = this.barRow(t, pool.label, pool.used ?? 0, pool.value, pool.tone, {
+      tooltip: pool.tooltip, id: `quota-pool-${index}`, valueWidth: 112, elapsed: pool.elapsed,
     });
+    return pool.detail ? v_flex().child(row).child(this.note(t, pool.detail).text_right()) : row;
   }
 
-  barRow(t, label, pct, value, tone = "grey", { tooltip, id, valueWidth = 80 } = {}) {
+  barRow(t, label, pct, value, tone = "grey", { tooltip, id, valueWidth = 80, elapsed } = {}) {
     return h_flex().gap(10).items_center().py(2.5)
       .when(tooltip, (row) => row.id(id).tooltip(tooltip))
       .child(div().w(96).flex_none().truncate().child(label))
-      .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone)))
+      .child(div().flex_1().min_w(0).child(this.bar(t, pct, tone, elapsed)))
       .child(this.note(t, value, t.muted).w(valueWidth).flex_none().text_right());
   }
 

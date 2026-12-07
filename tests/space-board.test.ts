@@ -147,12 +147,6 @@ test.each([
 });
 
 describe("space board worker and resource parsers", () => {
-  test("changes quota tone only past the thresholds", () => {
-    expect([null, 0, 50, 50.1, 80, 80.1, 100].map(data.quotaTone)).toEqual([
-      "grey", "grey", "grey", "amber", "amber", "red", "red",
-    ]);
-  });
-
   test("parses live terminals from the hc listing", () => {
     const worker = { address: "t7", agent: "claude-code", status: "working", where: "dotfiles / 1", cwd: "/home/dev/dotfiles" };
     const listing = { hidden_finished: 1, terminals: [
@@ -385,11 +379,11 @@ detached
       { agent: "CommandCode", account: "fake-user", pool: "default", rows: [{ note: "$96.00 credits" }], left: 96 },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
-      { label: "Claude Work", used: 82, value: "18% left" },
-      { label: "Claude Personal", used: 39, value: "61% left" },
-      { label: "Codex Work", used: 18, value: "82% left" },
-      { label: "Amp orbs", used: 17, value: "620 h" },
-      { label: "Command Code", used: 4, value: "$96" },
+      { label: "Claude Work", used: 82, value: "18% left", tone: "dim" },
+      { label: "Claude Personal", used: 39, value: "61% left", tone: "dim" },
+      { label: "Codex Work", used: 18, value: "82% left", tone: "dim" },
+      { label: "Amp orbs", used: 17, value: "620 h", tone: "dim" },
+      { label: "Command Code", used: 4, value: "$96", tone: "dim" },
     ]);
     expect(data.parsePools("invalid JSON")).toEqual([]);
   });
@@ -398,16 +392,16 @@ detached
     const reset5h = Date.parse("2026-12-07T12:00:00Z");
     const reset7d = Date.parse("2026-12-11T14:00:00Z");
     const pools = [
-      { agent: "Claude", account: "work", left: 88, rows: [
-        { limit: "5h", used: 12, resetAt: reset5h },
-        { limit: "7d", used: 49, resetAt: reset7d },
+      { agent: "Claude", account: "work", left: 51, binding: 1, rows: [
+        { limit: "5h", used: 0.12, resetAt: reset5h },
+        { limit: "7d", used: 0.49, resetAt: reset7d },
       ] },
-      { agent: "CommandCode", left: 62, rows: [
-        { limit: "7d", used: 38, resetAt: reset7d, note: "$7.71 credits" },
-        { limit: "5h", used: 84, resetAt: 0, note: "$7.71 credits" },
+      { agent: "CommandCode", left: 16, binding: 1, rows: [
+        { limit: "7d", used: 0.38, resetAt: reset7d, note: "$7.71 credits" },
+        { limit: "5h", used: 0.84, resetAt: 0, note: "$7.71 credits" },
       ] },
-      { agent: "Amp", pool: "orbs", left: 83, rows: [
-        { limit: "monthly", used: 17, resetAt: reset7d, note: "620h of 750h a1.small left" },
+      { agent: "Amp", pool: "orbs", left: 83, binding: 0, rows: [
+        { limit: "monthly", used: 0.17, resetAt: reset7d, note: "620h of 750h a1.small left" },
       ] },
     ];
     const [claude, amp, cmd] = data.parsePools(JSON.stringify(pools));
@@ -422,28 +416,54 @@ detached
     expect(amp.tooltip).toContain("620 h");
   });
 
+  test("uses the supplied binding, pace and elapsed fields and labels stale values", () => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    const [go] = data.parsePools(JSON.stringify([{
+      agent: "OpenCode Go", account: "default", pool: "default", left: 25, binding: 0, pace: "on-pace",
+      rows: [
+        { limit: "5h", used: 0.75, elapsed: 0.4, stale: true, fetchedAt: now - 12 * 60_000 },
+        { limit: "7d", used: 0.57, elapsed: 0.2 },
+        { limit: "monthly", used: 0.9, elapsed: 0.3 },
+      ],
+    }]), now);
+    expect(go).toMatchObject({
+      label: "OpenCode Go", used: 75, value: "25% left · 5h", tone: "grey", elapsed: 0.4,
+      detail: "7d 43% · mo 10% · cached 12m",
+    });
+  });
+
+  test.each([
+    ["empty", "red"], ["hot", "red"], ["ahead", "amber"], ["on-pace", "grey"], ["unknown", "dim"],
+  ])("uses the %s pace tone even when the binding usage is low", (pace, tone) => {
+    const [row] = data.parsePools(JSON.stringify([{
+      agent: "Codex", binding: 0, pace,
+      rows: [{ limit: "5h", used: 0.12, elapsed: 0 }],
+    }]));
+    expect(row).toMatchObject({ tone, used: 12, elapsed: 0 });
+  });
+
   test("shows one live Antigravity quota bar with its window and reset", async () => {
     const resetAt = Date.parse("2026-12-14T08:52:50Z");
     const pools = data.parsePools(JSON.stringify([{
-      agent: "Antigravity", account: "default", pool: "default", left: 59,
-      rows: [{ limit: "weekly", used: 41, resetAt }],
+      agent: "Antigravity", account: "default", pool: "default", left: 59, binding: 0, pace: "ahead",
+      rows: [{ limit: "weekly", used: 0.41, resetAt, elapsed: 0.3 }],
     }]));
     const board = new data.default();
     Object.assign(board, { quota: { rows: pools }, queue: { rows: [] }, machine: { rows: null } });
 
     const sections = await renderSections(board);
     expect(sections.get("Quota used")?.rows).toEqual([{
-      label: "agy", used: 41, value: "59% left · 7d",
+      label: "agy", used: 41, value: "59% left · 7d", tone: "amber", elapsed: 0.3,
       tooltip: `7d: 59% left, resets ${new Date(resetAt).toLocaleString()}`,
     }]);
   });
 
   test.each(["7d", "monthly"])("shows the OpenCode Go %s binding window", (limit) => {
     const [go] = data.parsePools(JSON.stringify([{
-      agent: "OpenCode Go", account: "default", pool: "default", left: 27, rows: [
+      agent: "OpenCode Go", account: "default", pool: "default", left: 27, binding: limit === "7d" ? 1 : 2, rows: [
         { limit: "5h", used: 0, resetAt: null },
-        { limit: "7d", used: limit === "7d" ? 73 : 32, resetAt: null },
-        { limit: "monthly", used: limit === "monthly" ? 73 : 32, resetAt: null },
+        { limit: "7d", used: limit === "7d" ? 0.73 : 0.32, resetAt: null },
+        { limit: "monthly", used: limit === "monthly" ? 0.73 : 0.32, resetAt: null },
       ],
     }]));
 
@@ -490,8 +510,8 @@ detached
       { agent: "Claude", account: "personal", pool: "Opus", left: 91 },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
-      { label: "Claude Work", used: 82, value: "18% left" },
-      { label: "Claude Personal", used: 39, value: "61% left" },
+      { label: "Claude Work", used: 82, value: "18% left", tone: "dim" },
+      { label: "Claude Personal", used: 39, value: "61% left", tone: "dim" },
     ]);
   });
 
@@ -502,9 +522,9 @@ detached
       { agent: "Amp", account: "private", pool: "orbs", rows: [{ note: "17.5h of 50h a1.small left" }], left: 35 },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
-      { label: "Claude Work", used: null, value: "unavailable" },
-      { label: "Amp orbs", used: 65, value: "17.5 h" },
-      { label: "Amp credits", used: null, value: "$11.25" },
+      { label: "Claude Work", used: null, value: "unavailable", tone: "dim" },
+      { label: "Amp orbs", used: 65, value: "17.5 h", tone: "dim" },
+      { label: "Amp credits", used: null, value: "$11.25", tone: "dim" },
     ]);
   });
 });
@@ -905,7 +925,7 @@ describe("space board loaders", () => {
       throw new Error(`unexpected command: ${command}`);
     });
     expect(await data.loadQuota({ exec })).toEqual({
-      pools: [{ label: "Claude Work", used: 53, value: "47% left" }], errors: [],
+      pools: [{ label: "Claude Work", used: 53, value: "47% left", tone: "dim" }], errors: [],
     });
     expect(calls).toEqual([{ command: "zsh", args: ["-c", "ai-usage --json"], timeout: 30_000 }]);
     expect(await data.loadMachine({ exec })).toEqual({
