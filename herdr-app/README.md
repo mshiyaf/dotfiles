@@ -91,7 +91,7 @@ They do not update on their own, so take a new version by copying it over and re
   Archived briefs under `.agents/briefs/done/` appear only as merge history.
   The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start.
   That is at most 3 workers per space and 6 overall, 1.5 GB each while keeping 3 GB available, and one-minute load below the CPU count.
-  Quota uses a 5-minute cache, with Amp account details omitted and Antigravity shown as `not read`.
+  Quota uses a 5-minute cache of `ai-usage --json`, shows Antigravity as `agy`, and omits Amp account details.
   Each bar shows the most-used quota window, and its tooltip lists the remaining shares and reset times for the pool.
   The board pauses polling and cancels its brief watcher while its column or the app window is hidden.
 - `worker-strip` uses one line when the space has no workers and expands to show tabs and a preview when workers appear.

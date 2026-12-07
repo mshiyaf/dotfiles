@@ -7,12 +7,47 @@ import workspace from "../herdr-app/.config/herdr-app/layouts/workspace.json";
 import manifest from "../herdr-app/.config/herdr-app/mods/space-board/mod.json";
 
 // The mod runs inside Herdr, so stand in for the modules only Herdr provides.
-// Bun shares module mocks across test files, so keep these three lines the same in every mod test.
+// Bun shares module mocks across test files, so keep their exports compatible.
 mock.module("gpui-kit", () => ({ div: () => {}, image: () => {}, PathBuilder: {}, svg: () => {}, View: class {} }));
 mock.module("gpui-base", () => ({ h_flex: () => {}, ScrollHandle: class {}, Scrollbar: {}, v_flex: () => {}, v_virtual_list: () => {} }));
-mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() {}, watchFolder() {}, window() {} }));
+mock.module("herdr", () => ({ checking() {}, closeOverlay() {}, exec() {}, focused() {}, home() {}, layout() {}, nextCommand() {}, panes() {}, props() {}, readTextFile() {}, run() {}, settings() {}, spaces() {}, theme() { return {}; }, watchFolder() {}, window() {} }));
 
 const data = await import("../herdr-app/.config/herdr-app/mods/space-board/main.js");
+
+async function renderSections(board: InstanceType<typeof data.default>) {
+  const box = {
+    id() { return this; }, size_full() { return this; }, min_h() { return this; },
+    bg() { return this; }, text_size() { return this; }, text_color() { return this; },
+    track_focus() { return this; }, on_key_down() { return this; }, on_key_up() { return this; },
+    child() { return this; }, h() { return this; }, px() { return this; },
+    flex_none() { return this; }, items_center() { return this; }, justify_between() { return this; },
+    on_click() { return this; }, font_semibold() { return this; }, flex_1() { return this; },
+    overflow_y_scrollbar() { return this; }, track_scroll() { return this; }, children() { return this; },
+  };
+  const base = await import("gpui-base");
+  const spies = [
+    spyOn(base, "h_flex").mockReturnValue(box),
+    spyOn(base, "v_flex").mockReturnValue(box),
+    spyOn(await import("gpui-kit"), "div").mockReturnValue(box),
+  ];
+  const sections = new Map<string, { rows: unknown[]; detail?: string }>();
+  Object.assign(board, {
+    tasks: [], workers: { rows: [] }, briefs: { rows: [] }, allWorkers: [], selected: null,
+    machineRows: () => [], current: () => null, stateNote: () => null,
+    mono: (value: unknown) => value, divider: () => box, note: (_theme: unknown, value: string) => value,
+    poolRow: (_theme: unknown, pool: unknown) => pool, queueRow: (_theme: unknown, row: unknown) => row,
+    section(_theme: unknown, title: string, rows: unknown[], options?: { detail?: string }) {
+      sections.set(title, { rows, detail: options?.detail });
+      return [];
+    },
+  });
+  try {
+    board.render({});
+    return sections;
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
 
 test("polls only for a shown board in a visible window", () => {
   const layout = (hidden: boolean) => ({ id: "root", children: [
@@ -330,7 +365,6 @@ detached
       { agent: "Amp", account: "me@example.com", pool: "claude:max", rows: [], left: 20 },
       { agent: "Amp", account: "me@example.com", pool: "orbs", rows: [{ note: "620h of 750h a1.small left" }], left: 83 },
       { agent: "CommandCode", account: "fake-user", pool: "default", rows: [{ note: "$96.00 credits" }], left: 96 },
-      { agent: "Antigravity", account: "default", pool: "default", rows: [], left: null },
     ];
     expect(data.parsePools(JSON.stringify(pools))).toEqual([
       { label: "Claude Work", used: 82, value: "18% left" },
@@ -370,6 +404,22 @@ detached
     expect(amp.tooltip).toContain("620 h");
   });
 
+  test("shows one live Antigravity quota bar with its window and reset", async () => {
+    const resetAt = Date.parse("2026-12-14T08:52:50Z");
+    const pools = data.parsePools(JSON.stringify([{
+      agent: "Antigravity", account: "default", pool: "default", left: 59,
+      rows: [{ limit: "weekly", used: 41, resetAt }],
+    }]));
+    const board = new data.default();
+    Object.assign(board, { quota: { rows: pools }, queue: { rows: [] }, machine: { rows: null } });
+
+    const sections = await renderSections(board);
+    expect(sections.get("Quota used")?.rows).toEqual([{
+      label: "agy", used: 41, value: "59% left · 7d",
+      tooltip: `7d: 59% left, resets ${new Date(resetAt).toLocaleString()}`,
+    }]);
+  });
+
   test.each(["7d", "monthly"])("shows the OpenCode Go %s binding window", (limit) => {
     const [go] = data.parsePools(JSON.stringify([{
       agent: "OpenCode Go", account: "default", pool: "default", left: 27, rows: [
@@ -402,7 +452,7 @@ detached
       board.bar = () => box;
       board.note = () => ({ ...box, w: width });
       board.poolRow({}, { label: "Amp orbs", used: 17, value: "83% left · monthly", tooltip: "Reset time" }, 0);
-      board.poolRow({}, { label: "agy", used: null, value: "not read" }, 1);
+      board.poolRow({}, { label: "agy", used: 41, value: "59% left · 7d" }, 1);
       expect(width.mock.calls).toHaveLength(2);
       expect(width.mock.calls[0]).toEqual(width.mock.calls[1]);
       expect(width.mock.calls[0][0]).toBeGreaterThan(80);

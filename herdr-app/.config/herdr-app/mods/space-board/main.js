@@ -188,9 +188,8 @@ export function parseWorktrees(porcelain, mainPath) {
 
 const QUOTA_LABELS = [
   "Claude Work", "Claude Personal", "Codex Work", "Codex Personal",
-  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Command Code", "OpenCode Go",
+  "Amp orbs", "Amp agent", "Amp credits", "Amp Free", "Amp", "Command Code", "OpenCode Go", "agy",
 ];
-const AGY_QUOTA = { label: "agy", used: null, value: "not read" };
 
 function poolLabel({ agent, account, pool }) {
   if (agent === "Amp") {
@@ -198,6 +197,7 @@ function poolLabel({ agent, account, pool }) {
   }
   if (agent === "CommandCode") return "Command Code";
   if (agent === "OpenCode Go") return "OpenCode Go";
+  if (agent === "Antigravity") return "agy";
   if (agent === "Claude" || agent === "Codex") {
     if (account === "work") return `${agent} Work`;
     if (account === "personal") return `${agent} Personal`;
@@ -242,7 +242,8 @@ function readPools(json) {
     const label = poolLabel(pool);
     if (typeof label !== "string") continue;
     const windows = (Array.isArray(pool.rows) ? pool.rows : [])
-      .filter((row) => typeof row?.limit === "string" && row.limit && row.limit !== "-");
+      .filter((row) => typeof row?.limit === "string" && row.limit && row.limit !== "-")
+      .map((row) => pool.agent === "Antigravity" && row.limit === "weekly" ? { ...row, limit: "7d" } : row);
     let binding = null;
     for (const window of windows) {
       if (Number.isFinite(window.used) && (!binding || window.used > binding.used)) binding = window;
@@ -1117,7 +1118,7 @@ export default class SpaceBoard extends View {
     const quotaNote = this.stateNote(t, this.quota, "No quota data", "Could not load quota from ai-usage");
     const quotaRows = this.quota.rows.map((pool, index) => this.poolRow(t, pool, index));
     if (quotaNote) quotaRows.push(quotaNote);
-    kids.push(...this.section(t, "Quota used", [...quotaRows, this.poolRow(t, AGY_QUOTA)], { detail: "ai-usage · 5 min" }));
+    kids.push(...this.section(t, "Quota used", quotaRows, { detail: "ai-usage · 5 min" }));
 
     return v_flex().id("space-board").size_full().min_h(0).bg(t.background).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
