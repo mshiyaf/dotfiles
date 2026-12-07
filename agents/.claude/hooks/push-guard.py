@@ -18,6 +18,8 @@ real subcommand, and strings handed to a shell (`bash -c`, eval, here-strings,
 `$(...)`, backticks, `find -exec`) are scanned recursively. A command word with
 an expansion ($x, ${x}, `...`, braces, globs) is unknown: it is matched against
 git and the shells as a wildcard, and any later word that starts a push denies.
+A git subcommand with an expansion, glob or brace may be push and denies, as
+does an unquoted one (which may split into more words) in git's options.
 
 The command is also read a second way, by the guard's older logic (the legacy
 section below). A push found by either reading denies, so a change to the
@@ -56,6 +58,66 @@ GIT_VALUE_OPTS = {"-C", "-c", "--git-dir", "--work-tree", "--namespace", "--supe
 
 class GuardError(Exception):
     pass
+
+
+class Word(str):
+    """A shell word from segments(). splits: it has an unquoted expansion, glob or
+    brace, so it may become several words. A plain str (an argv entry) counts as
+    splitting when it has such characters, to fail closed."""
+
+    splits = True
+
+
+# Characters that make an unquoted word expand, and so possibly split.
+SPLITTERS = re.compile(r"[$`*?\[{]")
+
+
+def may_split(word):
+    return bool(UNKNOWN_WORD.search(word)) and getattr(word, "splits", True)
+
+
+def mask_quoted(text):
+    """text with every quoted or escaped expansion, glob or brace character replaced
+    by _, so only unquoted ones are left. Word boundaries are unchanged (only word
+    characters are replaced). "$@" and "${a[@]}" still split, so their $ is kept."""
+    out, i, n = [], 0, len(text)
+    special = "$`*?[]{}"
+
+    def masked(c):
+        return "_" if c in special else c
+
+    while i < n:
+        c = text[i]
+        if c == "\\":
+            out.append(c + masked(text[i + 1 : i + 2]) if i + 1 < n else c)
+            i += 2
+        elif c == "'":
+            j = read_quoted(text, i, "'")
+            out.append("".join(masked(ch) for ch in text[i:j]))
+            i = j
+        elif c == '"':
+            j = i + 1
+            out.append(c)
+            while j < n and text[j] != '"':
+                if text[j] == "\\":
+                    out.append("\\" + masked(text[j + 1 : j + 2]) if j + 1 < n else "\\")
+                    j += 2
+                    continue
+                if text[j] == "$":
+                    close = text.find("}", j)
+                    if text[j + 1 : j + 2] == "@" or (text[j + 1 : j + 2] == "{" and "@" in text[j : close if close > 0 else n]):
+                        out.append("$")
+                        j += 1
+                        continue
+                out.append(masked(text[j]))
+                j += 1
+            if j < n:
+                out.append('"')
+            i = j + 1
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
 
 
 def is_brace(word):
@@ -104,6 +166,14 @@ def lex(text):
 def segments(text):
     """Split text into simple commands: (words, here_string_bodies)."""
     tokens = lex(text)
+    masked = lex(mask_quoted(text))
+    if len(masked) != len(tokens):
+        raise GuardError("quote mask changed the words")
+    for k, (is_op, token) in enumerate(tokens):
+        if not is_op:
+            word = Word(token)
+            word.splits = bool(SPLITTERS.search(masked[k][1]))
+            tokens[k] = (False, word)
     result = []
     words, heres = [], []
 
@@ -423,8 +493,14 @@ def git_is_push(args, depth):
         if a == "--exec-path":
             # Ambiguous: a flag, or (per older docs) a spaced value. Check both readings.
             return git_is_push(args[i + 1 :], depth) or git_is_push(args[i + 2 :], depth)
+        if may_split(a):
+            # An unquoted expansion in an option may split off a push: --no-pager$x.
+            return True
         if "=" not in a and (a in GIT_VALUE_OPTS or name in GIT_VALUE_OPTS):
             value = args[i + 1] if i + 1 < len(args) else ""
+            if may_split(value):
+                # -C .${x}origin with x=' push ' is -C ., push, origin.
+                return True
             if value and EXPANSION.sub("", value) == "":
                 # The value may vanish ($x empty), so the option takes the next word:
                 # read it both ways. Too many such values to try them all: fail closed.
@@ -444,16 +520,10 @@ def git_is_push(args, depth):
         return False
     sub = args[i]
     if UNKNOWN_WORD.search(sub):
-        # push$x could be push itself; any expansion could be an option or nothing,
-        # so the next word may be the real subcommand. A bare $x is not read as push
-        # itself, matching the command word rule.
-        partial = EXPANSION.sub("", sub) != ""
-        if partial and could_be(sub, "push"):
-            return True
-        # It could also be an alias name: resolve every alias it could become.
-        if partial and any(could_be(sub, key) and alias_is_push(key, aliases, depth) for key in aliases):
-            return True
-        return git_is_push(args[:i] + args[i + 1 :], depth)
+        # A subcommand with an expansion, glob or brace may be push, an alias of it,
+        # or vanish so a later word is the subcommand: deny, quoted or not. This also
+        # denies git $cmd wrappers.
+        return True
     return alias_is_push(sub, aliases, depth)
 
 
@@ -466,7 +536,18 @@ def alias_is_push(sub, aliases, depth):
             return scan_string(value[1:], depth + 1)
         words = shlex.split(value)
         sub = words[0] if words else ""
+        if UNKNOWN_WORD.search(sub):
+            return True  # alias.p=$y: the shell fills in the alias's subcommand
     return sub == "push"
+
+
+def requote(word):
+    """Shell text for word that keeps whether its expansions are quoted."""
+    if not may_split(word):
+        return shlex.quote(word)
+    if re.search(r"[\s;&|()<>'\"\\]", word):
+        raise GuardError("unquoted expansion next to shell syntax")  # cannot rebuild it: fail closed
+    return word
 
 
 def scan_words(words, heres, depth, suffixes=True):
@@ -494,7 +575,7 @@ def scan_words(words, heres, depth, suffixes=True):
         if rest is None:
             break
         # env -S "a b" c: the split string is the start of the command, the rest its arguments.
-        extra += [m + " " + " ".join(shlex.quote(w) for w in rest) for m in more]
+        extra += [m + " " + " ".join(requote(w) for w in rest) for m in more]
         words = rest
     for text in extra:
         if scan_string(text, depth + 1):

@@ -122,6 +122,30 @@ export const deepPushCommands = [
   // The older guard's reading denies these; the guard keeps it as a second reading.
   'A=$(echo ")") git push',
   "stdbuf -oL $(true) git push",
+  // A git subcommand with an expansion, glob or brace may be push: git $cmd wrappers are denied too.
+  "x='push origin '; git ${x}HEAD",
+  "git [pP]ush",
+  "git pus?",
+  "git {push,x}",
+  "git $x",
+  'git "$x"',
+  'git "$@"',
+  "git $(echo push)",
+  "git `echo push`",
+  "git -C /r $cmd origin",
+  "git -c 'alias.p=$y' p",
+  'git -c "alias.p=$y x" p',
+  // An unquoted expansion in git's options may split into a push subcommand.
+  "x=' push '; git -C .${x}origin",
+  "git -C $x log",
+  "git -c k=$v status",
+  "git --git-dir=$x status",
+  "git --no-pager$x status",
+  "git -C * status",
+  "git -C {a,b} status",
+  'git -C "$@" status',
+  'git -C "${a[@]}" status',
+  "env -S 'git -C' .${x}origin",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -150,7 +174,7 @@ export const safeCommands = [
 ];
 
 // Safe commands with expansions the tokenizer-based hooks must still pass.
-export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", "$EDITOR notes.txt", "env A=$B git status", "ls *.txt", "[ -f $x ]", "git checkout $(git rev-parse HEAD)", "echo {a,b}", "A=$(date)x git status", "A=`date`x git status"];
+export const expansionSafeCommands = ["PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", "$EDITOR notes.txt", "env A=$B git status", "ls *.txt", "[ -f $x ]", "git checkout $(git rev-parse HEAD)", "echo {a,b}", "A=$(date)x git status", "A=`date`x git status", 'git -C "$dir" status', 'git -C "$(pwd)" log', 'git -c user.name="$n" commit -m wip', "git -C '*' status", 'git --git-dir="$d/.git" log $ref', "git -C \\$x status", "env -S 'git -C' \"$d\" status"];
 
 // Safe because the text is only quoted; hooks that match the whole command string may differ.
 export const quotedPushText = ["echo git push", "printf '%s\\n' 'git push origin main'"];
