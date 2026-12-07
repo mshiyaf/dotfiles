@@ -739,7 +739,7 @@ describe("space board loaders", () => {
     }
   });
 
-  test("shows today's archived merge record only in the merge queue", async () => {
+  test("shows today's archived merge record without loading archived brief bodies", async () => {
     const main = await mkdtemp(join(tmpdir(), "space-board-briefs-"));
     const briefDir = join(main, ".agents", "briefs");
     const now = Date.parse("2026-12-07T08:00:00Z");
@@ -753,6 +753,7 @@ describe("space board loaders", () => {
         ["finished.md", "## Result\nFinished.", recent],
         ["done/archived.md", "## Merged\nFast-forwarded into main at abc1234 on 2026-12-07.", recent],
         ["done/older.md", "## Merged\nFast-forwarded into main at def5678 on 2026-12-06.", recent],
+        ["done/example.md", "~~~md\n## Merged at aaa1234 on 2026-12-07\n~~~", recent],
       ] as const;
       for (const [name, content, mtime] of briefs) {
         const file = join(briefDir, name);
@@ -767,15 +768,18 @@ describe("space board loaders", () => {
         const proc = Bun.spawnSync([command, ...args], { cwd: options?.cwd });
         return { code: proc.exitCode, stdout: proc.stdout.toString(), stderr: proc.stderr.toString() };
       };
-      const readText = async (path: string) => {
+      const readText = mock(async (path: string) => {
         const file = Bun.file(path);
         return await file.exists() ? await file.text() : null;
-      };
+      });
       const snapshot = await data.loadQueue({ exec, readText, repo: { main }, today: "2026-12-07" });
 
       expect(snapshot.errors).toEqual([]);
       expect(snapshot.queue.map((row) => [row.task, data.mergeQueueState(row, [])]))
         .toEqual([["archived", "merged · abc1234"]]);
+      expect(readText.mock.calls.map(([path]) => path)).toEqual(
+        ["finished.md", "ready task.md", "stale.md"].map((name) => join(briefDir, name)),
+      );
       expect(snapshot.briefs.map(({ name }) => name)).toEqual(["finished", "ready task", "stale"]);
       expect(await data.loadBriefs({ exec, readText, repo: { main }, names: ["archived"] }))
         .toEqual({ briefs: [], errors: [] });

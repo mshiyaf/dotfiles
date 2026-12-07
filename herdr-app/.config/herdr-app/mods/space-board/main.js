@@ -467,14 +467,32 @@ async function loadWorktrees(exec, errors, main, cache, now) {
   return worktrees;
 }
 
-// zsh supplies mtimes in seconds without depending on the platform's stat flags.
+// Send only merge records from archived briefs, with headings and fences so parseBrief
+// can still distinguish the real record from examples and lines in other sections.
+const ARCHIVED_MERGE_RECORDS = String.raw`
+  BEGIN {
+    for (i = 1; i < ARGC; i++) {
+      file = ARGV[i]
+      if (file ~ /[.]review[.]md$/) continue
+      printf "%s%c", substr(file, length(".agents/briefs/") + 1), 0
+      while ((getline line < file) > 0) {
+        if (line ~ /^[[:space:]]*(#|\140\140\140|~~~)/ ||
+            tolower(line) ~ /^[[:space:]]*(merged|fast-forwarded)/) print line
+      }
+      close(file)
+      printf "%c", 0
+    }
+  }
+`;
+
+// zsh supplies active mtimes in seconds without depending on the platform's stat flags.
 const LIST_BRIEFS = [
   "zmodload zsh/stat || exit",
-  "for file in .agents/briefs/*.md(N.) .agents/briefs/done/*.md(N.); do",
-  '  if [[ "$file" == .agents/briefs/done/* ]]; then mtime=;',
-  '  else mtime=$(zstat +mtime -- "$file" 2>/dev/null) || mtime=; fi',
+  "for file in .agents/briefs/*.md(N.); do",
+  '  mtime=$(zstat +mtime -- "$file" 2>/dev/null) || mtime=;',
   '  printf "%s\\0%s\\0" "${file#.agents/briefs/}" "$mtime"',
   "done",
+  `awk '${ARCHIVED_MERGE_RECORDS}' .agents/briefs/done/*.md(N.)`,
 ].join("\n");
 
 const branchTask = (branch) => branch?.split("/").at(-1);
@@ -542,10 +560,12 @@ export async function loadQueue({ exec, readText, repo, worktreeCache, now = Dat
     const archived = file.startsWith("done/");
     const name = file.slice(archived ? 5 : 0, -3);
     if (archived && filesByTask.has(name)) continue;
-    filesByTask.set(name, { file, archived, mtime: nonnegativeInteger(fields[i + 1]) });
+    filesByTask.set(name, { file, archived, details: fields[i + 1] });
   }
-  const catalog = new Map(await Promise.all([...filesByTask].map(async ([name, { file, archived, mtime }]) => {
+  const catalog = new Map(await Promise.all([...filesByTask].map(async ([name, { file, archived, details }]) => {
+    if (archived) return [name, { text: null, brief: parseBrief(details, name), archived }];
     const text = await briefText(readText, errors, repo.main, file);
+    const mtime = nonnegativeInteger(details);
     const brief = text === null ? null : { ...parseBrief(text, name), modifiedAt: mtime === null ? null : mtime * 1000 };
     return [name, { text, brief, archived }];
   })));
