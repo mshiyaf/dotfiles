@@ -105,7 +105,7 @@ describe("git graph parsing", () => {
 
 describe("git graph file diff", () => {
   test("passes the selected path as a literal pathspec", () => {
-    expect(diffArgs("abc", "report[1] => 2026.txt").slice(-3)).toEqual(["abc", "--", ":(literal)report[1] => 2026.txt"]);
+    expect(diffArgs("abc", "report[1] => 2026.txt").slice(-3)).toEqual(["abc", "--", ":(top,literal)report[1] => 2026.txt"]);
   });
 
   test("a literal pathspec selects only that file in a real repo", () => {
@@ -124,6 +124,9 @@ describe("git graph file diff", () => {
       const out = git(...diffArgs("HEAD", "report[1].txt")).stdout;
       expect(out).toContain("report[1].txt");
       expect(out).not.toContain("report1.txt");
+      fs.mkdirSync(path.join(repo, "sub"));
+      const fromSub = spawnSync("git", diffArgs("HEAD", "report[1].txt"), { cwd: path.join(repo, "sub"), encoding: "utf8" }).stdout;
+      expect(fromSub).toContain("report[1].txt");
     } finally {
       fs.rmSync(repo, { recursive: true, force: true });
     }

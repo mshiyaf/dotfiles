@@ -18,9 +18,9 @@ export function gitArgs(...args) {
   return ["--no-optional-locks", "-c", "core.fsmonitor=false", "-c", "color.ui=false", ...args];
 }
 
-// One file's diff in a commit. The path is literal, so names like `report[1]` match only themselves.
+// One file's diff in a commit. The path is literal (names like `report[1]` match only themselves) and from the repo root, so it works when Herdr opened a subfolder.
 export function diffArgs(hash, path) {
-  return gitArgs("show", "--format=", "--no-ext-diff", hash, "--", `:(literal)${path}`);
+  return gitArgs("show", "--format=", "--no-ext-diff", hash, "--", `:(top,literal)${path}`);
 }
 
 // All branches is `glola`, Current is `glol`.
