@@ -6,7 +6,7 @@
 
 import { View, div } from "gpui-kit";
 import { h_flex, Textarea, TextareaState, v_flex } from "gpui-base";
-import { closeOverlay, focused, hc, home, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, theme } from "herdr";
+import { closeOverlay, focused, hc, home, notify, openOverlay, panes, props, run, setShared, settings, shared, spaces, terminals, theme } from "herdr";
 
 const KEY = "float-space.v1";
 const MAX_TABS = 12;
@@ -39,9 +39,16 @@ async function startTerminal() {
   return JSON.parse(r.stdout).address;
 }
 
+// Tabs whose terminal is still running. Shared with the limit check so a shell that died
+// while the window stood open does not hold a slot.
+function liveTabs() {
+  const alive = new Set(terminals().filter((t) => t.state === "live").map((t) => t.address));
+  return state().tabs.filter((tab) => alive.has(tab.address)).length;
+}
+
 async function launchTab() {
   const pending = live.pending ?? 0;
-  if (state().tabs.length + pending >= MAX_TABS) throw new Error(`At most ${MAX_TABS} terminals.`);
+  if (liveTabs() + pending >= MAX_TABS) throw new Error(`At most ${MAX_TABS} terminals.`);
   live.pending = pending + 1;
   let address;
   try {

@@ -37,8 +37,12 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
     return response;
   });
   const props = spyOn(herdr, "props").mockReturnValue({ role: "toggle" });
+  // The live terminal list mirrors the saved tabs unless a test overrides it.
+  const terminals = spyOn(herdr, "terminals").mockImplementation(
+    () => stored.tabs.map((tab) => ({ address: tab.address, state: "live" })),
+  );
   const spies = [
-    hc, props,
+    hc, props, terminals,
     spyOn(herdr, "shared").mockImplementation(() => stored),
     spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
     spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
@@ -58,7 +62,7 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
   };
 
   return {
-    cx, hc, live, pending, props,
+    cx, hc, live, pending, props, terminals,
     get stored() { return stored; },
     get startCount() { return startCount; },
     restore() {
@@ -87,6 +91,24 @@ test("concurrent adds reserve the last available tab", async () => {
     expect(mod.startCount).toBe(1);
     expect(mod.stored.tabs).toHaveLength(12);
     expect(mod.stored).toMatchObject({ active: "t301", sequence: 12 });
+  } finally {
+    mod.restore();
+  }
+});
+
+test("a background terminal that died does not fill the tab limit", async () => {
+  const start = deferred();
+  const mod = await setup(tabState(12), [start.promise]);
+  // t1 ended while the window stayed open; the other eleven are still live.
+  mod.terminals.mockImplementation(() => mod.stored.tabs.map((tab) => ({ address: tab.address, state: tab.address === "t1" ? "finished" : "live" })));
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+    start.resolve(launched("t901"));
+    await mod.pending[0];
+    expect(mod.stored.active).toBe("t901");
   } finally {
     mod.restore();
   }
