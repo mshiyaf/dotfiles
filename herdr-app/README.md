@@ -83,13 +83,13 @@ They do not update on their own, so take a new version by copying it over and re
 - `agent-deck-overview` opens on the most urgent agent: arrows or `hjkl` move, `Enter` goes to it, `T` switches tab and `Esc` closes.
 - `agent-deck-overview` runs `hc machine ls` and, on its Terminals tab, `hc read` on non-agent terminals every 8 seconds.
 - `space-board` starts hidden in the Workspace layout and takes the repo from the focused terminal's folder (`git rev-parse --git-common-dir`).
-  The board shows full checklists for briefs assigned to live workers, along with worker states and counts for the active space and across spaces.
+  The board shows full checklists for briefs assigned to live workers, along with worker states and counts of working and blocked workers for the active space and across spaces.
   Both worker views use the space label when present and check the launch and foreground folders for unlabelled workers.
   It polls `hc ls --json`, `hc get`, memory, and load every 3 seconds and uses Herdr Core's status message on blocked or error rows.
   It watches the repo's `.agents/briefs` folder and refreshes worktrees, briefs, and review reports every 10 seconds.
   The merge queue shows merges from today on main, using named Git merges and merge records from active and archived briefs.
   Archived briefs under `.agents/briefs/done/` appear only as merge history.
-  The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start.
+  The Machine section queues unstaffed, unfinished briefs changed within seven days and shows how many more workers may start or which limit prevents a launch.
   That is at most 3 workers per space and 6 overall, 1.5 GB each while keeping 3 GB available, and one-minute load below the CPU count.
   Quota uses a 5-minute cache of `ai-usage --json`, shows Antigravity as `agy`, and omits Amp account details.
   Each bar shows the most-used quota window, and its tooltip lists the remaining shares and reset times for the pool.
@@ -114,7 +114,7 @@ herdr-app check "$PWD/herdr-app/.config/herdr-app/mods/worker-strip"
 
 Once the live window has reloaded the changed mods from the stowed checkout, open the board and strip.
 Check that the merge queue shows the task name, check mark, and short SHA for a brief archived that day.
-The Workers header should show live counts against 3 per space and 6 overall.
+The Workers header should show working and blocked counts against 3 per space and 6 overall.
 Check the strip in spaces with and without workers, and confirm the shortcut still hides it.
 Capture the live frame with `herdr-app shot /tmp/herdr-workspace.png`.
 

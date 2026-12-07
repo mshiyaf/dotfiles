@@ -104,7 +104,7 @@ test("stopping the board cancels its polling timers and folder watch", () => {
 
 test("keeps the last worker counts when a refresh fails", async () => {
   const board = new data.default();
-  const counts = { here: 2, workingHere: 1, total: 5, workingTotal: 3 };
+  const counts = { here: 2, total: 5 };
   Object.assign(board, {
     workerCounts: counts, workerSpace: null, repo: null, briefNames: "",
     polling: () => true,
@@ -120,13 +120,30 @@ test("keeps the last worker counts when a refresh fails", async () => {
   expect(board.workerCounts).toEqual(counts);
 });
 
-test("shows live workers against the space and overall limits", () => {
-  const counts = { here: 2, total: 4, workingHere: 1, workingTotal: 3 };
+test("shows the worker counts against the space and overall limits", () => {
+  const counts = { here: 2, total: 4 };
   expect(data.workerSummary(counts)).toBe("2 of 3 here · 4 of 6 total");
-  expect(data.workerSummary({ here: 0, total: 0, workingHere: 0, workingTotal: 0 }))
+  expect(data.workerSummary({ here: 0, total: 0 }))
     .toBe("0 of 3 here · 0 of 6 total");
   expect(data.workerSummary({ ...counts, here: null })).toBe("4 of 6 total");
   expect(data.workerSummary(null)).toBeNull();
+});
+
+test.each([
+  [{ here: 3, total: 3 }, 64 * 1024, 1.1, "space full · 3 of 3"],
+  [{ here: 1, total: 6 }, 64 * 1024, 1.1, "6 of 6 workers"],
+  [{ here: 0, total: 0 }, 4.5 * 1024, 1.1, "memory low"],
+  [{ here: 0, total: 0 }, 64 * 1024, 16, "load high"],
+  [{ here: 1, total: 2 }, 64 * 1024, 1.1, "room for 2 more"],
+  [null, 64 * 1024, 1.1, null],
+] as const)("renders the Machine hint for counts %j, memory %i, load %f", async (roomCounts, availableMb, load1, hint) => {
+  const board = new data.default();
+  Object.assign(board, {
+    quota: { rows: [] }, queue: { rows: [] },
+    machine: { rows: { availableMb, load1, cpus: 16 } }, roomCounts,
+  });
+
+  expect((await renderSections(board)).get("Machine")?.detail).toBe(hint);
 });
 
 describe("space board worker and resource parsers", () => {
@@ -177,27 +194,28 @@ describe("space board worker and resource parsers", () => {
   test("applies the herdr-core resource gate: 3 GB free, 1.5 GB each, load and worker caps", () => {
     const machine = { availableMb: 6 * 1024, load1: 1.1, cpus: 16 };
     const none = { here: 0, total: 0 };
+    const slots = (...args: Parameters<typeof data.workerRoom>) => data.workerRoom(...args)?.slots ?? null;
     // MemAvailable must stay above 3 GB: landing exactly on it is refused.
-    expect(data.workerRoom({ ...machine, availableMb: 4.5 * 1024 }, none)).toBe(0);
-    expect(data.workerRoom({ ...machine, availableMb: 4.5 * 1024 + 1 }, none)).toBe(1);
-    expect(data.workerRoom(machine, none)).toBe(1);
-    expect(data.workerRoom({ ...machine, availableMb: machine.availableMb + 1 }, none)).toBe(2);
-    expect(data.workerRoom(machine, { here: null, total: 0 })).toBeNull();
-    expect(data.workerRoom({ ...machine, availableMb: 3 * 1024 }, none)).toBe(0);
-    expect(data.workerRoom({ ...machine, availableMb: 2 * 1024 }, none)).toBe(0);
-    expect(data.workerRoom({ ...machine, load1: 16 }, none)).toBe(0);
+    expect(slots({ ...machine, availableMb: 4.5 * 1024 }, none)).toBe(0);
+    expect(slots({ ...machine, availableMb: 4.5 * 1024 + 1 }, none)).toBe(1);
+    expect(slots(machine, none)).toBe(1);
+    expect(slots({ ...machine, availableMb: machine.availableMb + 1 }, none)).toBe(2);
+    expect(slots(machine, { here: null, total: 0 })).toBeNull();
+    expect(slots({ ...machine, availableMb: 3 * 1024 }, none)).toBe(0);
+    expect(slots({ ...machine, availableMb: 2 * 1024 }, none)).toBe(0);
+    expect(slots({ ...machine, load1: 16 }, none)).toBe(0);
     const roomy = { ...machine, availableMb: 64 * 1024 };
-    expect(data.workerRoom(roomy, none)).toBe(3);
+    expect(slots(roomy, none)).toBe(3);
     expect(data.isAgentProgram("claude-code")).toBe(true);
     expect(data.isAgentProgram("cmd")).toBe(true);
     expect(data.isAgentProgram("bun")).toBe(false);
     expect(data.isAgentProgram("zsh")).toBe(false);
-    expect(data.workerRoom(roomy, { here: 2, total: 2 })).toBe(1);
-    expect(data.workerRoom(roomy, { here: 3, total: 3 })).toBe(0);
-    expect(data.workerRoom(roomy, { here: 0, total: 5 })).toBe(1);
-    expect(data.workerRoom(roomy, { here: 1, total: 7 })).toBe(0);
-    expect(data.workerRoom({ ...machine, cpus: null }, none)).toBeNull();
-    expect(data.workerRoom(machine, null)).toBeNull();
+    expect(slots(roomy, { here: 2, total: 2 })).toBe(1);
+    expect(slots(roomy, { here: 3, total: 3 })).toBe(0);
+    expect(slots(roomy, { here: 0, total: 5 })).toBe(1);
+    expect(slots(roomy, { here: 1, total: 7 })).toBe(0);
+    expect(slots({ ...machine, cpus: null }, none)).toBeNull();
+    expect(slots(machine, null)).toBeNull();
   });
 
   test("queues only briefs awaiting a live worker, result, and merge", () => {
@@ -522,7 +540,7 @@ describe("space board loaders", () => {
     expect(await data.loadRepo({ exec: bare.exec, cwd })).toEqual({ main: null, name: null, errors: [] });
   });
 
-  test("scopes workers by space and counts working workers across spaces", async () => {
+  test("scopes workers by space and counts only working and blocked workers against caps", async () => {
     const terminal = (address: string, status: string, space: string, extra = {}) => ({
       address, state: "live", agent: "codex", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
     });
@@ -535,6 +553,8 @@ describe("space board loaders", () => {
       terminal("t6", "done", "sp1", { labels: { "herdr.space": "sp1", brief: "done", pool: "codex-work" } }),
       terminal("t7", "working", "sp1"), // neither a child nor a brief worker
       terminal("t8", "working", "sp1", { parent: "t1", agent: "bun" }), // a background build, not an agent
+      terminal("t9", "idle", "sp2", { parent: "t5" }),
+      terminal("t10", "error", "sp2", { parent: "t5" }),
     ];
     const { exec, calls } = stubExec(({ args }) => {
       if (args[0] === "ls") return JSON.stringify({ terminals });
@@ -548,12 +568,12 @@ describe("space board loaders", () => {
     ]);
     expect(result.workers[0]).toMatchObject({ space: "sp1", parent: "t1", msg: "Approval required" });
     expect(result.workers[1]).toMatchObject({ name: "check", template: "reviewer-codex" });
-    expect(result.counts).toEqual({ here: 3, workingHere: 1, total: 4, workingTotal: 2 });
+    expect(result.counts).toEqual({ here: 2, total: 3 });
     expect(calls.some(({ args }) => args[0] === "read")).toBe(false);
 
     // Without a known space there is no "here" count, so the board claims no room from it.
     const unscoped = await data.loadWorkers({ exec, space: null });
-    expect(unscoped.counts).toEqual({ here: null, workingHere: null, total: 4, workingTotal: 2 });
+    expect(unscoped.counts).toEqual({ here: null, total: 3 });
   });
 
   test("formats worker pool labels and identifies reviewers by template", () => {
@@ -587,7 +607,7 @@ describe("space board loaders", () => {
     const result = await data.loadWorkers({ exec, space: "sp1", repo });
     expect(result.errors).toEqual([]);
     expect(result.workers.map(({ address }) => address)).toEqual(["t10", "t11", "t12", "t14"]);
-    expect(result.counts).toEqual({ here: 4, workingHere: 4, total: 6, workingTotal: 6 });
+    expect(result.counts).toEqual({ here: 4, total: 6 });
     const brief = "## Acceptance\n- [ ] 1. Show this worker.";
     const briefs = await data.loadBriefs({
       repo, names: result.workers.map(({ brief }) => brief),
@@ -613,13 +633,13 @@ describe("space board loaders", () => {
       poll(100_000),
       data.loadQueue({ exec, repo, readText: async () => null, worktreeCache, now: 100_000 }),
     ]);
-    expect(first.counts?.here).toBe(1);
+    expect(first.workers).toHaveLength(1);
     expect(reads()).toBe(1);
 
     exists = false;
-    expect((await poll(103_000)).counts?.here).toBe(1);
+    expect((await poll(103_000)).workers).toHaveLength(1);
     expect(reads()).toBe(1);
-    expect((await poll(112_000)).counts?.here).toBe(0);
+    expect((await poll(112_000)).workers).toHaveLength(0);
     expect(reads()).toBe(2);
   });
 

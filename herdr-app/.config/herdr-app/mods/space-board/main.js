@@ -386,12 +386,10 @@ export async function loadWorkers({ exec, space, repo, worktreeCache, now = Date
   const paths = [repo?.main, ...worktrees.map(({ path }) => path)];
   const workers = all.filter((worker) => space && belongsToSpace(worker, space, paths))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
-  const working = (worker) => worker.status === "working";
+  const holdsSlot = (worker) => worker.status === "working" || worker.status === "blocked";
   const counts = errors.length ? null : {
-    here: space ? workers.length : null,
-    workingHere: space ? workers.filter(working).length : null,
-    total: all.length,
-    workingTotal: all.filter(working).length,
+    here: space ? workers.filter(holdsSlot).length : null,
+    total: all.filter(holdsSlot).length,
   };
   return { workers, allWorkers: all, counts, errors };
 }
@@ -615,16 +613,22 @@ export function workerSummary(counts) {
   return counts.here == null ? total : `${counts.here} of ${WORKER_LIMITS.perSpace} here · ${total}`;
 }
 
-// How many more workers may start in this space; null when a reading or the counts are unknown,
+// How many more workers may start in this space, with the limiting reason when there is no room.
+// Return null when a reading or the counts are unknown,
 // so the board never claims room it cannot vouch for.
 export function workerRoom({ availableMb, load1, cpus }, counts) {
   if (![availableMb, load1, cpus].every(Number.isFinite) || cpus <= 0) return null;
   if (!counts || ![counts.here, counts.total].every(Number.isFinite)) return null;
-  if (load1 >= cpus) return 0;
+  const spaceSlots = WORKER_LIMITS.perSpace - counts.here;
+  const totalSlots = WORKER_LIMITS.total - counts.total;
+  if (spaceSlots <= 0) return { slots: 0, reason: `space full · ${counts.here} of ${WORKER_LIMITS.perSpace}` };
+  if (totalSlots <= 0) return { slots: 0, reason: `${counts.total} of ${WORKER_LIMITS.total} workers` };
+  if (load1 >= cpus) return { slots: 0, reason: "load high" };
   // MemAvailable must stay above the floor after the new workers, so a launch that lands exactly on it is refused.
   const share = (availableMb - WORKER_LIMITS.keepFreeMb) / WORKER_LIMITS.perWorkerMb;
   const memory = share > 0 ? Math.ceil(share) - 1 : 0;
-  return Math.max(0, Math.min(memory, WORKER_LIMITS.perSpace - counts.here, WORKER_LIMITS.total - counts.total));
+  if (memory === 0) return { slots: 0, reason: "memory low" };
+  return { slots: Math.min(memory, spaceSlots, totalSlots) };
 }
 
 export async function loadMachine({ exec }) {
@@ -1112,7 +1116,7 @@ export default class SpaceBoard extends View {
     const machineNote = this.stateNote(t, this.machine, "No machine data", "Some machine readings are unavailable");
     const machineRows = this.machineRows(t);
     if (machineNote) machineRows.push(machineNote);
-    const roomHint = room === 0 ? "no room for another worker" : room == null ? null : `room for ${room} more`;
+    const roomHint = room && (room.reason ?? `room for ${room.slots} more`);
     kids.push(...this.section(t, "Machine", machineRows, { detail: roomHint }));
 
     const quotaNote = this.stateNote(t, this.quota, "No quota data", "Could not load quota from ai-usage");
