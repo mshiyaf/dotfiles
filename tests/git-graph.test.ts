@@ -82,19 +82,23 @@ describe("git graph parsing", () => {
     expect(logArgs({ all: false, remotes: true, limit: 300 })).not.toContain("--all");
   });
 
-  test("shortens ages and reads numstat", () => {
+  test("shortens ages", () => {
     expect([age(1000, 1030), age(1000, 1000 + 120), age(1000, 1000 + 7200), age(1000, 1000 + 86400 * 3)]).toEqual(["now", "2m", "2h", "3d"]);
-    expect(parseNumstat("1\t2\tsrc/a b.js\n-\t-\timg.png\n")).toEqual([
+  });
+
+  test("reads NUL numstat records for plain edits", () => {
+    expect(parseNumstat("1\t2\tsrc/a b.js\0-\t-\timg.png\0")).toEqual([
       { added: "1", removed: "2", path: "src/a b.js" },
       { added: "-", removed: "-", path: "img.png" },
     ]);
   });
 
-  test("uses the new path for renamed files", () => {
-    expect(parseNumstat("1\t2\tdir/{a => b}/f\n3\t4\told.js => new.js\n5\t6\t{old => new}/f\n")).toEqual([
-      { added: "1", removed: "2", path: "dir/b/f" },
-      { added: "3", removed: "4", path: "new.js" },
-      { added: "5", removed: "6", path: "new/f" },
-    ]);
+  test.each([
+    ["a literal arrow in a filename", "1\t2\tnotes => draft.md\0", { added: "1", removed: "2", path: "notes => draft.md" }],
+    ["an arrow in a rename destination", "3\t4\t\0old.txt\0report => 2026.txt\0", { added: "3", removed: "4", path: "report => 2026.txt" }],
+    ["literal braces in a rename destination", "5\t6\t\0dir/old/f\0dir/{new}/f\0", { added: "5", removed: "6", path: "dir/{new}/f" }],
+    ["a plain rename", "7\t8\t\0dir/a/f\0dir/b/f\0", { added: "7", removed: "8", path: "dir/b/f" }],
+  ])("reads %s from NUL numstat", (_name, stdout, file) => {
+    expect(parseNumstat(stdout)).toEqual([file]);
   });
 });

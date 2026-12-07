@@ -100,13 +100,21 @@ export function age(time, now = Date.now() / 1000) {
 }
 
 export function parseNumstat(stdout) {
-  return stdout.split("\n").filter(Boolean).map((line) => {
-    const [added, removed, ...parts] = line.split("\t");
-    const raw = parts.join("\t");
-    const braced = raw.replace(/\{[^{}]* => ([^{}]*)\}/g, "$1");
-    const path = braced === raw && raw.includes(" => ") ? raw.slice(raw.lastIndexOf(" => ") + 4) : braced;
-    return { added, removed, path };
-  });
+  const fields = stdout.split("\0");
+  const files = [];
+  for (let i = 0; i < fields.length;) {
+    const stat = fields[i++];
+    if (!stat) continue;
+    const [added, removed, ...parts] = stat.split("\t");
+    let path = parts.join("\t");
+    // A rename has an empty path in its stat record, then separate old and new paths.
+    if (!path) {
+      i++;
+      path = fields[i++];
+    }
+    if (path !== undefined) files.push({ added, removed, path });
+  }
+  return files;
 }
 
 // ---- The view
@@ -212,7 +220,7 @@ export default class GitGraph extends View {
     cx.spawn(async (cx) => {
       const [body, files] = await Promise.all([
         this.git(...gitArgs("show", "-s", "--format=%b", hash)),
-        this.git(...gitArgs("show", "--format=", "--numstat", "-M", hash)),
+        this.git(...gitArgs("show", "--format=", "--numstat", "-M", "-z", hash)),
       ]);
       if (this.selected !== hash) return;
       this.details = { body: body.stdout.trim(), files: parseNumstat(files.stdout) };
