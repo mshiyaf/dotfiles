@@ -74,7 +74,7 @@ function fixture(useXdg = false) {
         },
         stdout: "pipe",
         stderr: "pipe",
-        timeout: 13_000,
+        timeout: 25_000,
       });
       const stdout = result.stdout.toString();
       const stderr = result.stderr.toString();
@@ -212,6 +212,18 @@ test("reads each Antigravity quota bucket from agy usage --json", () => {
   ]);
 });
 
+test("keeps waiting for Antigravity while another quota source can finish", () => {
+  const env = fixture();
+  env.writeKey();
+  const groups = [{ buckets: [{ window: "weekly", remaining_fraction: 0.5 }] }];
+  const response = JSON.stringify({ status: "SUCCESS", command: { data: { groups } } });
+  env.writeAgy(`/bin/sleep 11\n[ -s fetch.jsonl ] || exit 4\nprintf '%s\\n' '${response}'`);
+
+  const { stdout } = env.run();
+  expect(agyUsage(stdout).rows).toEqual([{ ...agyPool, limit: "weekly", used: 50, resetAt: null }]);
+  expect(env.requests()).toHaveLength(1);
+}, 15_000);
+
 test.each([
   ["missing command", null, "agy not found"],
   ["non-SUCCESS status", `printf '%s\\n' '{"status":"ERROR"}'`, "agy usage status: ERROR"],
@@ -242,7 +254,7 @@ test("kills the Antigravity child holding stdout open on timeout", () => {
     const { stdout, stderr } = env.run();
     expect(agyUsage(stdout)).toMatchObject({
       status: "unknown",
-      rows: [{ ...agyPool, limit: "-", used: null, resetAt: null, note: "agy usage timed out after 10s" }],
+      rows: [{ ...agyPool, limit: "-", used: null, resetAt: null, note: "agy usage timed out after 20s" }],
     });
     expect(stderr).toBe("");
 
@@ -252,9 +264,11 @@ test("kills the Antigravity child holding stdout open on timeout", () => {
   } finally {
     if (fs.existsSync(pidFile)) {
       const pid = Number(fs.readFileSync(pidFile, "utf8"));
-      try { process.kill(pid, "SIGKILL"); } catch (error) {
-        if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+      if (Number.isInteger(pid) && pid > 0) {
+        try { process.kill(pid, "SIGKILL"); } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "ESRCH") throw error;
+        }
       }
     }
   }
-}, 15_000);
+}, 27_000);

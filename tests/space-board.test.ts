@@ -895,7 +895,7 @@ describe("space board loaders", () => {
   });
 
   test("returns quota and preserves machine readings when one command rejects", async () => {
-    const { exec } = stubExec(({ command, args }) => {
+    const { exec, calls } = stubExec(({ command, args }) => {
       if (command === "zsh" && args[0] === "-c" && args[1] === "ai-usage --json") return JSON.stringify([
         { agent: "Claude", account: "work", left: 47, status: "usable", nextResetAt: null },
       ]);
@@ -907,6 +907,7 @@ describe("space board loaders", () => {
     expect(await data.loadQuota({ exec })).toEqual({
       pools: [{ label: "Claude Work", used: 53, value: "47% left" }], errors: [],
     });
+    expect(calls).toEqual([{ command: "zsh", args: ["-c", "ai-usage --json"], timeout: 30_000 }]);
     expect(await data.loadMachine({ exec })).toEqual({
       machine: { totalMb: 4000, availableMb: 2000, load1: 1.11, cpus: null }, errors: [expect.stringContaining("could not run nproc")],
     });

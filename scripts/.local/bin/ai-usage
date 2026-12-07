@@ -17,6 +17,7 @@ type Row = {
 
 const home = os.homedir();
 const timeoutMs = 10_000;
+const antigravityTimeoutMs = 20_000;
 
 function activeAccount(provider: "claude" | "codex"): string | null {
   try {
@@ -369,7 +370,7 @@ function runAntigravityUsage(): Promise<AntigravityUsageResult> {
       finish({ note });
       child.stdout.destroy();
     };
-    const timer = setTimeout(() => stop(`agy usage timed out after ${timeoutMs / 1000}s`), timeoutMs);
+    const timer = setTimeout(() => stop(`agy usage timed out after ${antigravityTimeoutMs / 1000}s`), antigravityTimeoutMs);
     child.stdout.on("data", (chunk: Buffer) => {
       bytes += chunk.length;
       if (bytes > 1024 * 1024) stop("agy usage returned too much output");
