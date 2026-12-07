@@ -49,7 +49,7 @@ test("polls only with the strip and window shown", async () => {
   expect(exec).toHaveBeenCalledTimes(1);
 });
 
-test("collapses an empty strip and restores the preview without overriding a hide", async () => {
+test("resizes at worker-count transitions while respecting manual heights and hides", async () => {
   const herdr = await import("herdr");
   const block = { id: "strip", size: { px: 150 }, hidden: false };
   let haveWorker = false;
@@ -83,8 +83,10 @@ test("collapses an empty strip and restores the preview without overriding a hid
 
     await refresh();
     expect(run.mock.calls).toEqual([["layout.resize", { id: "strip", px: 32 }]]);
+    block.size.px = 70;
     await refresh();
     expect(run).toHaveBeenCalledTimes(1);
+    expect(block.size.px).toBe(70);
 
     haveWorker = true;
     hideDuringPoll = true;
@@ -96,6 +98,11 @@ test("collapses an empty strip and restores the preview without overriding a hid
     hideDuringPoll = false;
     await refresh();
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 150 });
+    block.size.px = 210;
+    await refresh();
+    expect(run).toHaveBeenCalledTimes(2);
+    expect(block.size.px).toBe(210);
+
     haveWorker = false;
     await refresh();
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 32 });

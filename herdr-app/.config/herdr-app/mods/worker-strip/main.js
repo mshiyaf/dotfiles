@@ -220,12 +220,6 @@ export function stripVisible(node, windowVisible) {
 
 const visible = () => stripVisible(layout(), window()?.visible);
 
-function resizeStrip(workerCount) {
-  const strip = window()?.visible && findShownStrip(layout());
-  const px = workerCount ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
-  if (strip && strip.size?.px !== px) run("layout.resize", { id: strip.id, px });
-}
-
 export default class WorkerStrip extends View {
   init(_props, cx) {
     this.workerSpace = null;
@@ -233,6 +227,7 @@ export default class WorkerStrip extends View {
     this.workers = null;
     this.workerError = false;
     this.workerRequest = null;
+    this.stripHasWorkers = null;
     this.timer = null;
     this.selected = null;
     this.preview = null;
@@ -274,10 +269,19 @@ export default class WorkerStrip extends View {
     this.refreshPreview(cx);
   }
 
+  resizeStrip(hasWorkers) {
+    if (hasWorkers === this.stripHasWorkers) return;
+    const strip = window()?.visible && findShownStrip(layout());
+    if (!strip) return;
+    this.stripHasWorkers = hasWorkers;
+    const px = hasWorkers ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
+    if (strip.size?.px !== px) run("layout.resize", { id: strip.id, px });
+  }
+
   refreshWorkers(cx) {
     const space = this.workerSpace;
     if (!space) {
-      resizeStrip(0);
+      this.resizeStrip(false);
       return;
     }
     if (this.workerRequest) return;
@@ -297,7 +301,7 @@ export default class WorkerStrip extends View {
         this.selectWorker(workers[index]?.address ?? null, cx);
         if (workers.length && index !== previousIndex) this.tabsScroll.scroll_to_item(index);
         this.workerError = errors.length > 0;
-        resizeStrip(workers.length);
+        this.resizeStrip(workers.length > 0);
         cx.notify();
       } finally {
         if (this.workerRequest === request) this.workerRequest = null;
