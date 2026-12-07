@@ -93,7 +93,7 @@ Test before relying on it: a fresh session given only the brief should name the 
 | Codex | `ai-launch codex work --yolo --no-daemon` | Features, hard fixes, review on a different model | Yolo also disables its sandbox; workers never push |
 | Amp | `amp`; overflow on an orb with `amp -ox` | Extra capacity, remote work when this machine is full | Its Claude route shares the same subscription windows; no extra Claude quota |
 | Command Code | `implementer-cmd` template | Bulk edits: tests, docs, lint, renames | The `hc-status` mod reports worker status to `hc` |
-| Pi | `implementer-pi` template | Evaluate OpenCode Go models on bounded worker tasks | Defaults to GLM-5.3 and reports status to `hc` directly |
+| Pi | `implementer-pi` template | Evaluate OpenCode Go models on bounded worker tasks | Defaults to Kimi K3.1 Pro and reports status to `hc` directly |
 | agy | `agy`, stock | UI, large-context reading, research | Permission prompts go to you; quota not read |
 
 **Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
@@ -193,7 +193,7 @@ Cloud or own agent: Capy, Replicas, Devin, Factory.
 ## Pi and Oh My Pi
 
 Pi 1.8.0 is installed through mise and is the Phase 3 harness for evaluating OpenCode Go models in coordinator-managed worktrees.
-It launches interactively via `implementer-pi` with GLM-5.3, and the coordinator can select another Go model with a [direct launch](../herdr-core/README.md#start-pi-on-another-opencode-go-model).
+It launches interactively via `implementer-pi` with Kimi K3.1 Pro, and the coordinator can select another Go model with a [direct launch](../herdr-core/README.md#start-pi-on-another-opencode-go-model).
 The user signs in to Pi with an OpenCode Go API key. [Pi setup](../pi/README.md)
 
 Pi reports native OSC 7501 status and registers OSC 7577 recovery commands for kept Herdr terminals.
@@ -204,6 +204,32 @@ Recovered Herdr workers retain the shell-call guard and the extension restores t
 Before automatic dispatch, verify one live turn, a resume by ID from a second shell, and recovery of a kept terminal.
 
 Oh My Pi (`omp`) stays out of the pilot and worker rotation.
+
+### OpenCode Go roles (evaluation, 2026-12-07)
+
+Go models take the many low-effort tasks, so Claude and Codex stay free for larger and complex work.
+The 5-hour limit is one meter shared by every Go model, and each model's spend counts against it in proportion to its monthly credit: about 23% of a model's credit fills the meter.
+So a $15-credit model fills it at about $3.5, Kimi K3.1 Pro at about $14, DeepSeek V4.1 Flash at about $23 and GLM-5.3 at about $45.
+Models are picked by quality and meter share per task, not by dollar price.
+
+| Role | Model | Backup | Meter per task | Evidence |
+| --- | --- | --- | --- | --- |
+| Bulk implementer (`implementer-pi`): tests, docs, renames | Kimi K3.1 Pro | GLM-5.3 when the meter is tight | about 2.4% (GLM-5.3 about 0.8%) | Blind grades 9 and 8 on two test tasks, no rule breaks; its docs task merged |
+| One-shot text (`ai-commit`) | DeepSeek V4.1 Flash | none | under 0.1% | Every model wrote 8 of 8 commit messages correctly; DeepSeek cost $0.015 for all 8 |
+| Routine second-opinion review | DeepSeek V4.1 Flash | none | under 0.1% | Found 5 of 6 planted bugs |
+| Review that matters | Kimi K3.1 Pro | none | about 0.8% | Found all 6 planted bugs with no false alarms |
+| Harder work | Claude or Codex | none | none | Not a Go role |
+
+Left out of routine roles: Qwen4 Max, MiniMax M4 and GLM-5.4 score well but use 5 to 7% of the meter per task, and GLM-5.4 broke the brief's rules once.
+DeepSeek is not used to write code unsupervised: its tests leaked the real `HOME` and `GIT_DIR`.
+The bug-fix task was not decided: Kimi's fix added generated prompts under `agents/.opencode/agents/`, which Stow would install into `~/.opencode/agents/`, so it was not merged.
+
+Run a read-only review with Pi:
+
+```sh
+git diff main...feat/example > review.patch
+pi -p --provider opencode-go --model deepseek-v4.1-flash --thinking high --tools read,grep,find,ls @review.patch 'Review this diff. Findings first, severity-tagged.'
+```
 
 ## Cleanup backlog
 

@@ -26,7 +26,7 @@ Pi stores its user settings, credentials, and sessions locally in `~/.pi/agent/`
 
 ## Launch a worker
 
-The `implementer-pi` template launches Pi interactively with GLM-5.3 and high thinking.
+The `implementer-pi` template launches Pi interactively with Kimi K3.1 Pro and high thinking.
 
 ```sh
 hc run --bg --cwd /path/to/worktree implementer-pi 'Read /path/to/brief.md on branch feat/example. Report to t1wt.'

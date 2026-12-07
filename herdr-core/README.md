@@ -7,7 +7,7 @@ After installing the `herdr-core` package, run `hc templates` to list its worker
 | `implementer` | Implement and verify a scoped change with Codex GPT-6.2 Sol |
 | `implementer-claude` | Implement and verify a scoped change with Claude Sonnet on the Work login |
 | `implementer-cmd` | Handle bounded tests, docs, lint, and renames with Command Code and DeepSeek V4.1 Flash |
-| `implementer-pi` | Handle bounded work with Pi and OpenCode Go, defaulting to GLM-5.3 |
+| `implementer-pi` | Handle bounded work with Pi and OpenCode Go, defaulting to Kimi K3.1 Pro |
 | `reviewer` | Review a Codex-written branch read-only with Claude Opus |
 | `reviewer-codex` | Review a Claude-written branch read-only with Codex GPT-6.2 Sol |
 | `simplifier` | Simplify a branch while preserving behavior |
@@ -26,14 +26,15 @@ Stow the `pi` package and complete the [OpenCode Go setup](../pi/README.md) befo
 
 ## Start Pi on another OpenCode Go model
 
-The `implementer-pi` template fixes the model at `glm-5.3`.
+The `implementer-pi` template fixes the model at `kimi-k3.1-pro`.
+When the Go meter is tight, use GLM-5.3 instead: it counts far less against the shared 5-hour meter.
 To select another model, launch Pi directly with the same worker environment.
 Check which thinking levels the selected model supports before choosing a level.
 
 ```sh
 hc run --bg --name pi-go --cwd /path/to/worktree -- env \
   GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.workers-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= \
-  AGENT_WORKER=1 pi --provider opencode-go --model glm-5.4 --thinking high
+  AGENT_WORKER=1 pi --provider opencode-go --model glm-5.3 --thinking high
 ```
 
 When `hc get pi-go` reports `idle`, send the brief and coordinator address.
