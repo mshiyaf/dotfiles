@@ -329,7 +329,7 @@ export async function loadRepo({ exec, cwd }) {
   const output = cwd ? await commandOutput(exec, errors, "git", ["rev-parse", "--path-format=absolute", "--git-common-dir"], {
     cwd,
     ignoreError: (result) => result.code === 128
-      && /^fatal: not a git repository\b/.test(result.stderr?.trim() ?? ""),
+      && /^fatal: not a git repository \(or any (of the parent directories|parent up to mount point)/.test(result.stderr?.trim() ?? ""),
   }) : null;
   const commonDir = output?.trimEnd();
   const main = commonDir?.endsWith("/.git") ? commonDir.slice(0, -5) || "/" : null;

@@ -685,6 +685,15 @@ describe("space board loaders", () => {
     });
   });
 
+  test("keeps an invalid GIT_DIR visible as an error", async () => {
+    const cwd = "/home/dev/repo";
+    const stderr = "fatal: not a git repository: '/missing/.git'\n";
+    const broken = stubExec(() => ({ code: 128, stdout: "", stderr }));
+    expect((await data.loadRepo({ exec: broken.exec, cwd })).errors).toEqual([
+      `git rev-parse --path-format=absolute --git-common-dir (${cwd}): fatal: not a git repository: '/missing/.git'`,
+    ]);
+  });
+
   test("scopes workers by space and counts only working and blocked workers against caps", async () => {
     const terminal = (address: string, status: string, space: string, extra = {}) => ({
       address, state: "live", agent: "codex", cwd: repo.main, status, labels: { "herdr.space": space }, ...extra,
