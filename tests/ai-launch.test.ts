@@ -467,7 +467,7 @@ describe("ai-launch", () => {
   const rootExecutable = fs.realpathSync("/usr/bin/true");
 
   // The launcher has no setting for the bundled path, so tests run a copy with the constant replaced.
-  function bundledFixture(bundled?: string) {
+  function bundledFixture(bundled?: string, preload?: string) {
     const codex = fixture("codex");
     expect(codex.run().exitCode).toBe(1);
     codex.login();
@@ -480,7 +480,8 @@ describe("ai-launch", () => {
       launcher = path.join(codex.home, "ai-launch-copy.ts");
       fs.writeFileSync(launcher, source.replace(`"${bundledCodex}"`, () => JSON.stringify(bundled)));
     }
-    const launch = () => codex.spawn([process.execPath, launcher, "codex", "work"]);
+    const options = preload ? ["--preload", preload] : [];
+    const launch = () => codex.spawn([process.execPath, ...options, launcher, "codex", "work"]);
     return { ...codex, aliases, launch };
   }
 
@@ -529,14 +530,88 @@ describe("ai-launch", () => {
     expectRefused(launch, link);
   });
 
+  // A fake packaged install: a test-only preload reports this tree and its ancestors as root-owned.
+  // Modes inside the tree stay real; ancestors such as /tmp are reported as not writable by others.
+  function packagedFixture() {
+    const root = fs.realpathSync(temporaryHome());
+    const resources = path.join(root, "chatgpt/resources");
+    const bundled = path.join(resources, "codex");
+    fs.mkdirSync(resources, { recursive: true });
+    fs.writeFileSync(bundled, "#!/bin/sh\n");
+    for (const entry of [root, path.dirname(resources), resources, bundled]) fs.chmodSync(entry, 0o755);
+
+    function preload(userOwned?: string) {
+      const file = path.join(root, "fake-owner.ts");
+      fs.writeFileSync(file, `import fs from "node:fs";
+const root = ${JSON.stringify(root)};
+const lstat = fs.lstatSync;
+fs.lstatSync = ((file, options) => {
+  const stat = lstat(file, options);
+  const name = String(file);
+  const above = name === "/" || root.startsWith(name + "/");
+  if (stat && (above || name === root || name.startsWith(root + "/"))) {
+    const uid = name === ${JSON.stringify(userOwned ?? "")} ? ${process.getuid!()} : 0;
+    Object.defineProperty(stat, "uid", { value: uid });
+    if (above) Object.defineProperty(stat, "mode", { value: Number(stat.mode) & ~0o022 });
+  }
+  return stat;
+}) as typeof fs.lstatSync;
+`);
+      return file;
+    }
+
+    function launcher(userOwned?: string) {
+      const codex = bundledFixture(bundled, preload(userOwned));
+      const link = path.join(codex.aliases, "apply_patch");
+      fs.symlinkSync(bundled, link);
+      return { ...codex, link };
+    }
+
+    return { root, resources, bundled, launcher };
+  }
+
+  test("accepts a bundled codex that only root can change", () => {
+    const { launch } = packagedFixture().launcher();
+    const result = launch();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+  });
+
   test.each([
-    ["owned by the user", 0o700],
-    ["owned by the user and read-only", 0o500],
-  ])("refuses a bundled codex that is %s", (_, mode) => {
-    const home = temporaryHome();
-    const bundled = path.join(fs.realpathSync(home), "codex");
-    fs.writeFileSync(bundled, "#!/bin/sh\n", { mode });
-    const { aliases, launch } = bundledFixture(bundled);
+    ["the file is group-writable", "chatgpt/resources/codex", 0o775],
+    ["the file is other-writable", "chatgpt/resources/codex", 0o757],
+    ["its folder is group-writable", "chatgpt/resources", 0o775],
+    ["a higher folder is other-writable", "chatgpt", 0o757],
+  ])("refuses a bundled codex when %s", (_, name, mode) => {
+    const packaged = packagedFixture();
+    fs.chmodSync(path.join(packaged.root, name), mode);
+    const { launch, link } = packaged.launcher();
+    expectRefused(launch, link);
+  });
+
+  test.each([
+    ["file", "chatgpt/resources/codex"],
+    ["folder", "chatgpt/resources"],
+    ["higher folder", "chatgpt"],
+  ])("refuses a bundled codex when the %s is owned by the user", (_, name) => {
+    const packaged = packagedFixture();
+    const { launch, link } = packaged.launcher(path.join(packaged.root, name));
+    expectRefused(launch, link);
+  });
+
+  test("refuses a helper link that reaches the bundled codex through another link", () => {
+    const { aliases, home, launch } = bundledFixture(rootExecutable);
+    const hop = path.join(home, "hop");
+    fs.symlinkSync(rootExecutable, hop);
+    const link = path.join(aliases, "apply_patch");
+    fs.symlinkSync(hop, link);
+    expectRefused(launch, link);
+  });
+
+  test("applies only the bundled guard when the PATH codex is at the bundled path", () => {
+    const bundled = path.join(fs.realpathSync(temporaryHome()), "codex");
+    const { aliases, bin, extraEnv, launch } = bundledFixture(bundled);
+    fs.copyFileSync(path.join(bin, "codex"), bundled);
+    extraEnv.PATH = `${path.dirname(bundled)}:${process.env.PATH}`;
     const link = path.join(aliases, "apply_patch");
     fs.symlinkSync(bundled, link);
     expectRefused(launch, link);
