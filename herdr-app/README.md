@@ -10,6 +10,20 @@ Only files that belong to you are tracked:
 - `themes/noctalia-tui.json` - the TUI's colors from `herdr/.config/herdr/config.toml`, on kitty's Noctalia background and ANSI palette.
   It is a snapshot, so it does not follow later Noctalia theme changes.
 - `mods/sessionizer/` - opens `zsh/.config/zsh/herdr-sessionizer.sh` in a popup on `Ctrl+B f`, the GUI's version of the TUI's `prefix+f`.
+- `mods/git-graph/` - opens a read-only `glola`-style history graph for the focused terminal's repository on `Ctrl+Shift+G` or `Ctrl+B g`.
+  It shows 300 commits at a time across all branches and remotes by default, with controls to show only the current branch, toggle remotes, reload, and load more.
+  Click a commit or use `j`/`k` or the arrow keys for its message and changed files, then click a file for its diff.
+  It runs read-only `git log` when opened or reloaded and watches the repository's common Git directory for `HEAD`, `packed-refs`, and ref changes, with no timer.
+  Selecting a commit reads its body and numstat with `git show`, and selecting a file reads its diff with `git show`.
+- `mods/last-pane/` - on `Ctrl+B ;`, remembers the current pane in `last-pane.pane` and focuses the pane where the binding was last used, if it still exists.
+  It reads the focused pane, pane list, and shared value only when opened, with no polling.
+  The first press in a new pair of panes only remembers where you are because moves made between presses are not tracked.
+- `mods/float-space/` - toggles a floating scratch window on `Ctrl+Shift+Space`, with up to 12 independent background terminals and notes shared across spaces.
+  Hiding the window keeps its shells running, while ending a tab kills that terminal.
+  It reads the terminal list with `hc ls --json` when opening the window and when the window closes to drop ended tabs, with no periodic polling.
+  It stores its state under `float-space.v1` and saves notes 400 ms after the latest edit.
+- `mods/prefix/` - lists the terminal's `Ctrl+B` two-step bindings on `Ctrl+B ?` or `Ctrl+B Shift+/`, and any key closes the popup.
+  It reads the `terminal` section of the app's `keys.json` once each time it opens and filters entries beginning with `ctrl-b `, with no background reads.
 - `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as the spaces list and `workspace-tabs` as the tab row.
   Switch with `ctrl-shift-l`.
   Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and reapply the Workspace layout changes, including the pane header override.
@@ -31,8 +45,10 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
 
 | Keys | Mod | What it does |
 |---|---|---|
-| `Ctrl+B`, then a key | `keys.json` | The TUI's prefix keys as two-step bindings, with no popup. `Ctrl+B ?` lists them (`prefix` mod) and `Ctrl+B Ctrl+B` sends a literal `Ctrl+B`. |
-| `Ctrl+Shift+G` (or `Ctrl+B g`) | `git-graph` | A live `glola`. Read-only. Click a row or press `j`/`k` for details. |
+| `Ctrl+B`, then a key | `keys.json` | The TUI's prefix keys as two-step bindings with no popup, while `Ctrl+B Ctrl+B` sends a literal `Ctrl+B`. |
+| `Ctrl+B ?` (or `Ctrl+B Shift+/`) | `prefix` | Lists the terminal prefix bindings from `keys.json`, and any key closes the popup. |
+| `Ctrl+B ;` | `last-pane` | Focuses the pane where this binding was last used, with the first press in a new pair only recording the current pane. |
+| `Ctrl+Shift+G` (or `Ctrl+B g`) | `git-graph` | A live, read-only `glola` where clicking a row or pressing `j`/`k` shows details. |
 | `Ctrl+Shift+Space` | `float-space` | A floating window with its own terminals and shared notes. |
 | `Ctrl+Shift+R` | `agent-resume` | Brings back agents that a reboot or core restart took from their terminals. |
 | `Ctrl+Shift+D` (or `Ctrl+B o`) | `agent-deck-overview` | A full-window board of agents by state, plus every terminal with its last lines. |
