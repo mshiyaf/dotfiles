@@ -54,6 +54,7 @@ agents/roles/*.md                          <- canonical prompts and descriptions
 agents/models.json                         <- role -> model and reasoning-effort map
 agents/.claude/agents/*.md                 <- generated Claude Code subagents
 agents/.codex/agents/*.toml                <- generated Codex subagents
+opencode/.config/opencode/prompts/*.md     <- generated body-only OpenCode prompts
 ```
 
 Kimi Code does not currently document an equivalent format for independently model-pinned custom
@@ -62,8 +63,9 @@ It uses the shared skills and the native `coder`, `explore`, and `plan` subagent
 workflows that require explicit K2.7 or K3 routing select that model explicitly in the launch command.
 
 Run `make agents-sync` after editing a role prompt in `agents/roles/`, `agents/models.json`, or the canonical skill set in `agents/skills/`.
-OpenCode reads the same role prompts through `{file:...}` entries in `opencode/.config/opencode/opencode.json`, which also holds its per-role permissions.
-Run `agents-sync --check` in verification to fail if generated files are stale.
+OpenCode reads generated body-only role prompts through config-relative `{file:./prompts/...}` entries in `opencode/.config/opencode/opencode.json`, which also holds its per-role permissions.
+These generated prompts intentionally have no frontmatter or generated-file header because OpenCode includes their complete contents in the prompt; `opencode/.config/opencode/prompts/README.md` records their generated status.
+Run `agents-sync --check` in verification to fail if generated files are stale or missing.
 The sync also creates one directory symlink per shared user skill under `~/.agents/skills/` because Codex follows symlinked skill folders but not Stow's per-file links.
 It excludes `.system`, which Codex supplies separately as bundled skills.
 
@@ -186,6 +188,6 @@ ls ~/.claude/skills ~/.agents/skills | sort -u | head                     # same
 
 ## Notes
 
-- The legacy `opencode/` package owns `~/.config/opencode/opencode.json`, `tui.json`, `commands/` and `themes/`; it no longer gets shared instructions, skills or role prompts.
+- The legacy `opencode/` package owns `~/.config/opencode/opencode.json`, `tui.json`, `commands/`, `themes/` and generated body-only role prompts; it no longer gets shared instructions or skills.
 - The `amp/` package owns `~/.config/amp/settings.json`, Amp-specific guidance, checks, and plugins.
 - Keep `AGENTS.md` short - it loads into every agent's context on every session.

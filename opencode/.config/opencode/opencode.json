@@ -105,7 +105,7 @@
           "find-skills": "ask"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/architect.md}"
+      "prompt": "{file:./prompts/architect.md}"
     },
     "debugger": {
       "model": "openai/gpt-5.6-sol",
@@ -141,7 +141,7 @@
           "grounding": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/debugger.md}"
+      "prompt": "{file:./prompts/debugger.md}"
     },
     "tester": {
       "model": "openai/gpt-5.6-terra",
@@ -183,7 +183,7 @@
           "adversarial-verification": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/tester.md}"
+      "prompt": "{file:./prompts/tester.md}"
     },
     "reviewer": {
       "model": "openai/gpt-5.6-terra",
@@ -217,7 +217,7 @@
           "adversarial-verification": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/reviewer.md}"
+      "prompt": "{file:./prompts/reviewer.md}"
     },
     "security-reviewer": {
       "model": "openai/gpt-5.6-sol-pro",
@@ -244,7 +244,7 @@
           "database-review": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/security-reviewer.md}"
+      "prompt": "{file:./prompts/security-reviewer.md}"
     },
     "docs-writer": {
       "model": "openai/gpt-5.6-luna-low",
@@ -279,7 +279,7 @@
           "find-skills": "ask"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/docs-writer.md}"
+      "prompt": "{file:./prompts/docs-writer.md}"
     },
     "pr-writer": {
       "model": "openai/gpt-5.6-luna-low",
@@ -315,7 +315,7 @@
           "find-skills": "ask"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/pr-writer.md}"
+      "prompt": "{file:./prompts/pr-writer.md}"
     },
     "refactor-planner": {
       "model": "openai/gpt-5.6-sol",
@@ -344,7 +344,7 @@
           "grounding": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/refactor-planner.md}"
+      "prompt": "{file:./prompts/refactor-planner.md}"
     },
     "researcher": {
       "model": "openai/gpt-5.6-sol-low",
@@ -367,7 +367,7 @@
           "find-skills": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/researcher.md}"
+      "prompt": "{file:./prompts/researcher.md}"
     },
     "critic": {
       "model": "openai/gpt-5.6-sol-pro",
@@ -393,7 +393,7 @@
           "effort-estimate": "allow"
         }
       },
-      "prompt": "{file:~/dev/github.com/mshiyaf/dotfiles/agents/roles/critic.md}"
+      "prompt": "{file:./prompts/critic.md}"
     }
   },
   "provider": {
