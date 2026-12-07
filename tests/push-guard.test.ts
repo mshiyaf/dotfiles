@@ -115,6 +115,10 @@ export const deepPushCommands = [
   "A=`printf x`suffix git push",
   'A="$(a; b)"x git push',
   "A=$(echo a; echo b)x git push",
+  // A git option value that is only an expansion may vanish, so the option takes the next word.
+  "git -C $(echo) git push",
+  "git -C $x git push",
+  "git --git-dir ${x} d push",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.

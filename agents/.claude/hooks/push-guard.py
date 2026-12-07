@@ -30,6 +30,7 @@ import shlex
 import sys
 
 MAX_DEPTH = 8
+MAX_VANISHING = 6
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SHELL_TOOL_NAME = re.compile(r"bash|shell|exec|command|terminal", re.I)
 COMMAND_FIELDS = ("command", "cmd", "argv", "script", "shell_command")
@@ -419,6 +420,14 @@ def git_is_push(args, depth):
             # Ambiguous: a flag, or (per older docs) a spaced value. Check both readings.
             return git_is_push(args[i + 1 :], depth) or git_is_push(args[i + 2 :], depth)
         if "=" not in a and (a in GIT_VALUE_OPTS or name in GIT_VALUE_OPTS):
+            value = args[i + 1] if i + 1 < len(args) else ""
+            if value and EXPANSION.sub("", value) == "":
+                # The value may vanish ($x empty), so the option takes the next word:
+                # read it both ways. Too many such values to try them all: fail closed.
+                if sum(1 for w in args if w in GIT_VALUE_OPTS) > MAX_VANISHING:
+                    return True
+                if git_is_push(args[: i + 1] + args[i + 2 :], depth):
+                    return True
             if a == "-c" and i + 1 < len(args) and args[i + 1].startswith("alias."):
                 key, _, value = args[i + 1][6:].partition("=")
                 aliases[key] = value
