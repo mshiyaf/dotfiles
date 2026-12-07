@@ -14,7 +14,7 @@ const SIZES = [["S", 40, 50], ["M", 50, 60], ["L", 85, 88]];
 const DEFAULTS = { tabs: [], active: null, page: "terminal", notes: "", size: 1, sequence: 0, started: false };
 
 // Every copy of a mod shares globalThis: this is what the window is doing right now.
-const live = (globalThis.__floatSpace ??= { window: null, generation: 0, returnPane: null });
+const live = (globalThis.__floatSpace ??= { window: null, generation: 0, returnPane: null, pending: 0 });
 
 const state = () => ({ ...DEFAULTS, ...(shared(KEY) ?? {}) });
 const save = (next) => setShared(KEY, next);
@@ -145,13 +145,17 @@ export default class FloatSpace extends View {
 
   add(cx) {
     const s = state();
-    if (s.tabs.length >= MAX_TABS) return fail(`At most ${MAX_TABS} terminals.`);
+    const pending = live.pending ?? 0;
+    if (s.tabs.length + pending >= MAX_TABS) return fail(`At most ${MAX_TABS} terminals.`);
+    live.pending = pending + 1;
     cx.spawn(async () => {
       try {
         const address = await startTerminal();
         openWindow(terminalState(state(), address));
       } catch (error) {
         fail(error);
+      } finally {
+        live.pending--;
       }
     });
   }

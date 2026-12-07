@@ -14,6 +14,88 @@ function deferred() {
   return { promise, resolve };
 }
 
+function tabState(count: number) {
+  const tabs = Array.from({ length: count }, (_, index) => ({ address: `t${index + 1}`, title: `Terminal ${index + 1}` }));
+  return { tabs, active: tabs[0]?.address ?? null, page: "terminal", notes: "", size: 1, sequence: count, started: true };
+}
+
+test("concurrent adds reserve the last available tab", async () => {
+  const herdr = await import("herdr");
+  const starts = [deferred(), deferred()];
+  let stored: any = tabState(11);
+  let startCount = 0;
+  const spies = [
+    spyOn(herdr, "shared").mockImplementation(() => stored),
+    spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
+    spyOn(herdr, "hc").mockImplementation(() => starts[startCount++].promise),
+    spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
+    spyOn(herdr, "panes").mockReturnValue([]),
+    spyOn(herdr, "focused").mockReturnValue(null),
+    spyOn(herdr, "spaces").mockReturnValue([]),
+    spyOn(herdr, "home").mockReturnValue("/tmp"),
+  ];
+  const live = (globalThis as any).__floatSpace;
+  const previousLive = { ...live };
+  Object.assign(live, { window: null, generation: 0, returnPane: null, pending: 0 });
+  const pending: Promise<void>[] = [];
+  const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
+  const view = new FloatSpace();
+
+  try {
+    view.add(cx);
+    view.add(cx);
+    starts[0].resolve({ code: 0, stdout: JSON.stringify({ address: "t301" }), stderr: "" });
+    starts[1].resolve({ code: 0, stdout: JSON.stringify({ address: "t302" }), stderr: "" });
+    await Promise.all(pending);
+
+    expect(startCount).toBe(1);
+    expect(stored.tabs).toHaveLength(12);
+    expect(stored).toMatchObject({ active: "t301", sequence: 12 });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    Object.assign(live, previousLive);
+  }
+});
+
+test("a failed launch releases its reserved tab", async () => {
+  const herdr = await import("herdr");
+  const starts = [deferred(), deferred()];
+  let stored: any = tabState(11);
+  let startCount = 0;
+  const spies = [
+    spyOn(herdr, "shared").mockImplementation(() => stored),
+    spyOn(herdr, "setShared").mockImplementation((_key, next) => { stored = next; }),
+    spyOn(herdr, "hc").mockImplementation(() => starts[startCount++].promise),
+    spyOn(herdr, "openOverlay").mockReturnValue("float-window"),
+    spyOn(herdr, "panes").mockReturnValue([]),
+    spyOn(herdr, "focused").mockReturnValue(null),
+    spyOn(herdr, "spaces").mockReturnValue([]),
+    spyOn(herdr, "home").mockReturnValue("/tmp"),
+  ];
+  const live = (globalThis as any).__floatSpace;
+  const previousLive = { ...live };
+  Object.assign(live, { window: null, generation: 0, returnPane: null, pending: 0 });
+  const pending: Promise<void>[] = [];
+  const cx = { spawn: (task: () => Promise<void>) => { pending.push(task()); } };
+  const view = new FloatSpace();
+
+  try {
+    view.add(cx);
+    starts[0].resolve({ code: 1, stdout: "", stderr: "launch failed" });
+    await pending[0];
+
+    view.add(cx);
+    expect(startCount).toBe(2);
+    starts[1].resolve({ code: 0, stdout: JSON.stringify({ address: "t303" }), stderr: "" });
+    await pending[1];
+    expect(stored.tabs).toHaveLength(12);
+    expect(stored).toMatchObject({ active: "t303", sequence: 12 });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+    Object.assign(live, previousLive);
+  }
+});
+
 test("reopening retains an addition that completes while the terminal list loads", async () => {
   const herdr = await import("herdr");
   const start = deferred();
