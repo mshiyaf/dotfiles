@@ -61,8 +61,12 @@ if [ ! -x "$python" ]; then
 	python=$(command -v python3 2>/dev/null) || fail "python3 missing"
 fi
 
-input=$(cat)
-py_out=$(printf '%s' "$input" | "$python" -I "$helper" "$decision" 2>/dev/null)
+# Both readings get the payload's exact bytes from a private temp file: $(cat)
+# would drop NUL bytes and could turn an invalid payload into a valid one.
+tmp=$(mktemp "${TMPDIR:-/tmp}/push-guard.XXXXXX" 2>/dev/null) || fail "no temp file"
+trap 'rm -f -- "$tmp"' EXIT
+cat >"$tmp" || fail "could not read the payload"
+py_out=$("$python" -I "$helper" "$decision" <"$tmp" 2>/dev/null)
 py_status=$?
 
 # The Go reading. PUSH_GUARD_BIN overrides the path (tests); since the union can
@@ -85,7 +89,7 @@ elif [ -n "$bin" ] && [ -e "$bin" ]; then
 	fi
 	timeout=()
 	command -v timeout >/dev/null 2>&1 && timeout=(timeout 5)
-	go_out=$(printf '%s' "$input" | ${timeout[@]+"${timeout[@]}"} "$bin" --decision "$decision" --dialect "$dialect" --python "$py_verdict" 2>/dev/null)
+	go_out=$(${timeout[@]+"${timeout[@]}"} "$bin" --decision "$decision" --dialect "$dialect" --python "$py_verdict" <"$tmp" 2>/dev/null)
 	go_status=$?
 	if [ $go_status -eq 124 ]; then
 		go_fail="go reading timed out"

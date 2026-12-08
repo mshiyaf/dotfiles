@@ -458,6 +458,19 @@ describe("push-guard.sh with both readings", () => {
     expect(run("git push", { PUSH_GUARD_BIN: resolve(scratch, "missing") })?.permissionDecision).toBe("deny");
   });
 
+  // A raw NUL makes the payload invalid JSON; neither reading may see it stripped.
+  test.each([["with the Go reading", undefined], ["with Python alone", ""]])("denies a payload with a raw NUL byte (%s)", (_, bin) => {
+    const env: Record<string, string | undefined> = { ...process.env };
+    if (bin !== undefined) env.PUSH_GUARD_BIN = bin;
+    const proc = Bun.spawnSync([hook, "deny", "--dialect", "zsh"], {
+      // "\u0000" in this TypeScript string is a raw NUL byte in the payload.
+      stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"l\u0000s"}}'),
+      env,
+    });
+    expect(proc.stdout.toString()).not.toBe("");
+    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
   test("denies when the Go binary is present but not runnable", () => {
     const fs = require("node:fs");
     const notExec = resolve(scratch, "not-exec");
