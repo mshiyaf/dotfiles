@@ -310,9 +310,7 @@ func TestPayload(t *testing.T) {
 }
 
 func TestShadowLog(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", dir)
-	p := filepath.Join(dir, "push-guard", "disagree.jsonl")
+	p := filepath.Join(testHome(t), ".local", "state", "push-guard", "disagree.jsonl")
 	shadowLog("ls", "allow", nil)
 	shadowLog("git push", "push", &finding{Rule: "push"})
 	if _, err := os.Stat(p); !os.IsNotExist(err) {
@@ -365,9 +363,7 @@ func TestShadowLog(t *testing.T) {
 }
 
 func TestShadowLogCapsRecords(t *testing.T) {
-	dir := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", dir)
-	p := filepath.Join(dir, "push-guard", "disagree.jsonl")
+	p := filepath.Join(testHome(t), ".local", "state", "push-guard", "disagree.jsonl")
 	shadowLog(strings.Repeat("é", shadowMax), "error", nil)
 	data, err := os.ReadFile(p)
 	if err != nil {
@@ -391,8 +387,15 @@ func TestShadowLogCapsRecords(t *testing.T) {
 // The log never follows a symlink, never blocks on a FIFO and writes only to a
 // regular file in a real directory.
 func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
-	disagree := func(dir string) {
-		t.Setenv("XDG_STATE_HOME", dir)
+	// dir is $HOME/.local/state for each case.
+	stateDir := func() string {
+		dir := filepath.Join(testHome(t), ".local", "state")
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			t.Fatal(err)
+		}
+		return dir
+	}
+	disagree := func(string) {
 		done := make(chan struct{})
 		go func() { shadowLog("git @(push)", "allow", &finding{Rule: "x"}); close(done) }()
 		select {
@@ -403,7 +406,7 @@ func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
 	}
 
 	// A symlink at the log path.
-	dir := t.TempDir()
+	dir := stateDir()
 	outside := filepath.Join(t.TempDir(), "outside")
 	if err := os.WriteFile(outside, nil, 0o600); err != nil {
 		t.Fatal(err)
@@ -418,7 +421,7 @@ func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
 	}
 
 	// A symlinked state directory.
-	dir = t.TempDir()
+	dir = stateDir()
 	target := t.TempDir()
 	if err := os.Symlink(target, filepath.Join(dir, "push-guard")); err != nil {
 		t.Fatal(err)
@@ -429,7 +432,7 @@ func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
 	}
 
 	// A FIFO at the log path, with and without a reader.
-	dir = t.TempDir()
+	dir = stateDir()
 	os.MkdirAll(filepath.Join(dir, "push-guard"), 0o700)
 	fifo := filepath.Join(dir, "push-guard", "disagree.jsonl")
 	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
@@ -448,32 +451,40 @@ func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
 	}
 }
 
-// Every directory between the base ($XDG_STATE_HOME, or $HOME) and the log is
-// opened without following symlinks (Q5): a symlinked ~/.local/state or
-// ~/.local is refused, and nothing lands where it points.
+// Every directory between $HOME and the log is opened without following
+// symlinks (Q5): a symlinked ~/.local/state or ~/.local is refused, and nothing
+// lands where it points. XDG_STATE_HOME is ignored (R5): naming the symlinked
+// ~/.local/state there must not make it trusted.
 func TestShadowLogRefusesSymlinkedAncestors(t *testing.T) {
 	for _, link := range []string{".local", ".local/state"} {
-		home := t.TempDir()
-		target := t.TempDir()
-		os.MkdirAll(filepath.Join(home, filepath.Dir(link)), 0o700)
-		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
-			t.Fatal(err)
-		}
-		t.Setenv("HOME", home)
-		t.Setenv("XDG_STATE_HOME", "")
-		shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-		filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
-			if p != target {
-				t.Errorf("%s symlinked: wrote %s", link, p)
+		for _, xdg := range []string{"", "home", "target"} {
+			home := testHome(t)
+			target := t.TempDir()
+			os.MkdirAll(filepath.Join(home, filepath.Dir(link)), 0o700)
+			if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+				t.Fatal(err)
 			}
-			return nil
-		})
+			switch xdg {
+			case "home":
+				t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
+			case "target":
+				t.Setenv("XDG_STATE_HOME", target)
+			}
+			shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+			filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+				if p != target {
+					t.Errorf("%s symlinked, XDG_STATE_HOME %q: wrote %s", link, xdg, p)
+				}
+				return nil
+			})
+		}
 	}
 
-	// The default location still works with real directories, created 0700.
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", "")
+	// The default location works with real directories, created 0700, whatever
+	// XDG_STATE_HOME says.
+	home := testHome(t)
+	other := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", other)
 	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
 	if _, err := os.Stat(filepath.Join(home, ".local", "state", "push-guard", "disagree.jsonl")); err != nil {
 		t.Fatal(err)
@@ -481,22 +492,27 @@ func TestShadowLogRefusesSymlinkedAncestors(t *testing.T) {
 	if st, _ := os.Stat(filepath.Join(home, ".local", "state", "push-guard")); st.Mode().Perm() != 0o700 {
 		t.Errorf("state dir mode %v", st.Mode().Perm())
 	}
-
-	// A missing XDG_STATE_HOME is created.
-	xdg := filepath.Join(t.TempDir(), "new", "state")
-	t.Setenv("XDG_STATE_HOME", xdg)
-	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-	if _, err := os.Stat(filepath.Join(xdg, "push-guard", "disagree.jsonl")); err != nil {
-		t.Errorf("missing XDG_STATE_HOME: %v", err)
+	if entries, _ := os.ReadDir(other); len(entries) != 0 {
+		t.Errorf("used XDG_STATE_HOME: %v", entries)
 	}
 
-	// A relative XDG_STATE_HOME is invalid (XDG spec) and ignored.
-	t.Setenv("XDG_STATE_HOME", "rel")
-	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-	if _, err := os.Stat("rel"); !os.IsNotExist(err) {
-		os.RemoveAll("rel")
-		t.Error("used a relative XDG_STATE_HOME")
+	// A missing or relative $HOME logs nothing.
+	for _, h := range []string{filepath.Join(t.TempDir(), "gone"), "rel"} {
+		t.Setenv("HOME", h)
+		shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+		if _, err := os.Stat(h); !os.IsNotExist(err) {
+			os.RemoveAll("rel")
+			t.Errorf("HOME %q was created", h)
+		}
 	}
+}
+
+// testHome points $HOME at a new temp dir, with XDG_STATE_HOME unset.
+func testHome(t *testing.T) string {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", "")
+	return home
 }
 
 func TestParseArgs(t *testing.T) {

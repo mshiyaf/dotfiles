@@ -13,10 +13,11 @@ import (
 // It stays on this machine, holds only the command (capped), both decisions,
 // which reading denied and the rule, and is rotated at 1 MB (one previous file,
 // disagree.jsonl.1).
-// It is written only to a regular file owned by this user, reached from the base
-// directory ($XDG_STATE_HOME or $HOME) through real directories owned by this
-// user, each opened with O_NOFOLLOW: never through a symlink, and never blocking
-// on a FIFO or device. Logging never changes or delays a decision: main prints
+// It is written only to $HOME/.local/state/push-guard/disagree.jsonl, a regular
+// file owned by this user, reached from $HOME through real directories owned by
+// this user, each opened with O_NOFOLLOW: never through a symlink, and never
+// blocking on a FIFO or device. XDG_STATE_HOME is ignored, so naming a symlinked
+// directory there cannot make it trusted. Logging never changes or delays a decision: main prints
 // the decision first and bounds the logging time.
 const shadowMax = 1 << 20
 
@@ -24,16 +25,11 @@ const shadowMax = 1 << 20
 // outgrow the rotation; a cut command is marked "truncated".
 const shadowRecordMax = 4 << 10
 
-// shadowBase returns the trusted base directory and the directories below it
-// that lead to the log: $XDG_STATE_HOME/push-guard, or
-// $HOME/.local/state/push-guard. A relative XDG_STATE_HOME is invalid (XDG
-// spec) and ignored.
+// shadowBase returns the trusted base directory, $HOME, and the directories
+// below it that lead to the log. A missing or relative $HOME gives no base.
 func shadowBase() (string, []string) {
-	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
-		return dir, []string{"push-guard"}
-	}
-	home, err := os.UserHomeDir()
-	if err != nil || !filepath.IsAbs(home) {
+	home := os.Getenv("HOME")
+	if !filepath.IsAbs(home) {
 		return "", nil
 	}
 	return home, []string{".local", "state", "push-guard"}
@@ -107,14 +103,9 @@ func openStateDir() int {
 	}
 	const dirFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC | syscall.O_NONBLOCK
 	uid := os.Getuid()
+	// The base is trusted as named (it is never created); only what lies below
+	// it is walked.
 	fd, err := syscall.Open(base, dirFlags, 0)
-	if err == syscall.ENOENT {
-		// The base is trusted as named; only what lies below it is walked.
-		if os.MkdirAll(base, 0o700) != nil {
-			return -1
-		}
-		fd, err = syscall.Open(base, dirFlags, 0)
-	}
 	if err != nil {
 		return -1
 	}

@@ -11,14 +11,16 @@ const repo = resolve(import.meta.dir, "..");
 // hooks dir, with the Go binary built from the current source beside it when Go
 // is installed (the hook takes no binary path from its environment, and a
 // binary left in the repo tree may be stale). The shadow log goes to a temp
-// XDG_STATE_HOME, never ~.
+// HOME, never ~.
 const hooksSrc = resolve(repo, "agents/.claude/hooks");
 const goDir = resolve(hooksSrc, "push-guard-go");
 const hasGo = Bun.which("go") !== null;
 const scratch = mkdtempSync(resolve(tmpdir(), "push-guard-go-"));
 const liveHook = resolve(scratch, "hooks/push-guard.sh");
 const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
-const savedEnv = { XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+const savedEnv = { HOME: process.env.HOME };
+const testHome = resolve(scratch, "home");
+const shadowLogPath = resolve(testHome, ".local/state/push-guard/disagree.jsonl");
 
 // A hooks dir: push-guard.sh and push-guard.py (or a fake helper, Python code),
 // and push-guard-go/bin/push-guard when bin is "built" (a copy of goBin) or a
@@ -43,16 +45,18 @@ function hooksLayout(name: string, opts: { bin?: string; helper?: string } = {})
 hooksLayout("hooks");
 
 beforeAll(() => {
-  process.env.XDG_STATE_HOME = resolve(scratch, "state");
   if (!hasGo) {
     console.warn("push guard: Go is not installed, so the Go reading tests are skipped and hooks run without it");
-    return;
+  } else {
+    const build = Bun.spawnSync(["go", "build", "-trimpath", "-o", goBin, "."], {
+      cwd: goDir,
+      env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
+    });
+    if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
   }
-  const build = Bun.spawnSync(["go", "build", "-trimpath", "-o", goBin, "."], {
-    cwd: goDir,
-    env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
-  });
-  if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
+  // After the build, which keeps its cache under the real HOME.
+  require("node:fs").mkdirSync(testHome, { recursive: true });
+  process.env.HOME = testHome;
 }, 120_000);
 
 afterAll(() => {
@@ -484,14 +488,13 @@ describe("push-guard.sh with both readings", () => {
     const decision = run("git @(push)");
     expect(decision?.permissionDecision).toBe("deny");
     expect(decision?.permissionDecisionReason).toContain("go reading");
-    const log = require("node:fs").readFileSync(resolve(scratch, "state/push-guard/disagree.jsonl"), "utf8");
+    const log = require("node:fs").readFileSync(shadowLogPath, "utf8");
     expect(log).toContain('{"command":"git @(push)","python":"allow","go":"deny","denied_by":"go","rule":"git-unknown-subcommand"}');
   });
 
   test.skipIf(!hasGo)("logs a Python-only denial after answering", () => {
-    const log = resolve(scratch, "state/push-guard/disagree.jsonl");
     expect(run("echo a # don't")?.permissionDecision).toBe("deny");
-    expect(require("node:fs").readFileSync(log, "utf8")).toContain(
+    expect(require("node:fs").readFileSync(shadowLogPath, "utf8")).toContain(
       '{"command":"echo a # don\'t","python":"error","go":"allow","denied_by":"python","rule":"python-error"}',
     );
   });
