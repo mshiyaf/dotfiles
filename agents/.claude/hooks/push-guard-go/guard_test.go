@@ -332,7 +332,7 @@ func TestShadowLog(t *testing.T) {
 	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil {
 		t.Fatal(err)
 	}
-	want := map[string]string{"command": "git @(push)", "python": "allow", "go": "deny", "rule": "git-unknown-subcommand"}
+	want := map[string]string{"command": "git @(push)", "python": "allow", "go": "deny", "denied_by": "go", "rule": "git-unknown-subcommand"}
 	if len(e) != len(want) {
 		t.Errorf("unexpected fields: %v", e)
 	}
@@ -341,18 +341,50 @@ func TestShadowLog(t *testing.T) {
 			t.Errorf("%s = %q, want %q", k, e[k], v)
 		}
 	}
+	// A Python-only denial names the reading and its verdict.
+	if err := json.Unmarshal([]byte(lines[0]), &e); err != nil {
+		t.Fatal(err)
+	}
+	if e["denied_by"] != "python" || e["rule"] != "python-error" {
+		t.Errorf("python-only denial logged as %v", e)
+	}
 	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
 		t.Errorf("log mode %v", st.Mode().Perm())
 	}
 	// Rotation at 1 MB keeps one previous file.
-	big := strings.Repeat("x", shadowMax/2)
-	shadowLog(big, "error", nil)
-	shadowLog(big, "error", nil)
-	if _, err := os.Stat(p + ".1"); err != nil {
+	if err := os.WriteFile(p, []byte(strings.Repeat("x", shadowMax-10)+"\n"), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	shadowLog("ls", "error", nil)
+	if st, err := os.Stat(p + ".1"); err != nil || st.Size() != shadowMax-9 {
 		t.Fatalf("no rotation: %v", err)
 	}
-	if st, _ := os.Stat(p); st.Size() > shadowMax {
-		t.Errorf("log over 1 MB after rotation: %d", st.Size())
+	if data, _ := os.ReadFile(p); !strings.HasPrefix(string(data), `{"command":"ls"`) {
+		t.Errorf("new log after rotation: %q", data)
+	}
+}
+
+func TestShadowLogCapsRecords(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	p := filepath.Join(dir, "push-guard", "disagree.jsonl")
+	shadowLog(strings.Repeat("é", shadowMax), "error", nil)
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if len(data) > shadowRecordMax+256 {
+		t.Errorf("record of %d bytes, cap %d", len(data), shadowRecordMax)
+	}
+	var e map[string]any
+	if err := json.Unmarshal(data, &e); err != nil {
+		t.Fatalf("capped record is not JSON: %v", err)
+	}
+	if c, _ := e["command"].(string); !strings.HasPrefix(c, "éé") || strings.ContainsRune(c, '\uFFFD') {
+		t.Errorf("command cut badly: %q...", truncate(c, 20))
+	}
+	if e["truncated"] != true {
+		t.Errorf("truncated not marked: %v", e["truncated"])
 	}
 }
 

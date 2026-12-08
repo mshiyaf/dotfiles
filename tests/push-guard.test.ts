@@ -420,7 +420,7 @@ describe("push-guard.sh with both readings", () => {
     expect(decision?.permissionDecision).toBe("deny");
     expect(decision?.permissionDecisionReason).toContain("go reading");
     const log = require("node:fs").readFileSync(resolve(scratch, "state/push-guard/disagree.jsonl"), "utf8");
-    expect(log).toContain('{"command":"git @(push)","python":"allow","go":"deny","rule":"git-unknown-subcommand"}');
+    expect(log).toContain('{"command":"git @(push)","python":"allow","go":"deny","denied_by":"go","rule":"git-unknown-subcommand"}');
   });
 
   test("runs the Python reading alone when the binary is missing", () => {

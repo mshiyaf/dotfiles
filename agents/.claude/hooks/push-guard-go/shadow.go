@@ -5,16 +5,22 @@ import (
 	"os"
 	"path/filepath"
 	"syscall"
+	"unicode/utf8"
 )
 
 // The shadow log records every payload where the Go and Python readings
 // disagree, so the Go reading can be judged before the Python one is dropped.
-// It stays on this machine, holds only the command, both decisions and the
-// rule, and is rotated at 1 MB (one previous file, disagree.jsonl.1).
+// It stays on this machine, holds only the command (capped), both decisions,
+// which reading denied and the rule, and is rotated at 1 MB (one previous file,
+// disagree.jsonl.1).
 // It is written only to a regular file owned by this user, in a real (not
 // symlinked) directory owned by this user: never through a symlink, and never
 // blocking on a FIFO or device.
 const shadowMax = 1 << 20
+
+// shadowRecordMax caps the command text in one record, so no single record can
+// outgrow the rotation; a cut command is marked "truncated".
+const shadowRecordMax = 4 << 10
 
 func shadowPath() string {
 	dir := os.Getenv("XDG_STATE_HOME")
@@ -29,10 +35,12 @@ func shadowPath() string {
 }
 
 type shadowEntry struct {
-	Command string `json:"command"`
-	Python  string `json:"python"`
-	Go      string `json:"go"`
-	Rule    string `json:"rule"`
+	Command   string `json:"command"`
+	Truncated bool   `json:"truncated,omitempty"`
+	Python    string `json:"python"`
+	Go        string `json:"go"`
+	DeniedBy  string `json:"denied_by"`
+	Rule      string `json:"rule"`
 }
 
 // shadowLog appends one line when the readings disagree. Errors are ignored:
@@ -43,9 +51,16 @@ func shadowLog(command, python string, f *finding) {
 	if goDenies == pythonDenies {
 		return
 	}
-	entry := shadowEntry{Command: command, Python: python, Go: "allow"}
+	entry := shadowEntry{Command: command, Python: python, Go: "allow", DeniedBy: "python", Rule: "python-" + python}
 	if goDenies {
-		entry.Go, entry.Rule = "deny", f.Rule
+		entry.Go, entry.DeniedBy, entry.Rule = "deny", "go", f.Rule
+	}
+	if len(command) > shadowRecordMax {
+		cut := shadowRecordMax
+		for cut > 0 && !utf8.RuneStart(command[cut]) {
+			cut--
+		}
+		entry.Command, entry.Truncated = command[:cut], true
 	}
 	line, err := json.Marshal(entry)
 	if err != nil {
