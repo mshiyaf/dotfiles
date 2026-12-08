@@ -89,18 +89,27 @@ elif [ -n "$bin" ] && [ -e "$bin" ]; then
 	fi
 	timeout=()
 	command -v timeout >/dev/null 2>&1 && timeout=(timeout 5)
-	go_out=$(${timeout[@]+"${timeout[@]}"} "$bin" --decision "$decision" --dialect "$dialect" --python "$py_verdict" <"$tmp" 2>/dev/null)
-	go_status=$?
-	if [ $go_status -eq 124 ]; then
+	# The trailing "/status" keeps the output's exact bytes: $(...) alone would
+	# drop trailing newlines.
+	go_out=$(${timeout[@]+"${timeout[@]}"} "$bin" --decision "$decision" --dialect "$dialect" --python "$py_verdict" <"$tmp" 2>/dev/null; printf '/%d' "$?")
+	go_status=${go_out##*/}
+	go_out=${go_out%/*}
+	if [ "$go_status" -eq 124 ]; then
 		go_fail="go reading timed out"
-	elif [ $go_status -ne 0 ]; then
+	elif [ "$go_status" -ne 0 ]; then
 		go_fail="go reading crashed"
+	elif [ "$go_out" = $'allow\n' ]; then
+		go_out=allow
 	else
-		case "$go_out" in
-		allow) ;;
-		'{"hookSpecificOutput":'*'}') [[ "$go_out" == *$'\n'* ]] && go_fail="go reading printed invalid output" ;;
-		*) go_fail="go reading printed invalid output" ;;
-		esac
+		# Anything but "allow" or exactly one decision line, in main.go's shape and
+		# with the mode asked for, denies.
+		json_re='^\{"hookSpecificOutput":\{"hookEventName":"PreToolUse","permissionDecision":"'"$decision"'","permissionDecisionReason":"([^"\\[:cntrl:]]|\\["\\/bfnrt]|\\u[0-9a-fA-F]{4})*"\}\}$'
+		body=${go_out%$'\n'}
+		if [ "$body"$'\n' = "$go_out" ] && [[ $body =~ $json_re ]]; then
+			go_out=$body
+		else
+			go_fail="go reading printed invalid output"
+		fi
 	fi
 fi
 

@@ -490,10 +490,23 @@ describe("push-guard.sh with both readings", () => {
     ["prints nothing", "cat >/dev/null", "go reading printed invalid output"],
     ["prints junk", "cat >/dev/null; echo maybe", "go reading printed invalid output"],
     ["prints two lines", `cat >/dev/null; printf '%s\\n%s\\n' '{"hookSpecificOutput":{}}' allow`, "go reading printed invalid output"],
+    ["prints an empty decision", `cat >/dev/null; echo '{"hookSpecificOutput":{}}'`, "go reading printed invalid output"],
+    ["prints allow and blank lines", "cat >/dev/null; printf 'allow\\n\\n\\n'", "go reading printed invalid output"],
+    ["prints allow without a newline", "cat >/dev/null; printf allow", "go reading printed invalid output"],
+    ["prints a decision and a blank line", `cat >/dev/null; printf '%s\\n\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`, "go reading printed invalid output"],
+    ["prints a weaker decision", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed s/deny/ask/`, "go reading printed invalid output"],
+    ["prints an extra field", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed 's/}}$/,"x":1}}/'`, "go reading printed invalid output"],
+    ["prints a raw control byte", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed 's/no/n\\x01o/'`, "go reading printed invalid output"],
   ])("denies when the Go reading %s", (name, body, reason) => {
     const decision = run("ls", { PUSH_GUARD_BIN: fake(name.replace(/ /g, "-"), body) });
     expect(decision?.permissionDecision).toBe("deny");
     expect(decision?.permissionDecisionReason).toContain(reason);
+  });
+
+  test("passes on a well-formed Go decision as it is", () => {
+    const line = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'.replace('"no"', '"a \\"quoted\\" \\u003c reason"');
+    const decision = run("ls", { PUSH_GUARD_BIN: fake("well-formed", `cat >/dev/null; printf '%s\\n' '${line}'`) });
+    expect(decision).toEqual(JSON.parse(line).hookSpecificOutput);
   });
 
   test("denies when the Go reading times out", () => {
