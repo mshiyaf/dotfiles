@@ -15,6 +15,7 @@ const DEFAULTS = { tabs: [], active: null, page: "terminal", notes: "", size: 1,
 
 // Every copy of a mod shares globalThis: this is what the window is doing right now.
 const live = (globalThis.__floatSpace ??= { window: null, generation: 0, returnPane: null, pending: 0 });
+const freshAddresses = () => (live.freshAddresses ??= new Set());
 
 const state = () => ({ ...DEFAULTS, ...(shared(KEY) ?? {}) });
 const fail = (error) => notify({ title: "Float Space", body: String(error), level: "error" });
@@ -41,15 +42,15 @@ async function startTerminal() {
   return address;
 }
 
-// Tabs that still hold a slot, for the limit check. A saved tab counts until terminals()
-// reports it dead, so a shell that died while the window stood open frees its slot while a
-// tab the terminal list has not caught up with is not missed.
+// Tabs that still hold a slot, for the limit check. Saved tabs count only while live in
+// terminals(); a freshly launched address counts until that list first sees it.
 function liveTabs() {
+  const fresh = freshAddresses();
   const states = new Map(terminals().map((t) => [t.address, t.state]));
-  return state().tabs.filter((tab) => {
-    const known = states.get(tab.address);
-    return known === undefined || known === "live";
-  }).length;
+  for (const address of fresh) {
+    if (states.has(address)) fresh.delete(address);
+  }
+  return state().tabs.filter((tab) => states.get(tab.address) === "live" || fresh.has(tab.address)).length;
 }
 
 async function launchTab() {
@@ -62,6 +63,7 @@ async function launchTab() {
   } finally {
     live.pending--;
   }
+  freshAddresses().add(address);
   // A launch can outlast Esc. Reopening the hidden window must record where to return
   // focus, the same way show() does before it opens.
   if (!live.window) live.returnPane = focused()?.pane ?? live.returnPane ?? null;
@@ -211,6 +213,7 @@ export default class FloatSpace extends View {
       return { ...current, tabs, active, page: active ? current.page : "notes" };
     });
     if (!s) return;
+    freshAddresses().delete(address);
     openWindow(s);
     const ended = hc(["kill", address]);
     cx.spawn(async () => { await ended; });

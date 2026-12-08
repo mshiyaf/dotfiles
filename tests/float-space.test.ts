@@ -55,7 +55,7 @@ async function setup(initial: ReturnType<typeof tabState>, starts: Promise<Comma
   ];
   const live = (globalThis as typeof globalThis & { __floatSpace: Record<string, unknown> }).__floatSpace;
   const previousLive = { ...live };
-  Object.assign(live, { window: null, generation: 0, returnPane: null, pending: 0, key: undefined });
+  Object.assign(live, { window: null, generation: 0, returnPane: null, pending: 0, key: undefined, freshAddresses: new Set() });
   const pending: Promise<void>[] = [];
   const cx = {
     spawn: (task: () => Promise<void>) => { pending.push(task()); },
@@ -135,6 +135,40 @@ test("a saved tab still holds its slot while the terminal list lags", async () =
     // The new tab is not in terminals() yet, but it still fills the last slot.
     view.add(mod.cx);
     expect(mod.startCount).toBe(1);
+  } finally {
+    mod.restore();
+  }
+});
+
+test("a launched tab frees its slot after it is seen and disappears", async () => {
+  const first = deferred();
+  const second = deferred();
+  const mod = await setup(tabState(11), [first.promise, second.promise]);
+  const original = mod.stored.tabs.map((tab) => tab.address);
+  let visible = original;
+  mod.terminals.mockImplementation(() => visible.map((address) => ({ address, state: "live" })));
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    first.resolve(launched("t701"));
+    await mod.pending[0];
+
+    // The unseen launch still reserves the last slot.
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+
+    // Once listed as live, the address is no longer treated as freshly launched.
+    visible = [...original, "t701"];
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+
+    // Its later disappearance frees the slot without waiting for show() to reconcile.
+    visible = original;
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(2);
+    second.resolve(launched("t702"));
+    await Promise.all(mod.pending);
   } finally {
     mod.restore();
   }
