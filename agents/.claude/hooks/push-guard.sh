@@ -1,26 +1,89 @@
 #!/usr/bin/env bash
 #
 # Hook entry point: ask (Claude Code) or deny (Codex, workers run --yolo) before
-# any spelling of `git push`. Usage: push-guard.sh [ask|deny]   (default ask)
+# any spelling of `git push`.
+# Usage: push-guard.sh [ask|deny] [--dialect bash|zsh|both]   (defaults: ask, both)
 #
-# The checking is done by push-guard.py beside this file (shlex tokenizer, see its
-# header). This wrapper only runs it and fails closed: if python3 is missing, the
-# helper crashes or prints invalid output, it prints the chosen decision itself,
-# with no jq. One stowed copy (~/.claude/hooks/) serves both Claude and Codex.
+# Two readings decide, and either one denying is enough (union):
+# - push-guard.py beside this file (shlex tokenizer, see its header);
+# - the Go reading (push-guard-go/, a real shell parser), when its binary has been
+#   built with `make push-guard`. It is found beside this script's real path, so
+#   the stowed symlink in ~/.claude/hooks finds the binary in the repo checkout.
+#   --dialect names the agent's shell, parsed strictly; see docs/push-guard-parser.md.
+# A missing Go binary means the Python reading alone, exactly as before.
+# This wrapper fails closed: if python3 is missing, either reading crashes, times
+# out or prints invalid output, it prints the chosen decision itself, with no jq.
+# Disagreements between the readings go to a local shadow log written by the Go
+# binary (~/.local/state/push-guard/disagree.jsonl).
+# One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
 set -u
 
-decision=${1:-ask}
-case "$decision" in ask | deny) ;; *) decision=deny ;; esac
+decision=ask
+dialect=both
+while [ $# -gt 0 ]; do
+	case "$1" in
+	ask | deny) decision=$1 ;;
+	--dialect)
+		dialect=${2:-both}
+		shift
+		;;
+	--dialect=*) dialect=${1#--dialect=} ;;
+	*) decision=deny ;;
+	esac
+	shift
+done
+case "$dialect" in bash | zsh | both) ;; *) dialect=both ;; esac
 
 fail() {
 	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"push guard: could not check this command (%s) - stopping to stay safe"}}\n' "$decision" "$1"
 	exit 0
 }
 
-helper="${BASH_SOURCE[0]%/*}/push-guard.py"
+dir=${BASH_SOURCE[0]%/*}
+helper="$dir/push-guard.py"
 [ -f "$helper" ] || fail "helper missing"
 command -v python3 >/dev/null 2>&1 || fail "python3 missing"
 
-out=$(python3 -I "$helper" "$decision" 2>/dev/null) || fail "helper crashed"
-[ -z "$out" ] || printf '%s\n' "$out"
+input=$(cat)
+py_out=$(printf '%s' "$input" | python3 -I "$helper" "$decision" 2>/dev/null)
+py_status=$?
+
+# The Go reading. PUSH_GUARD_BIN overrides the path (tests); since the union can
+# only add denials, pointing it elsewhere can never allow what Python denies.
+real=$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) || real=${BASH_SOURCE[0]}
+bin=${PUSH_GUARD_BIN-${real%/*}/push-guard-go/bin/push-guard}
+go_out=allow
+go_fail=""
+if [ -n "$bin" ] && [ -x "$bin" ]; then
+	if [ $py_status -ne 0 ] || [[ "$py_out" == *"could not check"* ]]; then
+		py_verdict=error
+	elif [ -n "$py_out" ]; then
+		py_verdict=push
+	else
+		py_verdict=allow
+	fi
+	timeout=()
+	command -v timeout >/dev/null 2>&1 && timeout=(timeout 5)
+	go_out=$(printf '%s' "$input" | ${timeout[@]+"${timeout[@]}"} "$bin" --decision "$decision" --dialect "$dialect" --python "$py_verdict" 2>/dev/null)
+	go_status=$?
+	if [ $go_status -eq 124 ]; then
+		go_fail="go reading timed out"
+	elif [ $go_status -ne 0 ]; then
+		go_fail="go reading crashed"
+	else
+		case "$go_out" in
+		allow) ;;
+		'{"hookSpecificOutput":'*'}') [[ "$go_out" == *$'\n'* ]] && go_fail="go reading printed invalid output" ;;
+		*) go_fail="go reading printed invalid output" ;;
+		esac
+	fi
+fi
+
+[ $py_status -eq 0 ] || fail "helper crashed"
+if [ -n "$py_out" ]; then
+	printf '%s\n' "$py_out"
+	exit 0
+fi
+[ -z "$go_fail" ] || fail "$go_fail"
+[ "$go_out" = allow ] || printf '%s\n' "$go_out"
 exit 0
