@@ -242,6 +242,41 @@ describe("Amp shell tool integration", () => {
     expect(prompts).toBe(1);
   });
 
+  test.each([
+    ["a plain command", "git push"],
+    ["a truncated Unicode command", "git push origin feature-" + "é😀".repeat(55)],
+  ])("uses the real hook's push reason to offer approval for %s", async (_description, command) => {
+    linkSharedGuard();
+    delete process.env.AGENT_WORKER;
+    const hook = Bun.spawnSync([resolve(hooks, "push-guard.sh"), "deny"], {
+      stdin: Buffer.from(JSON.stringify({ tool_name: "shell_command", tool_input: { command } })),
+    });
+    expect(hook.exitCode, hook.stderr.toString()).toBe(0);
+    const decision = JSON.parse(hook.stdout.toString()).hookSpecificOutput;
+    expect(decision.permissionDecision).toBe("deny");
+    const prompts: string[] = [];
+
+    expect(await check(command, "shell_command", async ({ message }) => {
+      prompts.push(message);
+      return true;
+    })).toEqual({ action: "allow" });
+    expect(prompts).toEqual([`${command}\n\n${decision.permissionDecisionReason}`]);
+  });
+
+  test("rejects without prompting when a push reason does not match the hook's format", async () => {
+    delete process.env.AGENT_WORKER;
+    const reason = "push guard: this command publishes commits to a remote: an unexpected hook response";
+    const output = JSON.stringify({ hookSpecificOutput: { permissionDecision: "deny", permissionDecisionReason: reason } });
+    writeGuard(`printf '%s\\n' '${output}'`);
+    let prompts = 0;
+
+    expect(await check("git push", "shell_command", async () => {
+      prompts += 1;
+      return true;
+    })).toMatchObject({ action: "reject-and-continue", message: expect.stringContaining(reason) });
+    expect(prompts).toBe(0);
+  });
+
   test("shows both guard reasons when a command combines a destructive action and a push", async () => {
     linkSharedGuard();
     delete process.env.AGENT_WORKER;

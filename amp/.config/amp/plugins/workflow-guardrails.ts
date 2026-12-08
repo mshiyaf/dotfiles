@@ -51,8 +51,11 @@ async function checkSharedPush(hook: string, toolName: string, command: string, 
     const decision = JSON.parse(stdout)?.hookSpecificOutput;
     const reason = decision?.permissionDecisionReason;
     if (decision?.permissionDecision === "deny" && typeof reason === "string" && reason.trim()) {
-      // The shared hook also emits a deny when its own check fails.
-      return { reason, canConfirm: reason.startsWith("push guard: this command publishes commits to a remote:") };
+      // push-guard.py uses the same deny decision for pushes and check failures.
+      // Match its push reason exactly, including the first 100 Unicode code points.
+      const shownCommand = Array.from(command).slice(0, 100).join("");
+      const pushReason = `push guard: this command publishes commits to a remote: ${shownCommand}`;
+      return { reason, canConfirm: reason === pushReason };
     }
   } catch {
     // Invalid JSON is a guard failure.
