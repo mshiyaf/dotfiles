@@ -74,7 +74,7 @@ The walker lives in the same process, so there is one language for parsing and p
 - It gains one optional argument, `--dialect bash|zsh|both` (default `both`), set by each agent's hook config.
 - New source: `agents/.claude/hooks/push-guard-go/` (module, vendored deps, `main.go`, `walk.go`, `words.go`, tests).
   The binary installs to `~/.local/bin/push-guard` (or beside the hook) from a `make push-guard` target; it is never committed.
-- During rollout the wrapper runs the Go binary and the Python guard, and denies if either denies or fails (section 3).
+- During rollout the Go binary is the hook: the wrapper execs it, and it runs the Python guard as a child and denies if either reading denies or fails (section 3; see "Phase 1 status").
 - The binary prints a reason naming the rule that fired, so a false positive is easy to report.
 
 ### Parsing
@@ -387,21 +387,25 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
 
 - Module `agents/.claude/hooks/push-guard-go/` (`main.go`, `walk.go`, `words.go`, `source.go`, `shadow.go`, `guard_test.go`), with `mvdan.cc/sh/v3` v3.15.0 vendored.
   `make push-guard` builds a static binary offline (`CGO_ENABLED=0`, `-trimpath`, `-mod=vendor`, `GOPROXY=off`) to `agents/.claude/hooks/push-guard-go/bin/push-guard`, which git ignores; `make push-guard-test` runs the Go tests.
-- `push-guard.sh` resolves its own real path (`readlink -f`), so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout without restowing.
-  Both readings get the payload's exact bytes from a private temp file.
-  It runs the Python guard first and returns its denial at once; Go then runs only for the shadow log, detached.
-  Otherwise it runs the Go binary under `timeout -k 1 5` and denies on a crash, a timeout, no `timeout` tool, or output other than exactly `allow` or one decision line in `main.go`'s shape with the mode asked for.
-  A missing binary leaves the Python guard alone; one that is present but not runnable denies.
-  The mode comes only from the first argument; any other unknown argument or dialect denies.
-  `PUSH_GUARD_BIN` overrides the binary path for tests; nothing overrides the Python interpreter.
+- The Go binary is the hook entry point (review 2), so no byte handling, timing or process control is left in bash.
+  `push-guard.sh` checks only the first argument (exactly `ask` or `deny`, none means `ask`; anything else, empty included, denies every command), resolves its own real path (`command -p readlink -f`, so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout) and execs `push-guard-go/bin/push-guard` there with its arguments and untouched stdin.
+  Only a path that does not exist falls back to the Python guard alone, run exactly as before the Go reading; a part of the path that cannot be searched or is not a directory, or a binary that is not a runnable regular file, denies.
+  Nothing in the environment names another binary or interpreter.
   `agents/.stow-local-ignore` keeps the Go tree out of `~/.claude/hooks`.
+- The binary (`hook.go`) reads the payload's exact bytes (a NUL byte, invalid UTF-8 or more than 16 MB denies) and pipes them to `push-guard.py` (found beside its own real path, `/usr/bin/python3` preferred) in its own process group, with no temp file.
+  Python's denial is printed as soon as Python exits, without waiting for the Go reading; otherwise the Go reading is added (union).
+  Python's output is read up to 64 KB and accepted only when empty (allow) or exactly one line holding one JSON object in `emit()`'s shape with the mode asked for; the decision is re-encoded before it is printed, and anything else denies.
+  After Python exits its process group is killed; a child that left the group and still holds Python's output denies after 200 ms.
+  Time budget: 3 s for the whole hook, logging included, from the binary's start, well under the smallest agent deadline (Pi kills the hook at 5 s); when it runs out the binary prints a denial (in the asked mode), kills Python's group and exits.
+  The binary checks the arguments after the first; an unknown argument or dialect denies.
+  `--go-only` prints the Go reading alone (tests).
 - `--dialect zsh` for Claude Code (`agents/.claude/settings.json`) and Codex (`agents/.codex/hooks.json`): zsh is parsed strictly, the bash tree is walked when it parses.
   Pi keeps the default `both`.
   Command Code's own hook calls `push-guard.py` directly, not `push-guard.sh`, so it has no Go reading and no `--dialect` yet.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
 - Shadow log: `$XDG_STATE_HOME/push-guard/disagree.jsonl` (default `~/.local/state/...`), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
-  It is written after the decision, only to a regular file owned by the user in a real directory, with `O_NOFOLLOW` and `O_NONBLOCK`.
-- `push-guard.sh` prefers `/usr/bin/python3` over a `python3` on `PATH` (section 5 item 11).
+  It is written after the decision, only to a regular file owned by the user, with `O_NOFOLLOW` and `O_NONBLOCK`; every directory below `$XDG_STATE_HOME` or `$HOME` is opened with `openat` and `O_NOFOLLOW` (created 0700 when missing) and must be owned by the user, so a symlinked `~/.local/state` is refused.
+- Both the binary and the fallback prefer `/usr/bin/python3` over a `python3` on `PATH` (section 5 item 11).
 
 Hook latency over the 160 test commands, 3 runs each, through Bun `spawnSync`, with the machine under other load (load average about 2):
 
@@ -411,5 +415,7 @@ Hook latency over the 160 test commands, 3 runs each, through Bun `spawnSync`, w
 | After, Python alone (`/usr/bin/python3`) | 61 ms | 81 ms | 84 ms |
 | After, both readings | 55 to 85 ms | 88 to 89 ms | 104 ms |
 | Go binary alone | 2 to 3 ms | 2 to 3 ms | 4 ms |
+
+After review 2 (the Go binary as entry point), 6 commands x 30 runs through Python `subprocess`, `PATH=/usr/bin`: Go entry with the Python child p50 33 ms, p95 36 ms; Python alone (fallback) p50 31 ms, p95 33 ms.
 
 Not in Phase 1, as planned: abstract words and the both-ways option reading (Phase 2), so an unknown command name is not read as git and most of `deepPushCommands` is left to the Python reading; the mention rule, nested shells' stdin from pipes and the zsh-specific rules (Phase 3).
