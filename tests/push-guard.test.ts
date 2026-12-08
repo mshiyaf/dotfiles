@@ -635,6 +635,24 @@ describe("push-guard.sh with both readings", () => {
     expect(decision?.permissionDecisionReason).toContain("helper missing");
   });
 
+  // R3: a lookup error other than ENOENT (EIO on a failing disk, here
+  // ENAMETOOLONG in a copy of the hook whose Go directory has a 300-byte name)
+  // denies instead of falling back to Python alone.
+  test("denies on a lookup error other than does-not-exist", () => {
+    const fs = require("node:fs");
+    const dir = resolve(scratch, "lookup-error");
+    fs.mkdirSync(dir, { recursive: true });
+    const script = fs.readFileSync(resolve(hooksSrc, "push-guard.sh"), "utf8");
+    expect(script).toContain("push-guard-go");
+    fs.writeFileSync(resolve(dir, "push-guard.sh"), script.replaceAll("push-guard-go", "x".repeat(300)), { mode: 0o755 });
+    fs.copyFileSync(resolve(hooksSrc, "push-guard.py"), resolve(dir, "push-guard.py"));
+    for (const LANG of [process.env.LANG ?? "C", "en_IN.UTF-8"]) {
+      const r = hookRun(resolve(dir, "push-guard.sh"), ["deny"], bashPayload("ls"), { ...process.env, LANG, LANGUAGE: "de" });
+      expect(r.decision?.permissionDecision).toBe("deny");
+      expect(r.decision?.permissionDecisionReason).toContain("go reading not reachable");
+    }
+  });
+
   test.skipIf(!hasGo)("passes on Python's decision", () => {
     const helper = `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine('a "quoted" < reason'))})`;
     const decision = run("ls", withHelper("py-deny", helper));

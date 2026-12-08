@@ -58,14 +58,28 @@ if [ -f "$go" ] && [ -x "$go" ]; then
 fi
 # Not runnable: fall back only if some part of the path does not exist (ENOENT)
 # under a directory that can be searched. A part that exists but is not a
-# directory, a directory that cannot be searched, or a binary that exists but
-# is not a runnable regular file denies.
+# directory, a directory that cannot be searched, a binary that exists but is
+# not a runnable regular file, or any other lookup error denies.
+# `[ -e ]` is false on any stat error (EIO, ENAMETOOLONG ...), so the reason is
+# read from bash's own message for an open of the part, in the C locale, where
+# strerror(ENOENT) is "No such file or directory".
+lookup_error() {
+	(
+		exec 2>&1
+		LC_ALL=C
+		: <"$1"
+	)
+}
 p=${real%/*}
 missing=
 for name in push-guard-go bin push-guard; do
 	[ -d "$p" ] && [ -x "$p" ] || fail "go reading not reachable"
 	p=$p/$name
 	if ! [ -e "$p" ] && ! [ -L "$p" ]; then
+		case $(lookup_error "$p") in
+		*': No such file or directory') ;;
+		*) fail "go reading not reachable" ;;
+		esac
 		missing=1
 		break
 	fi
