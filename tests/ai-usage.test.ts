@@ -11,6 +11,14 @@ const roots: string[] = [];
 const fetchStub = `
 import fs from "node:fs";
 if (process.env.TEST_NOW) Date.now = () => Number(process.env.TEST_NOW);
+const parseJson = JSON.parse;
+JSON.parse = (...args) => {
+  const value = parseJson(...args);
+  if (process.env.FETCH_STATUS === "local-error" && value?.localError) {
+    Object.defineProperty(value, "usage", { get() { throw new TypeError("local profile parsing bug"); } });
+  }
+  return value;
+};
 globalThis.fetch = async (input, init) => {
   const authorization = init?.headers?.Authorization;
   fs.appendFileSync(process.env.FETCH_LOG, JSON.stringify({
@@ -22,12 +30,13 @@ globalThis.fetch = async (input, init) => {
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
   if (process.env.FETCH_DELAY) await Bun.sleep(Number(process.env.FETCH_DELAY));
   if (process.env.FETCH_STATUS === "invalid-json") return new Response("invalid JSON");
+  if (process.env.FETCH_STATUS === "local-error") return new Response(process.env.FETCH_BODY);
   const status = Number(process.env.FETCH_STATUS);
   if (status !== 200) return new Response(authorization, {
     status,
     headers: process.env.FETCH_RETRY_AFTER ? { "Retry-After": process.env.FETCH_RETRY_AFTER } : undefined,
   });
-  return Response.json(JSON.parse(process.env.FETCH_BODY));
+  return Response.json(parseJson(process.env.FETCH_BODY));
 };
 `;
 
@@ -54,7 +63,7 @@ function fixture(useXdg = false) {
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
   const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now }: {
-    status?: number | "throw" | "invalid-json"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
+    status?: number | "throw" | "invalid-json" | "local-error"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -170,6 +179,24 @@ test.each([
   const recovered = env.run({ body: rollingUsage(50), now: now + 30_000, args: ["--max-age", "30"] });
   expect(goPool(recovered.stdout).left).toBe(50);
   expect(env.requests()).toHaveLength(2);
+});
+
+test("retries an unexpected local exception instead of caching it", () => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const options = { status: "local-error" as const, body: { localError: true }, now };
+  const live = goPool(env.run(options).stdout);
+  const retry = goPool(env.run(options).stdout);
+  expect(live.rows).toMatchObject([unavailable("invalid usage response")]);
+  expect(retry).toEqual(live);
+  expect(env.requests()).toHaveLength(2);
+
+  const snapshot = JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"));
+  expect(snapshot[JSON.stringify([pool.agent, pool.account])].failedAt).toBeUndefined();
+  const recovered = env.run({ body: rollingUsage(50), now: now + 1 });
+  expect(goPool(recovered.stdout).left).toBe(50);
+  expect(env.requests()).toHaveLength(3);
 });
 
 test("refresh bypasses a fresh remote failure recorded in the same millisecond", () => {

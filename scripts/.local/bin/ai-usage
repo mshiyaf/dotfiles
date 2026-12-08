@@ -142,7 +142,8 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
         return rows;
       } catch (error) {
-        const failure = error instanceof UsageError ? error : new RemoteUsageError("invalid usage response");
+        // Unexpected exceptions can be local bugs, so report them without caching them.
+        const failure = error instanceof UsageError ? error : new UsageError("invalid usage response");
         const previousFailures = canBackOff(cached?.lastError) ? cached?.failures ?? 0 : 0;
         const failures = canBackOff(failure.message) ? Math.min(previousFailures + 1, retryDelays.length) : 0;
         const failedAt = Date.now();
@@ -230,7 +231,11 @@ async function getJson(url: string, headers: Record<string, string>, redirect?: 
     if (error instanceof UsageError) throw error;
     throw new RemoteUsageError(networkErrorNote);
   }
-  return JSON.parse(body);
+  try {
+    return JSON.parse(body);
+  } catch {
+    throw new RemoteUsageError("invalid usage response");
+  }
 }
 
 function epoch(value: unknown): number | null {
