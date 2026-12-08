@@ -233,11 +233,14 @@ async function getJson(url: string, headers: Record<string, string>, redirect?: 
     if (error instanceof UsageError) throw error;
     throw new RemoteUsageError(networkErrorNote);
   }
+  let data: unknown;
   try {
-    return JSON.parse(body);
+    data = JSON.parse(body);
   } catch {
     throw new RemoteUsageError("invalid usage response");
   }
+  if (!isRecord(data)) throw new RemoteUsageError("invalid usage response");
+  return data;
 }
 
 function epoch(value: unknown): number | null {

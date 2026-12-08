@@ -199,6 +199,25 @@ test("retries an unexpected local exception instead of caching it", () => {
   expect(env.requests()).toHaveLength(3);
 });
 
+test("caches null provider JSON as an invalid usage response", () => {
+  const env = fixture();
+  env.writeClaudeAccounts();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const live = JSON.parse(env.run({ now, body: null }).stdout);
+  const cached = JSON.parse(env.run({ now: now + 1, body: null }).stdout);
+
+  for (const account of ["personal", "work"]) {
+    const select = (pools: any[]) => pools.find((pool) => pool.agent === "Claude" && pool.account === account);
+    expect(select(live).rows).toMatchObject([{ note: "invalid usage response", lastError: "invalid usage response", used: null }]);
+    expect(select(cached)).toEqual(select(live));
+  }
+  expect(env.requests()).toHaveLength(2);
+  expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))).toMatchObject({
+    [JSON.stringify(["Claude", "personal"])]: { failedAt: now },
+    [JSON.stringify(["Claude", "work"])]: { failedAt: now },
+  });
+});
+
 test("refresh bypasses a fresh remote failure recorded in the same millisecond", () => {
   const env = fixture();
   env.writeKey();
