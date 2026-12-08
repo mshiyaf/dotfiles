@@ -517,11 +517,10 @@ func testHome(t *testing.T) string {
 
 func TestParseArgs(t *testing.T) {
 	ok := map[string]options{
-		"":                             {mode: "ask", dialect: "both"},
-		"ask":                          {mode: "ask", dialect: "both"},
-		"deny --dialect zsh":           {mode: "deny", dialect: "zsh"},
-		"ask --dialect=bash":           {mode: "ask", dialect: "bash"},
-		"deny --dialect zsh --go-only": {mode: "deny", dialect: "zsh", goOnly: true},
+		"":                   {mode: "ask", dialect: "both"},
+		"ask":                {mode: "ask", dialect: "both"},
+		"deny --dialect zsh": {mode: "deny", dialect: "zsh"},
+		"ask --dialect=bash": {mode: "ask", dialect: "bash"},
 	}
 	for in, want := range ok {
 		if got := parseArgs(strings.Fields(in)); got != want {
@@ -529,8 +528,9 @@ func TestParseArgs(t *testing.T) {
 		}
 	}
 	// The mode comes only from the first argument; anything unknown denies (Q7).
+	// --go-only exists only in the test build (-tags pushguard_goonly, R4).
 	for _, args := range [][]string{{""}, {"maybe"}, {"--dialect", "zsh"}, {"deny", "--dialect", "zsh", "ask"},
-		{"ask", "--bogus"}, {"ask", "--dialect"}, {"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}} {
+		{"ask", "--bogus"}, {"ask", "--dialect"}, {"deny", "--go-only"}, {"deny", "--dialect", "zsh", "--go-only"}, {"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}} {
 		if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
 			t.Errorf("%q: got %+v, want a denial", args, got)
 		}

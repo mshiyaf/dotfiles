@@ -18,6 +18,8 @@ const hasGo = Bun.which("go") !== null;
 const scratch = mkdtempSync(resolve(tmpdir(), "push-guard-go-"));
 const liveHook = resolve(scratch, "hooks/push-guard.sh");
 const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
+// The Go reading alone (--go-only) exists only in a test build (R4).
+const goOnlyBin = resolve(scratch, "go-only/push-guard");
 const savedEnv = { HOME: process.env.HOME };
 const testHome = resolve(scratch, "home");
 const shadowLogPath = resolve(testHome, ".local/state/push-guard/disagree.jsonl");
@@ -48,11 +50,13 @@ beforeAll(() => {
   if (!hasGo) {
     console.warn("push guard: Go is not installed, so the Go reading tests are skipped and hooks run without it");
   } else {
-    const build = Bun.spawnSync(["go", "build", "-trimpath", "-o", goBin, "."], {
-      cwd: goDir,
-      env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
-    });
-    if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
+    for (const [out, tags] of [[goBin, []], [goOnlyBin, ["-tags", "pushguard_goonly"]]] as const) {
+      const build = Bun.spawnSync(["go", "build", "-trimpath", ...tags, "-o", out, "."], {
+        cwd: goDir,
+        env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
+      });
+      if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
+    }
   }
   // After the build, which keeps its cache under the real HOME.
   require("node:fs").mkdirSync(testHome, { recursive: true });
@@ -428,7 +432,7 @@ const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "
 
 describe("Go reading alone", () => {
   const run = (command: string, dialect = "zsh") => {
-    const proc = Bun.spawnSync([goBin, "deny", "--dialect", dialect, "--go-only"], {
+    const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
     });
     expect(proc.exitCode).toBe(0);
@@ -452,6 +456,15 @@ describe("Go reading alone", () => {
 
   test.skipIf(!hasGo)("names the rule when it denies", () => {
     expect(run("git @(push)", "bash").permissionDecisionReason).toContain("git-unknown-subcommand");
+  });
+
+  // R4: the hook's own binary does not know --go-only, so it can never skip Python.
+  test.skipIf(!hasGo)("is refused by the hook", () => {
+    for (const hook of [liveHook, goBin]) {
+      const r = hookRun(hook, ["deny", "--dialect", "zsh", "--go-only"], bashPayload("ls"));
+      expect(r.decision?.permissionDecision).toBe("deny");
+      expect(r.decision?.permissionDecisionReason).toContain("unknown arguments");
+    }
   });
 });
 

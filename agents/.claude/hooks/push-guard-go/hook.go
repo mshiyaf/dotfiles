@@ -42,14 +42,15 @@ const (
 type options struct {
 	mode    string // ask or deny
 	dialect string
-	goOnly  bool   // print the Go reading alone (tests, item 8 of the brief)
+	goOnly  bool   // print the Go reading alone (test build only, item 8 of the brief)
 	bad     string // non-empty: the arguments are not understood, deny
 }
 
 // parseArgs reads push-guard.sh's arguments: [ask|deny] [--dialect bash|zsh|both].
 // No arguments means ask. The mode comes only from the first argument; any
 // other first argument, an unknown argument or dialect denies, in deny mode.
-// --go-only prints the Go reading alone, without Python and without the log.
+// --go-only prints the Go reading alone, without Python and without the log; it
+// is accepted only by the test build (goOnlyBuild) and denies in the hook.
 func parseArgs(args []string) options {
 	o := options{mode: "ask", dialect: "both"}
 	if len(args) > 0 {
@@ -65,7 +66,7 @@ func parseArgs(args []string) options {
 			i++
 		case strings.HasPrefix(a, "--dialect="):
 			o.dialect = strings.TrimPrefix(a, "--dialect=")
-		case a == "--go-only":
+		case a == "--go-only" && goOnlyBuild:
 			o.goOnly = true
 		default:
 			o.bad = "unknown arguments"

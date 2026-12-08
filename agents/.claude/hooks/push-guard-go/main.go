@@ -4,7 +4,8 @@
 // mvdan.cc/sh and walks the syntax tree for any `git push`, and denies if either
 // denies or fails. It prints nothing to allow, or one PreToolUse hook decision.
 //
-// Usage: push-guard [ask|deny] [--dialect bash|zsh|both] [--go-only]
+// Usage: push-guard [ask|deny] [--dialect bash|zsh|both]
+// The test build (-tags pushguard_goonly) also takes --go-only.
 //
 // See hook.go for the process handling and time budget, shadow.go for the local
 // log of disagreements, and docs/push-guard-parser.md for the design.
