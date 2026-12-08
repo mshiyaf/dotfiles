@@ -18,26 +18,37 @@
 # One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
 set -u
 
-decision=ask
+# The mode comes only from the first argument (anything but ask or deny means
+# deny); the rest may only be --dialect, and anything else unknown denies.
+decision=${1:-ask}
+case "$decision" in ask | deny) ;; *) decision=deny ;; esac
+[ $# -eq 0 ] || shift
 dialect=both
+bad_args=""
 while [ $# -gt 0 ]; do
 	case "$1" in
-	ask | deny) decision=$1 ;;
-	--dialect)
-		dialect=${2:-both}
-		shift
-		;;
 	--dialect=*) dialect=${1#--dialect=} ;;
-	*) decision=deny ;;
+	--dialect)
+		if [ $# -ge 2 ]; then
+			dialect=$2
+			shift
+		else
+			bad_args=1
+		fi
+		;;
+	*) bad_args=1 ;;
 	esac
 	shift
 done
-case "$dialect" in bash | zsh | both) ;; *) dialect=both ;; esac
+case "$dialect" in bash | zsh | both) ;; *) bad_args=1 ;; esac
+[ -z "$bad_args" ] || decision=deny
 
 fail() {
 	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"push guard: could not check this command (%s) - stopping to stay safe"}}\n' "$decision" "$1"
 	exit 0
 }
+
+[ -z "$bad_args" ] || fail "unknown arguments"
 
 dir=${BASH_SOURCE[0]%/*}
 helper="$dir/push-guard.py"

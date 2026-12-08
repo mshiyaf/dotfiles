@@ -446,6 +446,45 @@ describe("push-guard.sh with both readings", () => {
   }, 15_000);
 });
 
+describe("push-guard.sh arguments", () => {
+  const hook = resolve(repo, "agents/.claude/hooks/push-guard.sh");
+  const run = (args: string[], command: string) => {
+    const proc = Bun.spawnSync([hook, ...args], {
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
+      env: process.env,
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString().trim();
+    return out ? JSON.parse(out).hookSpecificOutput : null;
+  };
+
+  test.each([[["ask", "--dialect", "zsh"]], [["ask", "--dialect=bash"]], [["deny", "--dialect", "both"]], [["ask"]], [[]]])(
+    "accepts %p",
+    (args) => {
+      expect(run(args, "ls")).toBeNull();
+      expect(run(args, "git push")?.permissionDecision).toBe(args[0] ?? "ask");
+    },
+  );
+
+  // The mode comes only from the first argument; anything else unknown denies.
+  test.each([
+    [["deny", "--dialect", "zsh", "ask"]],
+    [["ask", "deny"]],
+    [["ask", "--bogus"]],
+    [["ask", "--dialect"]],
+    [["ask", "--dialect", "fish"]],
+    [["ask", "--dialect=", "zsh"]],
+  ])("denies with %p", (args) => {
+    expect(run(args, "git push")?.permissionDecision).toBe("deny");
+    expect(run(args, "ls")?.permissionDecision).toBe("deny");
+  });
+
+  test("an unknown first argument means deny, as before", () => {
+    expect(run(["--dialect", "zsh"], "git push")?.permissionDecision).toBe("deny");
+    expect(run(["maybe"], "git push")?.permissionDecision).toBe("deny");
+  });
+});
+
 describe("push guard against the older guard on main", () => {
   const all = [...pushCommands, ...deepPushCommands, ...dataPushText, ...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...reviewCases];
   // Each case also with common prefixes and suffixes, so the set covers more shapes.
