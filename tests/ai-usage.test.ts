@@ -342,7 +342,7 @@ test.each([400, 401, 403, 500, 503])("backs off only transient HTTP failures (HT
   expect(env.requests()).toHaveLength(2);
 });
 
-test.each([200, 401, 403, 429, 500])("renders cached Claude errors like live errors (HTTP %i)", (status) => {
+test.each([200, 401, 403, 429, 500])("renders cached Claude errors and adds an auth refresh hint (HTTP %i)", (status) => {
   const env = fixture();
   env.writeClaudeAccounts();
   const now = Date.parse("2026-02-15T00:00:00Z");
@@ -350,7 +350,10 @@ test.each([200, 401, 403, 429, 500])("renders cached Claude errors like live err
   const cached = env.run({ status, now: now + 1, json: false });
   expect(stdout.includes("run claude /login")).toBe(status === 401 || status === 403);
   expect(stdout.includes("rate limited")).toBe(status === 429);
-  expect(cached.stdout).toBe(stdout);
+  const expectedCached = status === 401 || status === 403
+    ? stdout.replaceAll("run claude /login", "run claude /login; ai-usage --refresh rechecks now")
+    : stdout;
+  expect(cached.stdout).toBe(expectedCached);
   expect(env.requests()).toHaveLength(2);
   const lastError = status === 200 ? "no limits returned" : `HTTP ${status}`;
   expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))).toMatchObject({

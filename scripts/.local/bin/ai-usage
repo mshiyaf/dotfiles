@@ -60,13 +60,16 @@ function httpError(response: Response): RemoteUsageError {
   return new RemoteUsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? retryAt : null);
 }
 
-function failedRows(agent: string, account: string, entry: SnapshotEntry): Row[] {
+const cachedFailureRows = new WeakSet<Row>();
+
+function failedRows(agent: string, account: string, entry: SnapshotEntry, cacheHit = false): Row[] {
   const { rows, fetchedAt, lastError, retryAt } = entry;
   const info = { lastError: lastError!, retryAt: retryAt ?? undefined };
-  if (fetchedAt !== null && rows.length) {
-    return rows.map((row) => ({ ...row, ...info, stale: true, fetchedAt }));
-  }
-  return [{ agent, account, pool: "default", limit: "-", used: null, resetAt: null, note: lastError!, ...info }];
+  const failed = fetchedAt !== null && rows.length
+    ? rows.map((row) => ({ ...row, ...info, stale: true, fetchedAt }))
+    : [{ agent, account, pool: "default", limit: "-", used: null, resetAt: null, note: lastError!, ...info }];
+  if (cacheHit) for (const row of failed) cachedFailureRows.add(row);
+  return failed;
 }
 
 const isRecord = (value: unknown): value is Record<string, unknown> =>
@@ -123,11 +126,11 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       const now = Date.now();
       const cachedAccount = account ?? cached?.rows[0]?.account ?? "default";
       if (cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
-        return failedRows(agent, cachedAccount, cached);
+        return failedRows(agent, cachedAccount, cached, true);
       }
       if (!refresh && cached?.failedAt !== undefined
         && (cached.failedAt >= requestedAt || now - cached.failedAt < maxAgeMs)) {
-        return failedRows(agent, cachedAccount, cached);
+        return failedRows(agent, cachedAccount, cached, true);
       }
       if (cached && !cached.lastError && cached.fetchedAt !== null
         && (cached.fetchedAt >= requestedAt || (!refresh && now - cached.fetchedAt < maxAgeMs))) {
@@ -641,7 +644,8 @@ function fetchStatus(row: Row): string {
   const hint = row.agent === "Claude" ? "run claude /login"
     : row.agent === "Codex" ? "run codex login"
     : row.agent === "OpenCode Go" ? "check the configured key" : "check your login";
-  return `${detail}, ${hint}`;
+  const refresh = cachedFailureRows.has(row) ? "; ai-usage --refresh rechecks now" : "";
+  return `${detail}, ${hint}${refresh}`;
 }
 
 const BAR_WIDTH = 12;
