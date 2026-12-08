@@ -81,6 +81,11 @@ async function reconcile() {
   const r = await hc(["ls", "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc ls exited ${r.code}`);
   const alive = new Set(JSON.parse(r.stdout).terminals.map((t) => t.address));
+  // Reconciliation also ends the launch grace period for terminals it has seen.
+  const fresh = freshAddresses();
+  for (const address of fresh) {
+    if (alive.has(address)) fresh.delete(address);
+  }
   return (s) => {
     const tabs = s.tabs.filter((t) => !listedTabs.has(t.address) || alive.has(t.address));
     const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;

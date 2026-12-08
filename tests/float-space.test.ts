@@ -174,6 +174,39 @@ test("a launched tab frees its slot after it is seen and disappears", async () =
   }
 });
 
+test("a reconciled launch frees its slot after it later disappears", async () => {
+  const first = deferred();
+  const second = deferred();
+  const list = deferred();
+  const mod = await setup(tabState(11), [first.promise, second.promise], list.promise);
+  const original = mod.stored.tabs.map((tab) => tab.address);
+  // The new address is absent before reconciliation and removed again afterward.
+  mod.terminals.mockImplementation(() => original.map((address) => ({ address, state: "live" })));
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    first.resolve(launched("t701"));
+    await mod.pending[0];
+    expect(mod.stored.tabs).toHaveLength(12);
+
+    // Reopening reconciles the launch while the user is away.
+    view.key({ key: "escape", modifiers: {} }, mod.cx);
+    view.init({}, mod.cx);
+    list.resolve(listed([...original, "t701"]));
+    await mod.pending[1];
+
+    // Its later external removal must free the slot without another seen-by-Add cycle.
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(2);
+    second.resolve(launched("t702"));
+    await mod.pending[2];
+    expect(mod.stored.active).toBe("t702");
+  } finally {
+    mod.restore();
+  }
+});
+
 test("a launch without an address saves nothing and reports an error", async () => {
   const start = deferred();
   const mod = await setup(tabState(1), [start.promise]);
