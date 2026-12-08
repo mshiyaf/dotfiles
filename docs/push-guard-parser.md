@@ -1,0 +1,257 @@
+# Push guard on a real shell parser
+
+Design for replacing the hand-rolled scanner in `agents/.claude/hooks/push-guard.py` with a walk over a real shell syntax tree.
+Status: proposal, nothing implemented.
+Measurements were taken on this machine (CachyOS, bash 5.3.20, zsh 5.9.2, Python 3.14.10, Bun 1.4.3, Go 1.27.3) on 2026-12-08.
+
+## Why
+
+The guard tokenizes with `shlex` and then re-implements shell grammar on top: comments, heredocs, `$'...'`, substitutions, `case` inside `$(...)`, line continuations.
+Every one of those has been a bug, and every fix round on the parked `fix/push-guard-valueerror` branch created new ones (3 reviews, 15 blocking findings).
+The merged `fix/push-guard-adjacency` work closed the word-adjacency hole by running two readings (legacy and current) and denying if either denies, which is safe but leaves both readings with the same root problem.
+
+Today's guard on the goal cases (checked with `/usr/bin/python3 -I agents/.claude/hooks/push-guard.py deny`):
+
+| Command | Today | Wanted |
+| --- | --- | --- |
+| `# it's fine` newline `ls` | could not check (ValueError) | allow |
+| `python3 -c "print(1)" # what's` | ValueError | allow |
+| `echo a # don't` | ValueError | allow |
+| `echo $'a\'b'` | ValueError | allow |
+| `x=C; git "-$x" . push` | allow | deny |
+| `git @(push)` (bash extglob) | allow | deny |
+| `set -- . push; git -C "$\<newline>@"` (D3) | allow | deny |
+| `echo 'git push' \| sh` | allow | deny (proposed, see Risks) |
+
+Over 3000 real Claude Code Bash commands sampled from local transcripts, the current guard returned "could not check" for 6 (0.2%) and denied 25; `bash -n` accepted all 3000.
+
+## Facts that shape the design
+
+- **zsh is the main dialect here, not bash.**
+  `$SHELL` is `/usr/bin/zsh`, Claude Code's Bash tool runs commands in zsh on this machine (a glob error in this session came back as `(eval):1: no matches found`), and Codex session logs show `["/usr/bin/zsh","-lc",...]` for 4241 of 4243 shell calls (1 `bash -lc`, 1 `zsh -c`).
+  The parser must handle zsh as a first-class dialect, with bash for nested `bash -c` and for agents that use bash.
+- **Latency is already over budget.**
+  The hook runs `python3` from `PATH`, which is a mise shim here: `python3 -I -c pass` takes about 65 ms through the shim and 30 ms as `/usr/bin/python3`.
+  The current guard costs p50 30 ms, p95 40 ms, max 69 ms per call with `/usr/bin/python3` (3000 corpus commands), and 60 to 120 ms through `push-guard.sh` with the shim, depending on load.
+  Python's startup plus `import json, re, shlex` alone is about 50 ms, so no Python-based parser can meet a 50 ms budget reliably.
+- **A real shell cannot be used as the parser.**
+  The `f() { CMD }; declare -f f` trick normalizes comments and `$'...'` nicely, but a command containing a newline, `}`, and a new `__g() {` escapes the function and runs.
+  Verified in the scratchpad: `true` / `}` / `touch pwned` / `__g() {` / `true` created the file.
+  `bash -n` and `zsh -n` only answer "does it parse", with no tree, and they are still useful as test oracles.
+- **Parsing depends on shell options.**
+  `git @(push)` is a syntax error in bash unless `extglob` is on at parse time, and valid with it; zsh parses it as a glob group.
+  `echo ===` fails at run time in zsh (equals expansion: `zsh:1: == not found`) and prints `===` in bash.
+  11 of the 3000 corpus commands fail `zsh -n` for that reason (`echo ======` separators), while bash accepts all of them.
+
+## 1. Parser options
+
+| Option | On this machine | Startup | zsh | Failure mode | Maintenance |
+| --- | --- | --- | --- | --- | --- |
+| `mvdan.cc/sh/v3/syntax` as a Go library, in our own small Go binary | Go 1.27.3 installed; module not downloaded (v3.15.0, released 2026-12-01, per proxy.golang.org) | A stdlib Go binary that decodes the hook JSON: about 4 ms including `sh -c` (`sh -c true` alone is 2 ms) | `LangZsh`, documented "experimental and incomplete" (issue 120); v3.15.0 added `repeat`, `always`, alternate loop forms, `{echo foo}` blocks, glob groups | Strict: returns an error, never a silently partial tree | Active (v3.15.0 fixed many heredoc and comment bugs); typed AST; MIT-style BSD licence |
+| `shfmt --to-json` plus a walker in Python or TS | `shfmt` not installed; `extra/shfmt 3.14.1` available | Two processes: walker runtime plus a Go binary | Same parser as above | Same; plus a JSON schema to track | JSON schema published in v3.15.0 |
+| tree-sitter-bash via py-tree-sitter | `tree-sitter` 0.26.9 lib and CLI installed, but no bash grammar (`extra/tree-sitter-bash 0.25.1` available); no Python bindings (`import tree_sitter` fails, no Arch package) | Python 30 ms floor plus import; native parse of a tiny file through the CLI is about 4 ms | No zsh grammar | Error recovery: inserts `ERROR`/`MISSING` nodes and keeps going, so every such node must deny | Grammar targets bash only |
+| web-tree-sitter under Bun | Bun installed; npm packages not installed | Bun 4 to 7 ms plus WASM grammar load (not measured) | No | Same error recovery | Two npm packages, WASM builds |
+| bashlex (Python) | Not installed, not packaged for Arch | Python floor, over budget | No | Port of bash 4.3's grammar; its README lists unsupported constructs (not verified here) | Slow-moving, GPLv3 |
+| Oils `osh -n` (AST dump) | Not installed; `extra/oils-for-unix 0.38.0` available | Native binary, probably a few ms (not measured) | No | Rejects some valid bash on purpose (static parsing) | Active, but the AST dump format is for debugging, not a stable interface |
+| `bash -n` / `zsh -n` | Installed | 2.5 ms each | Real zsh | Yes/no only, option-dependent | None, but no tree |
+| `declare -f` normalizer | Installed | Few ms | n/a | Executes injected code (verified) | Rejected |
+
+Not measured because nothing was installed: mvdan's parse time (the Go startup number above is for a stdlib-only binary), tree-sitter-bash, web-tree-sitter, Oils.
+Phase 0 measures them before any decision is final.
+
+Amp orbs: the orb image's toolchain is not known from this repo; `make amp-global-sync` syncs "orb-safe" skills and plugins, and `.agents/setup` installs dependencies per repo.
+A static Go binary has no runtime dependencies, so it can be built once per platform and copied in, or built by `.agents/setup` if Go exists there (open question).
+
+**Recommendation: a small Go binary using `mvdan.cc/sh/v3/syntax` as a library**, vendored (`go mod vendor`) so builds are offline and pinned.
+It is the only option that has a typed, strict, maintained parser for both bash and zsh and fits the latency budget with room to spare.
+The walker lives in the same process, so there is one language for parsing and policy, and no JSON schema in between.
+
+## 2. Recommended design
+
+### Process shape
+
+- `push-guard.sh` keeps its interface: payload JSON on stdin, `ask` or `deny` as the first argument, a PreToolUse decision (or nothing) on stdout, fail closed on any crash.
+- It gains one optional argument, `--dialect bash|zsh|both` (default `both`), set by each agent's hook config.
+- New source: `agents/.claude/hooks/push-guard-go/` (module, vendored deps, `main.go`, `walk.go`, `words.go`, tests).
+  The binary installs to `~/.local/bin/push-guard` (or beside the hook) from a `make push-guard` target; it is never committed.
+- During rollout the wrapper runs the Go binary and the Python guard, and denies if either denies or fails (section 3).
+- The binary prints a reason naming the rule that fired, so a false positive is easy to report.
+
+### Parsing
+
+- Parse the whole command once per dialect in the set: bash as `LangBash` (which parses extglob unconditionally, a superset of bash with extglob off), zsh as `LangZsh`.
+  `sh`, `dash` and `ksh` strings handed to a nested shell are parsed as bash (on Arch `sh` is bash; `LangPOSIX` rejects bash syntax that would then deny).
+- Each successful tree is walked; a push in any tree denies.
+- A parse error in any dialect of the set denies with "could not parse as <dialect>".
+  With the default `both`, this costs one extra false positive class: valid bash that mvdan's zsh parser does not handle yet.
+  Phase 0 measures that rate on the 18,914 unique real commands in local transcripts; if it is above an agreed budget (proposed 0.1%), the walk falls back to the bash tree plus the zsh overlay below for those commands only, and logs them.
+- Comments, `$'...'`, line continuations, heredocs and `case` are the parser's problem, which is the point: all four ValueError cases parse normally and are allowed; `git push # don't` still denies.
+
+### Abstract words
+
+Each AST word is evaluated into a list of *fields*, where a field is either known text or an unknown with a shape.
+This replaces the regexes `UNKNOWN_WORD`, `EXPANSION`, `mask_quoted`, `could_be` and `may_split`.
+
+- Literal parts (unquoted, single-quoted, double-quoted, `$'...'` decoded by the parser, with NUL truncation as bash and zsh do) become known text.
+- A quoted expansion (`"$x"`, `"$(cmd)"`) is one field of unknown text that may be empty.
+- An unquoted expansion, `"$@"`, `"${a[@]}"`, `${a[*]}`, zsh `$=x` and `${(s:...:)x}` / `${(f)x}` / `${(z)x}` become zero or more fields of unknown text.
+  Under zsh, unquoted `$x` does not split by default, but the walk uses the bash reading too, so both are covered.
+- Brace expansion is expanded exactly with `syntax.SplitBraces` (bounded at 256 results; above that the word is unknown).
+- An unquoted glob (`*`, `?`, `[`, extglob `@(...)`, zsh `#`, `~`, `^` and glob groups) is zero or more fields that may be any file name; it "could be" a target name if a conservative match says the pattern can match it.
+- **Constant propagation:** literal assignments in the same command text (`x=C`, `x='...'`, `declare`, `local`, `export`, `typeset`, `readonly`, and `for x in a b` over literal words) give `$x` the set of those values, flow-insensitively (every assignment anywhere counts).
+  A name that is also assigned non-literally, by `read`, `printf -v`, `mapfile`, `declare -n`, `getopts`, or not at all (environment) is unknown.
+  If `IFS` is assigned anywhere, splitting of known values is unknown too.
+  This is what closes D1 (`x=C; git "-$x" . push` evaluates `"-$x"` to `-C`).
+- A word whose candidate expansions exceed a bound (64 combinations) is unknown.
+
+"Could be X" for a word means: some instantiation of its fields could produce exactly `X`, or a path ending in `/X`, or text that starts with X and then splits.
+This keeps the adjacency rules (A1 `push${x}HEAD`, A4 `git${y}`) without regexes.
+
+### The walk
+
+The walker is an exhaustive switch over `syntax.Node` types; **an unknown node type denies** ("unsupported syntax"), so a parser upgrade cannot silently skip new constructs.
+
+What is visited, everywhere in the tree, whether or not it would run:
+
+- Every command substitution, process substitution (`<(...)`, `>(...)`), backtick, arithmetic expansion and `[[ ]]` / `(( ))` operand, including inside assignment values, redirection targets, array subscripts, `case` words and patterns, `[[ ]]`, parameter expansion defaults (`${x:-$(cmd)}`), and unquoted heredoc bodies.
+- Every function body (zsh anonymous functions too), as if called.
+- Every branch of `if`, `case`, `&&`, `||`, loops, `always`, coprocesses and subshells.
+
+Simple commands (`syntax.CallExpr`):
+
+1. Prefix assignments (and `export`, `declare` and friends) are recorded for constant propagation and checked for names whose value a program later runs as code: `PS1`, `PS2`, `PS4`, `PROMPT_COMMAND` (the shell), `GIT_SSH_COMMAND`, `GIT_EDITOR`, `GIT_PAGER`, `GIT_SEQUENCE_EDITOR` (git runs them with `sh -c`, so `GIT_SSH_COMMAND='git push; ssh' git fetch` pushes).
+   Their literal values are parsed as code; unknown values fall under the mention rule below.
+   The same applies to git `-c` values of `core.sshCommand`, `core.editor`, `core.pager`, `sequence.editor` and `!` helpers.
+   `BASH_ENV` and `ENV` name a file, which is out of reach.
+   `GIT_CONFIG_COUNT` / `GIT_CONFIG_KEY_n` / `GIT_CONFIG_VALUE_n` / `GIT_CONFIG_PARAMETERS` assignments that define `alias.*` feed the git alias table; non-literal ones make aliases unknown.
+2. Keywords and precommand modifiers are stripped: `!`, `time`, `coproc`, and zsh `noglob`, `nocorrect`, `-`, `builtin`, `command`, `exec`.
+   zsh `=git` resolves to `git` (equals expansion).
+3. Wrappers are unwrapped with per-program option tables (a table, not code paths): `env` (`-u`, `-C`, `-S`/`--split-string`, `-iS` clusters, assignments), `sudo`/`doas` (value options, `-s`/`-i` with a command), `nohup`, `setsid`, `nice -n`, `ionice`, `chrt`, `taskset`, `stdbuf -i/-o/-e`, `timeout` (options plus a duration), `flock`, `xargs` (value options), `watch` (joins its words as a `sh -c` string), `script -c`, `su`/`runuser -c`, `find -exec/-execdir/-ok/-okdir`, `parallel`.
+   If an option value in a wrapper could split (unquoted unknown), the command position is unknown: deny if any later field could start a push (the "found, not fixed" `sudo -u $x status` case is covered when `$x` is assigned literally in the text, and otherwise follows rule 5).
+4. Programs that run code from strings: `bash`/`sh`/`zsh`/`dash`/`ksh` with `-c` (parse the string in that shell's dialect), `eval`, `trap 'code' SIG`, `emulate -c` (zsh), `source`/`.` of `/dev/stdin` or a process substitution, `su -c`, `ssh host cmd...` (the remote command is scanned as code; it pushes on the remote host, which is still a push), `git -c alias.x='!cmd'`.
+   A fully literal string is parsed and walked recursively (depth limit 8, then deny).
+   A string with unknown parts is walked with each unknown as a placeholder field; if the literal parts mention `push` the string denies.
+5. Command name:
+   - `git` or `git-push` (by basename, or "could be" with a literal part): run the git analysis below.
+   - A bare unknown (`$EDITOR file`): not read as git itself, as today, unless constant propagation gives it values; each later suffix is scanned as a possible command (the adjacency rule).
+   - A function or alias name defined in the text: its body was already walked.
+   - Anything else: allowed; its arguments are only walked for substitutions.
+
+Git analysis:
+
+- Global options from a table with their arity (`-C`, `-c`, `--git-dir`, `--work-tree`, `--namespace`, `--super-prefix`, `--config-env`, `--exec-path` read both ways, `--no-pager`, ...).
+- An option word that is unknown but could be an option with a value (D1 without propagation: `"-$x"`) is read both ways: as a flag and as taking the next field.
+  The subcommand is then a set of candidate positions; deny if any candidate could be `push` or a push alias.
+- An option value that is zero-or-more fields (D3: `-C "$@"`, `-C $dir`) makes the subcommand position unknown: deny if any later field could be push, as today for unquoted values.
+  The parser removes the backslash-newline inside `"$\<newline>@"`, so D3 is just `-C "$@"`.
+- A subcommand that is unknown, a glob or an extglob (D2: `git @(push)`) denies, as today.
+- Aliases: `-c alias.x=...`, `--config-env`, `GIT_CONFIG_*` (literal), resolved up to 5 levels; `!` aliases are parsed as bash.
+  `-c include.path=...`, a non-literal `GIT_CONFIG_*`, or `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`/`HOME`/`XDG_CONFIG_HOME` set in the text make aliases unknown: then any subcommand that is not a built-in git command denies.
+- Push spellings: `push` and `git-push` as today; whether to add `send-pack`, `http-push`, `subtree push`, `lfs push`, `svn dcommit` is an open question.
+
+Pipelines and the "data becomes code" rule:
+
+- A pipeline stage that is a shell reading stdin (`sh`, `bash -s`, `zsh` with no script argument, `source /dev/stdin`, `xargs sh -c ...`, `xargs git`) makes the earlier stages' output code.
+  If any literal text in the earlier stages (decoded, including heredoc and here-string bodies) mentions `push`, deny.
+  This decides `echo 'git push' | sh` as deny, and keeps `echo 'git push' | grep x` and `curl url | sh` (no push in the text) allowed.
+- The same mention rule applies to the other places where data turns into code and the walker cannot see the final text: `eval` or `sh -c` with unknown parts, `trap` with unknown parts, zsh `${(e)...}` and `$~x`, glob qualifiers `(e:...:)` and `(+fn)`, `functions[name]=...` (zsh), arithmetic subscripts that index with a variable (`(( a[$i] ))` re-evaluates `$i`'s text), and a heredoc fed to a shell.
+- Data that never appears in the command text (a script file on disk, a remote script, a variable from the environment) is out of reach by design; the worker `pushInsteadOf` backstop covers workers.
+
+Fail closed (deny with a named reason):
+
+- Parse error in a dialect of the set; unknown node type; depth over 8; more than 64 candidate expansions in a sensitive position; brace expansion over 256 results; alias chain over 5; unknown alias source with a non-built-in subcommand; any panic (recovered and turned into a deny, and the wrapper denies on a crash anyway).
+
+### Where zsh differs
+
+Handled in the zsh tree, or by a zsh overlay on the bash tree if Phase 0 shows gaps:
+
+- `=git` equals expansion; `repeat N cmd`; `noglob`, `nocorrect`, `-` precommand modifiers; `always` blocks; anonymous functions `() { ... }`; short loop forms (`for x in a; git push`, `while cond; cmd`); `{git push}` without spaces; `if [[ x ]] git push`.
+- No word splitting of unquoted `$x` by default (the bash reading still splits, so the union is stricter), `$=x`, `${(s:...:)x}`, `${(z)x}`.
+- `setopt extendedglob` patterns (`push[0-9]#`, B5), `ksh_glob` (`@(push)`), glob qualifiers that run code `(e:...:)` and `(+fn)`, parameter flags `(e)`, `$~x`.
+- `emulate -c 'code'`, `functions[f]='code'`, `autoload`, `zmodload` are code or code-loading builtins.
+- Comments: zsh turns off `interactive_comments` only for `zsh -i` reading stdin; bash `-i -c` with `shopt -u interactive_comments` turns them off.
+  The F1 case from the parked branch: when a nested shell may run with comments off (`setopt`/`shopt` mentioning comments, `bash -i`, `zsh -i` from stdin), parse its code a second time with `#` as a word character (mvdan has no switch for this; the walker re-parses with comments masked to a placeholder word) and deny if either reading pushes.
+
+## 3. Migration
+
+1. **Union first.**
+   The Go binary is added as a third reading next to the Python legacy and current readings: deny if any reading denies or fails.
+   This can only add denials, so it never allows anything today's guard denies.
+   The Python readings stay unchanged and frozen (no more fix rounds on them).
+2. **Shadow log.**
+   Every disagreement is appended locally to `~/.local/state/push-guard/disagree.jsonl` (command, which reading denied, rule).
+   It never leaves the machine and is rotated at 1 MB.
+3. **Gate to drop the Python readings** (user decision when met):
+   - All of `tests/push-guard.test.ts` passes through the Go binary alone, including `pushCommands`, `deepPushCommands`, the review lists and the "against the older guard on main" comparison.
+   - Every case in both history briefs (F1 to F6, R1 to R4, B1 to B5 and the NIT from push-guard-valueerror; A1 to A5, C1 to C5, D1 to D3 and the "found, not fixed" list from push-guard-adjacency) is a test with the expected decision.
+   - The differential fuzz gate below is clean.
+   - The 18,914-command corpus replay: every command Python allows and Go denies is listed with its rule, and the false-positive rate is under the agreed budget.
+   - N days (proposed 7) of shadow log with no unexplained "Python denies, Go allows".
+   - The four ValueError cases are then allowed: the only commands that move from deny to allow are ones the oracle shows do not push.
+4. **Differential fuzz gate.**
+   - Generator: atoms from all test and review cases (wrappers, git options, expansions as prefixes and suffixes, quotes, comments with apostrophes, heredocs, `case`, extglob, zsh forms, aliases, `env -S`, pipes into shells), combined randomly; 10 seeds of 100k.
+   - For every command where Python denies and Go allows: run it in bash and in zsh (and `bash -O extglob`, `zsh -o extendedglob`) inside `bwrap` (installed) with no network, a tmpfs home, an empty working directory containing files named `push` and `git`, and fake ELF `git` and `git-push` binaries first on `PATH` that record their argv.
+     It is a hit if any fake git saw `push` (or a push alias) as its subcommand.
+   - The gate is 0 hits; each hit becomes a failing-first test.
+   - Every command both `bash -n` and `zsh -n` reject must be denied by Go.
+5. **Pi and Amp.**
+   Pi already pipes the payload to `~/.claude/hooks/push-guard.sh deny` and treats stderr, a timeout or bad output as a block; no change.
+   Amp currently has its own tokenizer in `workflow-guardrails.ts` (`blockedCommandReason`).
+   When it delegates, it should spawn `push-guard.sh deny` the same way Pi does, keep its own check as an extra reading (union), and block when the hook is missing in worker mode.
+   In orbs, the binary (or the Python fallback) must be present; until it is, the wrapper's existing "helper missing" path denies.
+6. **Fallback when the binary is missing** (for example a fresh machine before `make push-guard`): the wrapper runs the Python guard alone, which is today's behaviour, so a missing build is never weaker than today.
+
+## 4. Phased plan
+
+Each phase is one worker brief on its own branch, failing-first tests, one commit per item, `env -u GIT_CONFIG_COUNT -u GIT_CONFIG_KEY_0 -u GIT_CONFIG_VALUE_0 bun test` and `git diff --check` green.
+
+**Phase 0: spike (needs approval to download the Go module into a scratch module cache).**
+Build a throwaway binary in a scratchpad with `mvdan.cc/sh/v3@v3.15.0` that parses stdin in bash and zsh and prints the tree.
+Acceptance: p50 and p95 latency on the corpus through `sh -c` (target p95 under 15 ms); parse failure counts for both dialects on the 18,914 unique transcript commands and the Codex logs, compared with `bash -n` and `zsh -n`; parse results for every goal and history case (extglob, `=git`, `repeat`, glob qualifiers, `$'...'` with `\0`, comments with apostrophes, `case` in `$(...)`, heredoc continuation cases); a go or no-go note with the numbers.
+
+**Phase 1: skeleton and wiring.**
+Go module with vendored deps, `make push-guard`, wrapper runs Go then Python and denies if either denies, `--dialect` from each agent config, shadow log, crash and missing-binary paths deny or fall back as specified.
+Walker covers lists, pipelines, subshells, functions, substitutions, heredocs, plain `git ... push`, `git-push`, `-C`/`-c` options, `sudo`/`env` basics.
+Acceptance: `pushCommands` and `safeCommands` pass through the Go binary alone; the four ValueError cases parse and are allowed by Go; a Go test proves an unknown node type denies; hook latency p95 with both readings is no worse than today's.
+
+**Phase 2: abstract words and git analysis.**
+Fields, splitting, brace and glob handling, constant propagation, git option table with both-ways reading, aliases (including `GIT_CONFIG_*`).
+Acceptance: D1, D2, D3, A1 to A5, C1 to C5 and the adjacency "found, not fixed" cases deny; `PATH=$PATH:/x ls`, `echo $HOME`, `git log $ref`, `A=$B git status`, `git -C "$dir" status` allow; `deepPushCommands` pass.
+
+**Phase 3: code from data and zsh.**
+Shells, `eval`, `trap`, `emulate -c`, `source /dev/stdin`, `ssh`, `xargs`, `find -exec`, `watch`, `env -S`, `PS4`/`PROMPT_COMMAND`, the pipe-into-shell mention rule, zsh precommand modifiers, `=cmd`, `repeat`, glob qualifiers, `(e)` flags, `functions[...]`, comments-off re-parse.
+Acceptance: every F, R, B case and the NIT from push-guard-valueerror has its expected decision; `echo 'git push' | sh` denies (if approved); `echo 'git push' | grep x` allows.
+
+**Phase 4: gates.**
+The fuzz generator, the `bwrap` execution oracle and the corpus replay as scripts under `tests/` (the oracle is opt-in, not part of `bun test`), plus a `bun test` case that runs the Go binary over every test and review case and asserts it never allows what the Python guard denies, apart from a reviewed allowlist of cases the oracle shows do not push.
+Acceptance: gate clean as defined in section 3; numbers in the brief's Result.
+
+**Phase 5: Amp delegation.**
+Amp's plugin spawns the shared hook, keeps its own check as a second reading, blocks when the hook is missing for workers.
+Acceptance: `tests/push-guard.test.ts` "Amp push guard" plus `deepPushCommands` through the Amp plugin.
+
+**Phase 6: graduation (user decision).**
+After the gate and N days of shadow log, drop the Python readings from the wrapper (keep `push-guard.py` only as the missing-binary fallback, or delete it).
+Acceptance: the four ValueError cases are allowed end to end through `push-guard.sh`; hook p95 under 15 ms.
+
+## 5. Risks and open questions
+
+1. Approve downloading `mvdan.cc/sh/v3` (and running `go mod vendor`) for Phase 0, and adding a Go module to the dotfiles repo?
+2. How should the binary reach Amp orbs and fresh machines: built by `make` and `.agents/setup` (needs Go there), or a prebuilt static binary copied by `amp-global-sync`?
+3. Approve the pipe-into-shell rule: deny when a shell reads stdin from a pipeline whose literal text mentions `push` (`echo 'git push' | sh` denies; `curl url | sh` stays allowed)?
+4. mvdan's zsh support is experimental; if Phase 0 shows real commands failing the zsh parse, accept the fallback (bash tree plus zsh overlay for those commands, logged), or deny them?
+5. Should `--dialect` be per agent (`zsh` for Claude Code and Codex here, from `$SHELL` and the Codex logs), or always `both`?
+   `both` is safer and costs one extra parse (sub-millisecond, to be measured).
+6. Add other push spellings: `git send-pack`, `git http-push`, `git subtree push`, `git lfs push`, `git svn dcommit`, `gh repo sync`?
+   Today only `push` and `git-push` are caught.
+7. Aliases from the user's real git config (`git p` with `alias.p=push` in `~/.gitconfig`) are not seen today; reading `git config --get-regexp '^alias\.'` per call adds a process (about 2 ms).
+   Worth it, or rely on the worker `pushInsteadOf` backstop?
+8. Risk: false positives move rather than vanish.
+   Strict parsing denies anything the parser rejects; `echo ======` is a real error in zsh, and new constructs default to deny.
+   The shadow log and corpus replay are there to size this before graduation.
+9. Risk: the union keeps today's false positives (the ValueErrors) until graduation, so the user-visible benefit arrives only in Phase 6.
+   An earlier alternative is to let the Go reading override a Python *parse error* (not a Python push finding) once Phase 3 passes; that breaks "never allow what today denies" for those inputs and needs an explicit decision.
+10. Risk: flow-insensitive constant propagation and the mention rule are heuristics.
+    They only add denials over the field model, so they cannot weaken the guard, but they can deny commands like `msg='do not push'; echo "$msg" | sh -c cat`.
+11. Unrelated finding: `push-guard.sh` runs `python3` from `PATH`, which is a mise shim here and costs about 35 ms per call on top of Python itself.
+    Using `/usr/bin/python3` when present (or `command -v` outside mise shims) would roughly halve today's hook latency without touching the guard logic.
