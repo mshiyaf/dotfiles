@@ -188,10 +188,15 @@ func decodeANSIC(s string) string {
 		case 'c':
 			if i+1 < len(s) {
 				i++
-				if s[i]&0x1f == 0 {
+				// As bash's TOCTRL: \c? is DEL, otherwise the low five bits.
+				ctl := s[i] & 0x1f
+				if s[i] == '?' {
+					ctl = 0x7f
+				}
+				if ctl == 0 {
 					return b.String()
 				}
-				b.WriteByte(s[i] & 0x1f)
+				b.WriteByte(ctl)
 			} else {
 				b.WriteString(`\c`)
 			}

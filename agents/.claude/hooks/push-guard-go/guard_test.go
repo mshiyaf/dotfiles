@@ -193,6 +193,7 @@ func TestANSICDecode(t *testing.T) {
 	cases := map[string]string{
 		`it\0\'x`: "it", `a\'b`: "a'b", `pu\x73h`: "push", `é`: "é", `\101\x42`: "AB",
 		`a\nb`: "a\nb", `x\c@y`: "x", `\q`: `\q`, `\x`: `\x`,
+		`\c?`: "\x7f", `\ca\cZ`: "\x01\x1a",
 	}
 	for in, want := range cases {
 		if got := decodeANSIC(in); got != want {
