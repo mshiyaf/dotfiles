@@ -332,9 +332,25 @@ describe("Claude Code push guard hook", () => {
   test("fails closed with valid JSON when python3 is not on PATH", () => {
     const proc = Bun.spawnSync(["/bin/bash", resolve(repo, hook), "deny"], {
       stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"ls"}}'),
-      env: { PATH: "/nonexistent" },
+      env: { PATH: "/nonexistent", PUSH_GUARD_PYTHON: "/nonexistent/python3" },
     });
     expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+
+  test("prefers /usr/bin/python3 over a python3 on PATH", () => {
+    const fs = require("node:fs");
+    const bin = fs.mkdtempSync(resolve(tmpdir(), "push-guard-path-"));
+    try {
+      // A python3 on PATH that would allow everything is not used when /usr/bin/python3 exists.
+      fs.writeFileSync(resolve(bin, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
+      const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
+        stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PUSH_GUARD_BIN: "" },
+      });
+      expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+    } finally {
+      fs.rmSync(bin, { recursive: true, force: true });
+    }
   });
 
   test("settings register the hook for Bash and keep the literal ask rule", () => {

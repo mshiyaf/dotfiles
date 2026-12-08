@@ -42,10 +42,15 @@ fail() {
 dir=${BASH_SOURCE[0]%/*}
 helper="$dir/push-guard.py"
 [ -f "$helper" ] || fail "helper missing"
-command -v python3 >/dev/null 2>&1 || fail "python3 missing"
+# Prefer the system Python: a python3 found on PATH may be a version-manager shim
+# (mise), which costs about 35 ms per call. PUSH_GUARD_PYTHON overrides it (tests).
+python=${PUSH_GUARD_PYTHON-/usr/bin/python3}
+if [ ! -x "$python" ]; then
+	python=$(command -v python3 2>/dev/null) || fail "python3 missing"
+fi
 
 input=$(cat)
-py_out=$(printf '%s' "$input" | python3 -I "$helper" "$decision" 2>/dev/null)
+py_out=$(printf '%s' "$input" | "$python" -I "$helper" "$decision" 2>/dev/null)
 py_status=$?
 
 # The Go reading. PUSH_GUARD_BIN overrides the path (tests); since the union can
