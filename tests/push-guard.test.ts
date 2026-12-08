@@ -458,6 +458,20 @@ describe("push-guard.sh with both readings", () => {
     expect(run("git push", { PUSH_GUARD_BIN: resolve(scratch, "missing") })?.permissionDecision).toBe("deny");
   });
 
+  test("denies when the Go binary is present but not runnable", () => {
+    const fs = require("node:fs");
+    const notExec = resolve(scratch, "not-exec");
+    fs.writeFileSync(notExec, "#!/bin/sh\necho allow\n", { mode: 0o644 });
+    const dangling = resolve(scratch, "dangling");
+    fs.rmSync(dangling, { force: true });
+    fs.symlinkSync(resolve(scratch, "nowhere"), dangling);
+    for (const bin of [notExec, scratch, dangling]) {
+      const decision = run("ls", { PUSH_GUARD_BIN: bin });
+      expect(decision?.permissionDecision).toBe("deny");
+      expect(decision?.permissionDecisionReason).toContain("go reading not runnable");
+    }
+  });
+
   test.each([
     ["crashes", "exit 3", "go reading crashed"],
     ["prints nothing", "cat >/dev/null", "go reading printed invalid output"],

@@ -71,7 +71,11 @@ real=$(readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) || real=${BASH_SOURCE[0]}
 bin=${PUSH_GUARD_BIN-${real%/*}/push-guard-go/bin/push-guard}
 go_out=allow
 go_fail=""
-if [ -n "$bin" ] && [ -x "$bin" ]; then
+# Only a missing binary falls back to Python alone; one that is there but cannot
+# run (no execute bit, a directory, a dangling link) is a failure and denies.
+if [ -n "$bin" ] && { [ -e "$bin" ] || [ -L "$bin" ]; } && { [ ! -f "$bin" ] || [ ! -x "$bin" ]; }; then
+	go_fail="go reading not runnable"
+elif [ -n "$bin" ] && [ -e "$bin" ]; then
 	if [ $py_status -ne 0 ] || [[ "$py_out" == *"could not check"* ]]; then
 		py_verdict=error
 	elif [ -n "$py_out" ]; then
