@@ -653,6 +653,31 @@ describe("push-guard.sh with both readings", () => {
     }
   });
 
+  // R7: without readlink -f the hook runs as the old wrapper did (Python beside
+  // the invoked script), unless a Go binary is known to be there.
+  test("runs Python alone when the real path cannot be resolved and no binary is beside the hook", () => {
+    const fs = require("node:fs");
+    const noReadlink = (name: string, bin?: string) => {
+      const hook = hooksLayout(name, bin === undefined ? {} : { bin });
+      const script = fs.readFileSync(hook, "utf8");
+      expect(script).toContain("command -p readlink");
+      fs.writeFileSync(hook, script.replaceAll("command -p readlink", "command -p no-such-readlink"));
+      return hook;
+    };
+    const plain = noReadlink("no-readlink");
+    expect(run("ls", plain)).toBeNull();
+    expect(run("git push", plain)?.permissionDecision).toBe("deny");
+    const helperGone = noReadlink("no-readlink-no-helper");
+    fs.rmSync(resolve(helperGone, "../push-guard.py"));
+    expect(run("ls", helperGone)?.permissionDecisionReason).toContain("helper missing");
+    // Anything at the binary's place beside the invoked script denies.
+    for (const [name, bin] of [["no-readlink-bin", "echo allow"], ["no-readlink-empty-bin", ""]]) {
+      const decision = run("ls", noReadlink(name, bin));
+      expect(decision?.permissionDecision).toBe("deny");
+      expect(decision?.permissionDecisionReason).toContain("could not find the hook's real path");
+    }
+  });
+
   test.skipIf(!hasGo)("passes on Python's decision", () => {
     const helper = `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine('a "quoted" < reason'))})`;
     const decision = run("ls", withHelper("py-deny", helper));

@@ -8,15 +8,18 @@
 # with --helper=<push-guard.py beside this script, as invoked>, then its own
 # arguments, and untouched stdin; the binary runs that push-guard.py as a child
 # (denying with "helper missing" when it is not there), adds its own reading (a
-# real shell parser) and denies if either denies or fails, within a 3 s budget. See push-guard-go/hook.go and
-# docs/push-guard-parser.md. The binary is found beside this script's real path,
-# so the stowed symlink in ~/.claude/hooks finds it in the repo checkout.
+# real shell parser) and denies if either denies or fails, within a 3 s budget.
+# See push-guard-go/hook.go and docs/push-guard-parser.md. The binary is found
+# beside this script's real path (readlink -f), so the stowed symlink in
+# ~/.claude/hooks finds it in the repo checkout.
 #
 # Only a binary that does not exist falls back to the Python guard alone, which
 # runs exactly as before the Go reading: push-guard.py (shlex tokenizer, see its
 # header), failing closed if python3 is missing or the helper crashes. A binary
 # that is there but cannot run (not an executable ELF file, or its exec fails),
-# or a path that cannot be looked up, denies.
+# or a path that cannot be looked up (any error but ENOENT), denies. Without
+# readlink the real path is unknown: Python alone, as the old wrapper, unless a
+# push-guard-go is beside the invoked script, which denies.
 # The first argument must be exactly ask or deny (none means ask); anything else
 # denies. The other arguments are checked by the binary.
 # One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
@@ -35,56 +38,67 @@ ask | deny) ;;
 	;;
 esac
 
-# The binary's place comes only from this script's real path: no PATH lookup
-# and no other location. readlink comes from the system's default PATH.
-real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ] ||
-	fail "could not find the hook's real path"
-go=${real%/*}/push-guard-go/bin/push-guard
 helper="${BASH_SOURCE[0]%/*}/push-guard.py"
-if [ -f "$go" ] && [ -x "$go" ]; then
-	# Only an ELF file is exec'd: bash runs any other executable file as a
-	# script, and an empty one would exit 0 with no output, an allow. The magic
-	# is read byte by byte (C locale) in a subshell.
-	magic=$(
-		LC_ALL=C
-		IFS= read -r -N 4 m <"$go" 2>/dev/null
-		printf '%s' "${m-}"
-	)
-	[ "$magic" = $'\x7fELF' ] || fail "go reading not runnable"
-	# A failed exec returns here instead of exiting the shell with no output.
-	shopt -s execfail
-	exec "$go" --helper="$helper" "$@"
-	fail "go reading not runnable"
-fi
-# Not runnable: fall back only if some part of the path does not exist (ENOENT)
-# under a directory that can be searched. A part that exists but is not a
-# directory, a directory that cannot be searched, a binary that exists but is
-# not a runnable regular file, or any other lookup error denies.
-# `[ -e ]` is false on any stat error (EIO, ENAMETOOLONG ...), so the reason is
-# read from bash's own message for an open of the part, in the C locale, where
-# strerror(ENOENT) is "No such file or directory".
-lookup_error() {
-	(
+
+# absent PATH: true only if PATH does not exist (ENOENT), not even as a dangling
+# symlink. `[ -e ]` is false on any stat error (EIO, ENAMETOOLONG ...), so the
+# reason is read from bash's own message for an open of PATH, in the C locale,
+# where strerror(ENOENT) is "No such file or directory".
+absent() {
+	[ -e "$1" ] || [ -L "$1" ] && return 1
+	case $(
 		exec 2>&1
 		LC_ALL=C
 		: <"$1"
-	)
+	) in
+	*': No such file or directory') return 0 ;;
+	*) fail "go reading not reachable" ;;
+	esac
 }
-p=${real%/*}
-missing=
-for name in push-guard-go bin push-guard; do
-	[ -d "$p" ] && [ -x "$p" ] || fail "go reading not reachable"
-	p=$p/$name
-	if ! [ -e "$p" ] && ! [ -L "$p" ]; then
-		case $(lookup_error "$p") in
-		*': No such file or directory') ;;
-		*) fail "go reading not reachable" ;;
-		esac
-		missing=1
-		break
+
+# run_go: exec the binary if it is there, return if it does not exist, deny
+# otherwise. Its place comes only from this script's real path: no PATH lookup
+# and no other location.
+run_go() {
+	local go=$1/push-guard-go/bin/push-guard p=$1 name
+	if [ -f "$go" ] && [ -x "$go" ]; then
+		# Only an ELF file is exec'd: bash runs any other executable file as a
+		# script, and an empty one would exit 0 with no output, an allow. The
+		# magic is read byte by byte (C locale) in a subshell.
+		local magic
+		magic=$(
+			LC_ALL=C
+			IFS= read -r -N 4 m <"$go" 2>/dev/null
+			printf '%s' "${m-}"
+		)
+		[ "$magic" = $'\x7fELF' ] || fail "go reading not runnable"
+		# A failed exec returns here instead of exiting the shell with no output.
+		shopt -s execfail
+		exec "$go" --helper="$helper" ${args[@]+"${args[@]}"}
+		fail "go reading not runnable"
 	fi
-done
-[ -n "$missing" ] || fail "go reading not runnable"
+	# Not runnable: fall back only if some part of the path does not exist
+	# (ENOENT) under a directory that can be searched. A part that exists but is
+	# not a directory, a directory that cannot be searched, a binary that exists
+	# but is not a runnable regular file, or any other lookup error denies.
+	for name in push-guard-go bin push-guard; do
+		[ -d "$p" ] && [ -x "$p" ] || fail "go reading not reachable"
+		p=$p/$name
+		absent "$p" && return
+	done
+	fail "go reading not runnable"
+}
+
+# readlink comes from the system's default PATH. Without it (or if it fails) the
+# hook runs as the old wrapper did, with the Python guard beside the invoked
+# script, unless a Go tree is there: then the binary is known to exist but cannot
+# be reached through the real path, and that denies.
+args=("$@")
+if real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ]; then
+	run_go "${real%/*}"
+else
+	absent "${BASH_SOURCE[0]%/*}/push-guard-go" || fail "could not find the hook's real path"
+fi
 
 # The Python guard alone, as before the Go reading.
 [ -f "$helper" ] || fail "helper missing"
