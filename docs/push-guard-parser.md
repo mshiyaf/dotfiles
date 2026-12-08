@@ -1,7 +1,7 @@
 # Push guard on a real shell parser
 
 Design for replacing the hand-rolled scanner in `agents/.claude/hooks/push-guard.py` with a walk over a real shell syntax tree.
-Status: proposal, nothing implemented.
+Status: Phase 0 done (go); Phase 1 implemented on `feat/push-guard-go-p1` (see "Phase 1 status" at the end).
 Measurements were taken on this machine (CachyOS, bash 5.3.20, zsh 5.9.2, Python 3.14.10, Bun 1.4.3, Go 1.27.3) on 2026-12-08.
 
 ## Why
@@ -380,3 +380,30 @@ Both gaps should get Go tests in Phase 1 (with the exact cases above) and are wo
   Glob groups, qualifiers (including `(e:...:)` and `(+fn)`), `#` repetition and `@(...)` arrive as literals, so the abstract-word code must scan zsh literals for glob characters and the qualifier mention rule must read the literal text; it gets no node to hang them on.
 - **Latency budget**: 6 ms p95 through `sh -c` for parsing both dialects leaves about 9 ms for the walker, the Python readings during the union phase aside.
   Since the Python readings cost 30 ms or more, the union phase (Phase 1 to 5) will not meet 15 ms; that target only applies after Phase 6, as written.
+
+## Phase 1 status
+
+Implemented on `feat/push-guard-go-p1`, 2026-12-08.
+
+- Module `agents/.claude/hooks/push-guard-go/` (`main.go`, `walk.go`, `words.go`, `source.go`, `shadow.go`, `guard_test.go`), with `mvdan.cc/sh/v3` v3.15.0 vendored.
+  `make push-guard` builds a static binary offline (`CGO_ENABLED=0`, `-trimpath`, `-mod=vendor`, `GOPROXY=off`) to `agents/.claude/hooks/push-guard-go/bin/push-guard`, which git ignores; `make push-guard-test` runs the Go tests.
+- `push-guard.sh` resolves its own real path (`readlink -f`), so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout without restowing.
+  It runs the Python guard, then the Go binary (5 s `timeout`), and denies if either denies or fails; a Go crash, timeout or output other than `allow` or one hook JSON line denies; a missing binary leaves the Python guard alone.
+  `PUSH_GUARD_BIN` and `PUSH_GUARD_PYTHON` override the paths for tests.
+- `--dialect zsh` for Claude Code (`agents/.claude/settings.json`) and Codex (`agents/.codex/hooks.json`): zsh is parsed strictly, the bash tree is walked when it parses.
+  Pi keeps the default `both`.
+  Command Code's own hook calls `push-guard.py` directly, not `push-guard.sh`, so it has no Go reading and no `--dialect` yet.
+- Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
+- Shadow log: `$XDG_STATE_HOME/push-guard/disagree.jsonl` (default `~/.local/state/...`), fields `command`, `python` (`allow`, `push` or `error`), `go` and `rule`, mode 0600, rotated to `.1` at 1 MB.
+- `push-guard.sh` prefers `/usr/bin/python3` over a `python3` on `PATH` (section 5 item 11).
+
+Hook latency over the 160 test commands, 3 runs each, through Bun `spawnSync`, with the machine under other load (load average about 2):
+
+| Hook | p50 | p95 | max |
+| --- | --- | --- | --- |
+| Before (Python through the mise shim) | 53 to 61 ms | 122 to 126 ms | 131 ms |
+| After, Python alone (`/usr/bin/python3`) | 61 ms | 81 ms | 84 ms |
+| After, both readings | 55 to 85 ms | 88 to 89 ms | 104 ms |
+| Go binary alone | 2 to 3 ms | 2 to 3 ms | 4 ms |
+
+Not in Phase 1, as planned: abstract words and the both-ways option reading (Phase 2), so an unknown command name is not read as git and most of `deepPushCommands` is left to the Python reading; the mention rule, nested shells' stdin from pipes and the zsh-specific rules (Phase 3).
