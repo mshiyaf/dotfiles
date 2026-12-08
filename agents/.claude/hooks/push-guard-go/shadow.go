@@ -4,12 +4,16 @@ import (
 	"encoding/json"
 	"os"
 	"path/filepath"
+	"syscall"
 )
 
 // The shadow log records every payload where the Go and Python readings
 // disagree, so the Go reading can be judged before the Python one is dropped.
 // It stays on this machine, holds only the command, both decisions and the
 // rule, and is rotated at 1 MB (one previous file, disagree.jsonl.1).
+// It is written only to a regular file owned by this user, in a real (not
+// symlinked) directory owned by this user: never through a symlink, and never
+// blocking on a FIFO or device.
 const shadowMax = 1 << 20
 
 func shadowPath() string {
@@ -51,16 +55,45 @@ func shadowLog(command, python string, f *finding) {
 	if p == "" {
 		return
 	}
-	if err := os.MkdirAll(filepath.Dir(p), 0o700); err != nil {
+	out := openShadow(p)
+	if out == nil {
 		return
 	}
-	if st, err := os.Stat(p); err == nil && st.Size()+int64(len(line))+1 > shadowMax {
-		_ = os.Rename(p, p+".1")
-	}
-	out, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		return
+	if st, err := out.Stat(); err == nil && st.Size()+int64(len(line))+1 > shadowMax {
+		out.Close()
+		if err := os.Rename(p, p+".1"); err != nil {
+			return
+		}
+		if out = openShadow(p); out == nil {
+			return
+		}
 	}
 	defer out.Close()
 	_, _ = out.Write(append(line, '\n'))
+}
+
+// openShadow opens the log for appending, or returns nil when it is not safe to.
+func openShadow(p string) *os.File {
+	dir := filepath.Dir(p)
+	if err := os.MkdirAll(dir, 0o700); err != nil {
+		return nil
+	}
+	uid := os.Getuid()
+	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || !ownedBy(st, uid) {
+		return nil
+	}
+	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return nil
+	}
+	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !ownedBy(st, uid) {
+		f.Close()
+		return nil
+	}
+	return f
+}
+
+func ownedBy(st os.FileInfo, uid int) bool {
+	sys, ok := st.Sys().(*syscall.Stat_t)
+	return ok && int(sys.Uid) == uid
 }

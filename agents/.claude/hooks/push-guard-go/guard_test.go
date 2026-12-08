@@ -5,7 +5,9 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"syscall"
 	"testing"
+	"time"
 
 	"mvdan.cc/sh/v3/syntax"
 )
@@ -351,5 +353,65 @@ func TestShadowLog(t *testing.T) {
 	}
 	if st, _ := os.Stat(p); st.Size() > shadowMax {
 		t.Errorf("log over 1 MB after rotation: %d", st.Size())
+	}
+}
+
+// The log never follows a symlink, never blocks on a FIFO and writes only to a
+// regular file in a real directory.
+func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
+	disagree := func(dir string) {
+		t.Setenv("XDG_STATE_HOME", dir)
+		done := make(chan struct{})
+		go func() { shadowLog("git @(push)", "allow", &finding{Rule: "x"}); close(done) }()
+		select {
+		case <-done:
+		case <-time.After(2 * time.Second):
+			t.Fatal("shadowLog blocked")
+		}
+	}
+
+	// A symlink at the log path.
+	dir := t.TempDir()
+	outside := filepath.Join(t.TempDir(), "outside")
+	if err := os.WriteFile(outside, nil, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	os.MkdirAll(filepath.Join(dir, "push-guard"), 0o700)
+	if err := os.Symlink(outside, filepath.Join(dir, "push-guard", "disagree.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	disagree(dir)
+	if data, _ := os.ReadFile(outside); len(data) != 0 {
+		t.Errorf("followed a symlinked log: %q", data)
+	}
+
+	// A symlinked state directory.
+	dir = t.TempDir()
+	target := t.TempDir()
+	if err := os.Symlink(target, filepath.Join(dir, "push-guard")); err != nil {
+		t.Fatal(err)
+	}
+	disagree(dir)
+	if entries, _ := os.ReadDir(target); len(entries) != 0 {
+		t.Errorf("followed a symlinked log directory: %v", entries)
+	}
+
+	// A FIFO at the log path, with and without a reader.
+	dir = t.TempDir()
+	os.MkdirAll(filepath.Join(dir, "push-guard"), 0o700)
+	fifo := filepath.Join(dir, "push-guard", "disagree.jsonl")
+	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
+		t.Fatal(err)
+	}
+	disagree(dir)
+	r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer r.Close()
+	disagree(dir)
+	buf := make([]byte, 64)
+	if n, _ := r.Read(buf); n != 0 {
+		t.Errorf("wrote to a FIFO: %q", buf[:n])
 	}
 }

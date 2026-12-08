@@ -148,16 +148,17 @@ func main() {
 	} else {
 		shown, f = decide(raw, readings)
 	}
+	if f == nil {
+		fmt.Println("allow")
+	} else {
+		reason := "push guard (go reading, " + f.Rule + "): " + f.Detail
+		if f.Rule == "push" {
+			reason = "push guard: " + f.Detail + ": " + truncate(shown, 100)
+		}
+		fmt.Println(hookJSON(*decision, reason))
+	}
+	// The decision is out before the shadow log is touched.
 	if *python != "" {
 		shadowLog(shown, *python, f)
 	}
-	if f == nil {
-		fmt.Println("allow")
-		return
-	}
-	reason := "push guard (go reading, " + f.Rule + "): " + f.Detail
-	if f.Rule == "push" {
-		reason = "push guard: " + f.Detail + ": " + truncate(shown, 100)
-	}
-	fmt.Println(hookJSON(*decision, reason))
 }
