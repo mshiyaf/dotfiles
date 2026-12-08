@@ -255,3 +255,128 @@ Acceptance: the four ValueError cases are allowed end to end through `push-guard
     They only add denials over the field model, so they cannot weaken the guard, but they can deny commands like `msg='do not push'; echo "$msg" | sh -c cat`.
 11. Unrelated finding: `push-guard.sh` runs `python3` from `PATH`, which is a mise shim here and costs about 35 ms per call on top of Python itself.
     Using `/usr/bin/python3` when present (or `command -v` outside mise shims) would roughly halve today's hook latency without touching the guard logic.
+
+## Phase 0 results
+
+Measured on 2026-12-08 on the same machine, with `mvdan.cc/sh/v3@v3.15.0` in a scratch module cache and a throwaway binary in the scratchpad (nothing added to the repo).
+The binary reads a command (or a hook JSON payload with `-hook`) on stdin, parses it with `syntax.LangBash` and `syntax.LangZsh` (`KeepComments(false)`), and prints ok or the error per dialect, with an optional tree dump.
+
+**Verdict: go**, with two parser gaps that the walker must fail closed on (below) and `--dialect` per agent instead of `both` by default.
+
+### Build and latency
+
+- Build: `CGO_ENABLED=0 go build -trimpath -ldflags='-s -w'` with Go 1.27.3; about 7 s cold, static ELF, 3.1 MB.
+  The build pulls in only `mvdan.cc/sh/v3/syntax` and `mvdan.cc/sh/v3/fileutil` beyond the standard library; the other modules in `go.sum` are test dependencies and are not compiled.
+- Latency, as the hook would call it (`sh -c '<binary> -hook'` with the payload JSON on stdin, parse in both dialects), run serially over all 39,983 corpus commands:
+  p50 3.8 ms, p95 6.1 ms, p99 7.3 ms, max 33 ms (a single outlier; p99 is 7.3 ms).
+  `sh -c true` through the same harness is p50 2.0 ms, p95 2.9 ms, so the binary costs about 2 to 3 ms.
+  The 20 largest commands (20 KB to 58 KB) took p50 4.5 ms, max 7.3 ms.
+- In-process parsing is not a factor: both dialects over the whole corpus take 1.4 s, about 18 µs per parse.
+- The p95 target of 15 ms is met with room for the walker.
+
+### Parse coverage on real commands
+
+Corpus: 39,983 unique commands, kept only in the scratchpad.
+35,992 come from Claude Code Bash tool inputs (all `projects/**/*.jsonl` under `~/.claude` and the ai-launch profiles, deduplicated by real path, which is why it is larger than the 18,914 above) and 3,994 from Codex `item_completed` shell calls (`zsh -lc`, 3 overlap).
+Oracles: `bash --norc -n`, `bash -O extglob -n`, `zsh -f -n`, `zsh -f -o extendedglob -n`, each reading the command on stdin.
+
+| Check | Rejects | Rate |
+| --- | --- | --- |
+| mvdan `LangBash` | 14 | 0.035% |
+| mvdan `LangZsh` | 7 | 0.018% |
+| mvdan, either dialect | 16 | 0.040% |
+| `bash -n` | 9 | |
+| `bash -O extglob -n` | 5 | |
+| `zsh -n` (with or without `extendedglob`) | 80 | |
+
+By source: Claude Code 13 bash and 7 zsh rejections (15 in either), Codex 1 bash and 0 zsh.
+
+The 16 commands mvdan rejects in at least one dialect, by category:
+
+| Category | Count | mvdan bash | mvdan zsh | Real shells | Synthetic example |
+| --- | --- | --- | --- | --- | --- |
+| Malformed in every shell (unclosed quote, stray `\|`) | 4 | error | error | `bash -n` and `zsh -n` error | `echo "a` |
+| zsh-only expansions: `$=x`, `${(f)...}`, `${(P)x}`, `${(C)x}` | 8 | error | ok | `bash -n` accepts (bash fails only at run time with "bad substitution") | `for f in ${=P}; do ls $f; done` |
+| zsh-only syntax that `bash -n` also rejects | 1 | error | ok | `bash -n` error, zsh ok (reads a glob pattern) | a line like `fix(scope): message` |
+| bash-only expansions: `${x^}`, `${!a[@]}` | 2 | ok | error | `zsh -n` accepts (zsh fails at run time) | `for k in "${!m[@]}"; do echo $k; done` |
+| mvdan bug: a declaration builtin argument that looks like `-name=value` | 1 | error | error | both accept | `export A=1 go test -tags=x` |
+
+Against the oracles:
+
+- mvdan bash vs `bash -O extglob -n`: they agree on 39,974; mvdan rejects 9 that bash accepts (the 8 zsh-only expansions and the `export` bug); bash never rejects what mvdan accepts.
+- mvdan bash vs plain `bash -n`: 4 more commands that bash rejects and mvdan accepts, all zsh glob qualifiers like `ls *(N)`, which `LangBash` reads as extglob.
+- mvdan zsh vs `zsh -n`: `zsh -n` rejects 76 that mvdan accepts, all equals expansion of a word that is not a command (`echo ======`, `echo =name`), which is a run-time error rather than syntax; mvdan rejects 3 that zsh accepts (the 2 bash-only expansions and the `export` bug).
+- `extendedglob` changes nothing for either parser on this corpus.
+
+What this means for the dialect choice (false positives are commands a real shell accepts but the guard would deny as "could not parse"):
+
+- `--dialect both`: 12 of 39,983 (0.030%), within the proposed 0.1% budget, but 9 of them are valid zsh commands that actually ran.
+- `--dialect zsh`: 3 (0.008%), and 2 of those would fail at run time in zsh anyway, so 1 real false positive (the `export` bug).
+- `--dialect bash`: 10 (0.025%).
+
+### Hard cases
+
+Every goal and history case was parsed in both dialects and checked against `bash -n`, `bash -O extglob -n`, `zsh -n` and `zsh -o extendedglob -n`.
+Where the tree mattered, the walk order (call words, heredoc bodies, node types) was compared with what real bash and zsh run, using a fake `git` first on `PATH` that only prints its argv.
+
+Parsed in both dialects, with the tree matching what bash and zsh run:
+
+- The four ValueError cases (`# it's fine` newline `ls`, `python3 -c "print(1)" # what's`, `echo a # don't`, `echo $'a\'b'`): ok; comments are dropped, `$'a\'b'` is one word.
+- `git push # don't` and `echo $'it\'s'; git push`: ok, with `git push` as a call.
+- `#` as a word (`echo a#b "#x" ${#var}`, `--format='#%h'`, `#` in a heredoc body): kept as words.
+- D1 `x=C; git "-$x" . push`, A1 to A5, C1 to C5, `PATH=/usr/bin:$PATH git push`, `$x git push`, `env PATH=$PATH git push`, assignment and substitution prefixes, `sudo -u $x status`, `timeout $t make`: ok, plain words for the walker.
+- F1 (`bash -i -c` with `shopt -u interactive_comments`): ok; the inner string is a literal to re-parse, as the design says.
+- F3 `g$'it\0\'x' push`: ok, but the parser keeps `$'...'` raw (a `SglQuoted` with `Dollar`), so the walker must decode it itself, truncating at NUL.
+- F5, R2, B1 (`case` inside `$(...)` with a trailing comment, `)` as a pattern end, `esac` as an argument): ok, `CaseClause` with each item's commands, including `git push`.
+- F6 `<<E bash`, `cat <<E | bash`, `$$'x'`, `=git push`, `git push$x`: ok (`=git` is a plain literal in both dialects; the walker resolves it).
+- R1 (`<<-` with a continued delimiter line): ok, the heredoc ends where bash ends it and `git push` is a call.
+- R3 (`$(git push)` in an unquoted heredoc body): ok, a `CmdSubst` in the body.
+- B3 (`cat <<"E\$"`): ok, ends at `E$` like bash; `git push` is a call.
+- B5 `git push[0-9]#`, C5 `git [pP]ush`, glob qualifiers `*(e:'git push':)`, `*(+fn)`, `*(N)`, zsh glob group `git (push|pull)`: ok in zsh as plain literals (the walker must read glob characters in the literal text); in bash `*(...)` and `@(push)` become `ExtGlob` nodes, and `git (push|pull)` is a parse error, as in bash.
+- D2 `git @(push)`: `ExtGlob` in bash (without needing extglob on), a literal in zsh.
+- zsh `repeat 1 git push` (`RepeatClause`), `{git push}` (`Block`), `for x in a; git push` (short `for`), `() { git push }` (anonymous `FuncDecl`), `{ git push } always { true }` (`TryClause`): ok in zsh; bash rejects the last three, as real bash does.
+- `noglob`, `nocorrect`, `-`, `builtin command` before `git push`: ok, plain words for the walker to strip.
+- `${(e)x}`, `$~x`, `${(f)"$(ls)"}`, `$=x`: ok in zsh, `ParamExp` nodes (the inner `$(ls)` is walked); rejected in bash.
+- `git "$@" \` newline ` push`: ok, one call.
+- `echo ======`: ok in both (`zsh -n` rejects it, see above).
+
+Rejected, which the guard turns into a deny (correct, real shells reject them too):
+
+- `echo don't`, F4 `echo $(echo $'it\'s'`, R4 ``echo `date``, B4 ``echo `date # \` ``, NIT `echo $(date # )`.
+
+Rejected in zsh although real zsh accepts it (fails closed, a small false positive):
+
+- The short `if [[ x ]] git push` form.
+
+**Parser gaps that hide a push** (verified: bash and zsh both run the fake `git push`, the tree has no such call):
+
+1. **`$` followed by a backslash-newline.**
+   mvdan does not join the continuation after a bare `$`.
+   D3 `set -- . push; git -C "$\` newline `@"` parses the quoted word as two literals, `$` and `@`, with no `ParamExp`, so the walker would see a literal option value; bash and zsh run `git -C . push`.
+   B2 (`cat <<E`, then `$\` newline `(git push)`, then `E`) gives a literal heredoc body with no `CmdSubst`; bash and zsh run the push.
+   Unquoted `echo $\` newline `(git push)` is a literal in zsh mode (and a parse error in bash mode); both shells run it.
+   `$\` newline `x` unquoted does parse as `$x`.
+   The corpus has 0 commands with `$` before a backslash-newline, so the walker can deny any such text outside single quotes at no measurable cost.
+2. **A heredoc delimiter formed by a line continuation.**
+   In an unquoted heredoc, bash and zsh join `tr\` and `ue` into `true` before comparing with the delimiter; mvdan joins them in the body but does not end the heredoc there.
+   F2 (`cat <<true`, body `FAKE`, `tr\`, `ue`, `git push`, `true`) and the simpler `cat <<E`, body `E\`, an empty line, `git push`, `E` both hide `git push` inside the heredoc body, while both shells run it.
+   `<<-` (R1) is handled correctly.
+   The walker must, for every unquoted heredoc, join continued lines the way bash does and deny if a joined line equals the delimiter before the parser's end.
+   At most 7 corpus commands (0.02%) have an unquoted heredoc and any backslash-newline at all, so even denying every unquoted heredoc body with a backslash-newline would be within budget.
+
+Both gaps should get Go tests in Phase 1 (with the exact cases above) and are worth reporting upstream; neither blocks the design, since both are detectable from the source text and the tree.
+
+### Changes the numbers suggest
+
+- **Make `--dialect` per agent, with a strict primary dialect.**
+  Parse in the agent's shell strictly (a parse error denies): `zsh` for Claude Code and Codex on this machine.
+  Also parse in the other dialect and walk that tree when it parses, but do not deny when it fails.
+  That keeps the bash reading's extra coverage (word splitting, `ExtGlob`) without the 9 valid zsh commands `both` would deny, and leaves 1 real false positive in 39,983 (the `export` bug).
+  `both` stays the default for agents whose shell is unknown; at 0.030% it is still within budget.
+- **No zsh fallback overlay is needed.**
+  The zsh parser rejected 7 real commands, 4 of them malformed and 2 bash-only; the 0.1% fallback budget and the "bash tree plus zsh overlay" path can be dropped from Phase 1, which removes a whole reading.
+- **Add the two gap rules above to the fail-closed list**, and decode `$'...'` in the walker (the parser keeps it raw).
+- **zsh glob syntax is literal text in the zsh tree.**
+  Glob groups, qualifiers (including `(e:...:)` and `(+fn)`), `#` repetition and `@(...)` arrive as literals, so the abstract-word code must scan zsh literals for glob characters and the qualifier mention rule must read the literal text; it gets no node to hang them on.
+- **Latency budget**: 6 ms p95 through `sh -c` for parsing both dialects leaves about 9 ms for the walker, the Python readings during the union phase aside.
+  Since the Python readings cost 30 ms or more, the union phase (Phase 1 to 5) will not meet 15 ms; that target only applies after Phase 6, as written.
