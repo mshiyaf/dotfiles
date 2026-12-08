@@ -600,6 +600,26 @@ describe("push-guard.sh arguments", () => {
   });
 });
 
+describe("stowing the agents package", () => {
+  const hasStow = Bun.which("stow") !== null;
+  // A dry run into an empty target that already has ~/.claude/hooks, as on a
+  // real machine: the hook and helper are linked, the Go tree is not.
+  test.skipIf(!hasStow)("links push-guard.sh and push-guard.py but not push-guard-go", () => {
+    const fs = require("node:fs");
+    const target = fs.mkdtempSync(resolve(tmpdir(), "push-guard-stow-"));
+    try {
+      fs.mkdirSync(resolve(target, ".claude/hooks"), { recursive: true });
+      const proc = Bun.spawnSync(["stow", "-n", "-v", "-d", repo, "-t", target, "agents"]);
+      const links = proc.stderr.toString().split("\n").filter((l) => l.startsWith("LINK: .claude/hooks/")).map((l) => l.split(" =>")[0]);
+      expect(links).toContain("LINK: .claude/hooks/push-guard.sh");
+      expect(links).toContain("LINK: .claude/hooks/push-guard.py");
+      expect(links.filter((l) => l.includes("push-guard-go"))).toEqual([]);
+    } finally {
+      fs.rmSync(target, { recursive: true, force: true });
+    }
+  });
+});
+
 describe("push guard against the older guard on main", () => {
   const all = [...pushCommands, ...deepPushCommands, ...dataPushText, ...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...reviewCases];
   // Each case also with common prefixes and suffixes, so the set covers more shapes.

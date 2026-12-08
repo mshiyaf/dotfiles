@@ -5,3 +5,4 @@ synced
 \.trash
 ^/skills
 ^/roles
+^/\.claude/hooks/push-guard-go
