@@ -308,7 +308,7 @@ describe("Claude Code push guard hook", () => {
     const settings = JSON.parse(require("node:fs").readFileSync(resolve(repo, "agents/.claude/settings.json"), "utf8"));
     expect(settings.permissions.ask).toContain("Bash(git push*)");
     const entry = settings.hooks.PreToolUse.find((h: any) => h.matcher === "Bash");
-    expect(entry.hooks[0].command).toContain("hooks/push-guard.sh");
+    expect(entry.hooks[0].command).toBe("~/.claude/hooks/push-guard.sh ask --dialect zsh");
   });
 });
 
@@ -476,7 +476,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
       'if [ -n "${HC_TERMINAL_ID:-}" ]; then python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py hook codex; fi',
       "bash '/home/mshiyaf/.codex/herdr-agent-state.sh' session",
     ]);
-    expect(live.hooks.PreToolUse[0].hooks[0].command).toBe("~/.claude/hooks/push-guard.sh deny");
+    expect(live.hooks.PreToolUse[0].hooks[0].command).toBe("~/.claude/hooks/push-guard.sh deny --dialect zsh");
   });
 });
 

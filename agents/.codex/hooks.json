@@ -25,7 +25,7 @@
         "hooks": [
           {
             "type": "command",
-            "command": "~/.claude/hooks/push-guard.sh deny",
+            "command": "~/.claude/hooks/push-guard.sh deny --dialect zsh",
             "timeout": 10
           }
         ]
