@@ -54,8 +54,9 @@ dir=${BASH_SOURCE[0]%/*}
 helper="$dir/push-guard.py"
 [ -f "$helper" ] || fail "helper missing"
 # Prefer the system Python: a python3 found on PATH may be a version-manager shim
-# (mise), which costs about 35 ms per call. PUSH_GUARD_PYTHON overrides it (tests).
-python=${PUSH_GUARD_PYTHON-/usr/bin/python3}
+# (mise), which costs about 35 ms per call. The Python reading is mandatory, so
+# no environment variable can name another interpreter.
+python=/usr/bin/python3
 if [ ! -x "$python" ]; then
 	python=$(command -v python3 2>/dev/null) || fail "python3 missing"
 fi

@@ -330,11 +330,41 @@ describe("Claude Code push guard hook", () => {
   );
 
   test("fails closed with valid JSON when python3 is not on PATH", () => {
-    const proc = Bun.spawnSync(["/bin/bash", resolve(repo, hook), "deny"], {
-      stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"ls"}}'),
-      env: { PATH: "/nonexistent", PUSH_GUARD_PYTHON: "/nonexistent/python3" },
-    });
-    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+    // The hook takes no Python path from its environment, so a copy of it with
+    // the system path rewritten stands in for a machine without /usr/bin/python3.
+    const fs = require("node:fs");
+    const dir = fs.mkdtempSync(resolve(tmpdir(), "push-guard-nopython-"));
+    try {
+      const script = fs.readFileSync(resolve(repo, hook), "utf8");
+      expect(script).toContain("/usr/bin/python3");
+      fs.writeFileSync(resolve(dir, "push-guard.sh"), script.replaceAll("/usr/bin/python3", "/nonexistent/python3"));
+      fs.copyFileSync(resolve(repo, "agents/.claude/hooks/push-guard.py"), resolve(dir, "push-guard.py"));
+      const proc = Bun.spawnSync(["/bin/bash", resolve(dir, "push-guard.sh"), "deny"], {
+        stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"ls"}}'),
+        env: { PATH: "/nonexistent" },
+      });
+      const decision = JSON.parse(proc.stdout.toString()).hookSpecificOutput;
+      expect(decision.permissionDecision).toBe("deny");
+      expect(decision.permissionDecisionReason).toContain("python3 missing");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
+  });
+
+  test("ignores an inherited PUSH_GUARD_PYTHON", () => {
+    const fs = require("node:fs");
+    const dir = fs.mkdtempSync(resolve(tmpdir(), "push-guard-python-"));
+    try {
+      // A "python" that allows everything must not replace the Python reading.
+      fs.writeFileSync(resolve(dir, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
+      const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
+        stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
+        env: { ...process.env, PUSH_GUARD_PYTHON: resolve(dir, "python3"), PUSH_GUARD_BIN: "" },
+      });
+      expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true });
+    }
   });
 
   test("prefers /usr/bin/python3 over a python3 on PATH", () => {
