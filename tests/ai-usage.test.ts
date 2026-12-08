@@ -362,6 +362,22 @@ test.each([200, 401, 403, 429, 500])("renders cached Claude errors and adds an a
   });
 });
 
+test("keeps the cached auth refresh hint after a quota window expires", () => {
+  const env = fixture();
+  env.writeClaudeAccounts();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const body = { five_hour: { utilization: 25, resets_at: new Date(now + 1_000).toISOString() } };
+  env.run({ now, body, json: false });
+  const { stdout } = env.run({ now: now + 2_000, status: 401, json: false, args: ["--refresh"] });
+  const cached = env.run({ now: now + 2_001, status: 401, json: false });
+
+  expect(stdout).toContain("run claude /login");
+  expect(stdout).not.toContain("ai-usage --refresh rechecks now");
+  const expected = stdout.replaceAll("run claude /login", "run claude /login; ai-usage --refresh rechecks now");
+  expect(cached.stdout).toBe(expected);
+  expect(env.requests()).toHaveLength(4);
+});
+
 test("reports each Claude Max tier alongside cached quota", () => {
   const env = fixture();
   env.writeClaudeAccounts({ work: "default_claude_max_20x", personal: "default_claude_max_5x" });

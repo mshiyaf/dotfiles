@@ -17,6 +17,7 @@ type Row = {
   windowMs?: number;
   note?: string;
   stale?: true;
+  fromCache?: true;
   fetchedAt?: number;
   lastError?: string;
   retryAt?: number;
@@ -60,15 +61,13 @@ function httpError(response: Response): RemoteUsageError {
   return new RemoteUsageError(`HTTP ${response.status}`, Number.isFinite(retryAt) ? retryAt : null);
 }
 
-const cachedFailureRows = new WeakSet<Row>();
-
 function failedRows(agent: string, account: string, entry: SnapshotEntry, cacheHit = false): Row[] {
   const { rows, fetchedAt, lastError, retryAt } = entry;
   const info = { lastError: lastError!, retryAt: retryAt ?? undefined };
   const failed = fetchedAt !== null && rows.length
     ? rows.map((row) => ({ ...row, ...info, stale: true, fetchedAt }))
     : [{ agent, account, pool: "default", limit: "-", used: null, resetAt: null, note: lastError!, ...info }];
-  if (cacheHit) for (const row of failed) cachedFailureRows.add(row);
+  if (cacheHit) for (const row of failed) row.fromCache = true;
   return failed;
 }
 
@@ -644,7 +643,7 @@ function fetchStatus(row: Row): string {
   const hint = row.agent === "Claude" ? "run claude /login"
     : row.agent === "Codex" ? "run codex login"
     : row.agent === "OpenCode Go" ? "check the configured key" : "check your login";
-  const refresh = cachedFailureRows.has(row) ? "; ai-usage --refresh rechecks now" : "";
+  const refresh = row.fromCache ? "; ai-usage --refresh rechecks now" : "";
   return `${detail}, ${hint}${refresh}`;
 }
 
@@ -744,7 +743,7 @@ function quotaWindow(row: Row, now: number) {
 
 function jsonPool(pool: Pool, now: number) {
   const { bindingExpired, ...data } = pool;
-  const rows = data.rows.map((row) => quotaWindow(row, now));
+  const rows = data.rows.map(({ fromCache: _fromCache, ...row }) => quotaWindow(row, now));
   const pace: Pace = bindingExpired ? "unknown"
     : pool.left === 0 ? "empty"
     : rows.some((row) => row.windowMs === 5 * hourMs && (row.used ?? 0) > 0.8 && !row.resetSoon) ? "hot"
