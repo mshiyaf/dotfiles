@@ -1,25 +1,23 @@
-// Command push-guard is the Go reading of the push guard: it parses a shell
-// command with mvdan.cc/sh and walks the syntax tree for any `git push`.
+// Command push-guard is the push guard hook: push-guard.sh execs it, when it
+// has been built, with the hook's arguments and stdin. It runs the Python guard
+// (push-guard.py) as a child and its own reading, which parses the command with
+// mvdan.cc/sh and walks the syntax tree for any `git push`, and denies if either
+// denies or fails. It prints nothing to allow, or one PreToolUse hook decision.
 //
-// It reads a tool-call hook payload (JSON) on stdin and prints exactly one line:
-// "allow", or a PreToolUse hook decision (JSON) that denies or asks. Anything
-// else, a non-zero exit or a timeout is treated as a deny by push-guard.sh.
+// Usage: push-guard [ask|deny] [--dialect bash|zsh|both] [--go-only]
 //
-// Usage: push-guard [--decision ask|deny] [--dialect bash|zsh|both] [--python allow|push|error]
-//
-// --python is the Python reading's verdict for the same payload; when given and
-// the two readings disagree, one line is appended to the local shadow log
-// (see shadow.go). See docs/push-guard-parser.md for the design.
+// See hook.go for the process handling and time budget, shadow.go for the local
+// log of disagreements, and docs/push-guard-parser.md for the design.
 package main
 
 import (
+	"bytes"
 	"encoding/json"
-	"flag"
 	"fmt"
-	"io"
 	"os"
 	"regexp"
 	"strings"
+	"unicode/utf8"
 )
 
 var shellToolName = regexp.MustCompile(`(?i)bash|shell|exec|command|terminal`)
@@ -29,6 +27,14 @@ var commandFields = []string{"command", "cmd", "argv", "script", "shell_command"
 // error when a shell tool payload has no recognised command (fail closed).
 // It mirrors payload_commands in push-guard.py.
 func payloadCommands(raw []byte) ([]any, error) {
+	// encoding/json would replace invalid UTF-8 with U+FFFD and read on; the
+	// payload must be read exactly as sent or not at all.
+	if bytes.IndexByte(raw, 0) >= 0 {
+		return nil, fmt.Errorf("NUL byte in the payload")
+	}
+	if !utf8.Valid(raw) {
+		return nil, fmt.Errorf("invalid UTF-8 in the payload")
+	}
 	var payload any
 	if err := json.Unmarshal(raw, &payload); err != nil {
 		return nil, fmt.Errorf("bad JSON")
@@ -128,37 +134,5 @@ func truncate(s string, n int) string {
 }
 
 func main() {
-	decision := flag.String("decision", "ask", "ask or deny")
-	dialectName := flag.String("dialect", "both", "bash, zsh or both")
-	python := flag.String("python", "", "the Python reading's verdict (allow, push or error), for the shadow log")
-	flag.Parse()
-	if *decision != "ask" && *decision != "deny" {
-		*decision = "deny"
-	}
-	readings, err := readingsFor(*dialectName)
-	if err != nil {
-		// An unknown dialect falls back to the strictest set.
-		readings, _ = readingsFor("both")
-	}
-	raw, err := io.ReadAll(os.Stdin)
-	var shown string
-	var f *finding
-	if err != nil {
-		f = &finding{Rule: "bad-payload", Detail: "could not read stdin"}
-	} else {
-		shown, f = decide(raw, readings)
-	}
-	if f == nil {
-		fmt.Println("allow")
-	} else {
-		reason := "push guard (go reading, " + f.Rule + "): " + f.Detail
-		if f.Rule == "push" {
-			reason = "push guard: " + f.Detail + ": " + truncate(shown, 100)
-		}
-		fmt.Println(hookJSON(*decision, reason))
-	}
-	// The decision is out before the shadow log is touched.
-	if *python != "" {
-		shadowLog(shown, *python, f)
-	}
+	runHook(os.Args[1:], os.Stdin)
 }

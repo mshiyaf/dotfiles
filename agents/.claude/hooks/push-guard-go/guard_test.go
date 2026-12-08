@@ -498,3 +498,81 @@ func TestShadowLogRefusesSymlinkedAncestors(t *testing.T) {
 		t.Error("used a relative XDG_STATE_HOME")
 	}
 }
+
+func TestParseArgs(t *testing.T) {
+	ok := map[string]options{
+		"":                             {mode: "ask", dialect: "both"},
+		"ask":                          {mode: "ask", dialect: "both"},
+		"deny --dialect zsh":           {mode: "deny", dialect: "zsh"},
+		"ask --dialect=bash":           {mode: "ask", dialect: "bash"},
+		"deny --dialect zsh --go-only": {mode: "deny", dialect: "zsh", goOnly: true},
+	}
+	for in, want := range ok {
+		if got := parseArgs(strings.Fields(in)); got != want {
+			t.Errorf("%q: got %+v, want %+v", in, got, want)
+		}
+	}
+	// The mode comes only from the first argument; anything unknown denies (Q7).
+	for _, args := range [][]string{{""}, {"maybe"}, {"--dialect", "zsh"}, {"deny", "--dialect", "zsh", "ask"},
+		{"ask", "--bogus"}, {"ask", "--dialect"}, {"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}} {
+		if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
+			t.Errorf("%q: got %+v, want a denial", args, got)
+		}
+	}
+}
+
+func TestPayloadBytes(t *testing.T) {
+	for _, raw := range []string{
+		"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"l\x00s\"}}",
+		"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\x00",
+		"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"l\xffs\"}}",
+	} {
+		if _, f := decide([]byte(raw), mustReadings(t, "zsh")); f == nil || f.Rule != "bad-payload" {
+			t.Errorf("%q: got %+v, want bad-payload", raw, f)
+		}
+	}
+}
+
+func mustReadings(t *testing.T, dialect string) []reading {
+	r, err := readingsFor(dialect)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return r
+}
+
+func TestParsePythonOutput(t *testing.T) {
+	line := `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "push guard: x é"}}`
+	if v, out, ok := parsePythonOutput(nil, "deny"); !ok || v != "allow" || out != "" {
+		t.Errorf("empty: %v %q %v", v, out, ok)
+	}
+	v, out, ok := parsePythonOutput([]byte(line+"\n"), "deny")
+	if !ok || v != "push" || out != hookJSON("deny", "push guard: x é") {
+		t.Errorf("decision: %v %q %v", v, out, ok)
+	}
+	if v, _, _ := parsePythonOutput([]byte(strings.Replace(line, "x", "could not check", 1)+"\n"), "deny"); v != "error" {
+		t.Errorf("python's own failure is %q", v)
+	}
+	for name, bad := range map[string]string{
+		"no newline":     line,
+		"blank line":     line + "\n\n",
+		"two lines":      line + "\n" + line + "\n",
+		"allow word":     "allow\n",
+		"only newline":   "\n",
+		"NUL in line":    strings.Replace(line, "x", "x\x00", 1) + "\n",
+		"NUL around":     "al\x00low\n",
+		"bad UTF-8":      strings.Replace(line, "x", "x\xff", 1) + "\n",
+		"weaker":         strings.Replace(line, `"deny"`, `"ask"`, 1) + "\n",
+		"extra field":    strings.Replace(line, `}}`, `, "x": 1}}`, 1) + "\n",
+		"extra top":      strings.Replace(line, `}}`, `}, "x": 1}`, 1) + "\n",
+		"empty object":   `{"hookSpecificOutput": {}}` + "\n",
+		"other event":    strings.Replace(line, "PreToolUse", "PostToolUse", 1) + "\n",
+		"number reason":  strings.Replace(line, `"push guard: x é"`, `1`, 1) + "\n",
+		"trailing space": line + " \n",
+		"raw control":    strings.Replace(line, "x", "x\x01", 1) + "\n",
+	} {
+		if _, _, ok := parsePythonOutput([]byte(bad), "deny"); ok {
+			t.Errorf("%s: accepted %q", name, bad)
+		}
+	}
+}

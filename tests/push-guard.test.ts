@@ -7,14 +7,40 @@ import { blockedCommandReason } from "../amp/.config/amp/plugins/workflow-guardr
 
 const repo = resolve(import.meta.dir, "..");
 
-// The Go reading (agents/.claude/hooks/push-guard-go) is built from the current
-// source into a temp dir when Go is installed, and every hook test below uses it
-// through PUSH_GUARD_BIN. The shadow log goes to a temp XDG_STATE_HOME, never ~.
-const goDir = resolve(repo, "agents/.claude/hooks/push-guard-go");
+// The hook under test is a copy of push-guard.sh and push-guard.py in a temp
+// hooks dir, with the Go binary built from the current source beside it when Go
+// is installed (the hook takes no binary path from its environment, and a
+// binary left in the repo tree may be stale). The shadow log goes to a temp
+// XDG_STATE_HOME, never ~.
+const hooksSrc = resolve(repo, "agents/.claude/hooks");
+const goDir = resolve(hooksSrc, "push-guard-go");
 const hasGo = Bun.which("go") !== null;
 const scratch = mkdtempSync(resolve(tmpdir(), "push-guard-go-"));
-const goBin = resolve(scratch, "push-guard");
-const savedEnv = { PUSH_GUARD_BIN: process.env.PUSH_GUARD_BIN, XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+const liveHook = resolve(scratch, "hooks/push-guard.sh");
+const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
+const savedEnv = { XDG_STATE_HOME: process.env.XDG_STATE_HOME };
+
+// A hooks dir: push-guard.sh and push-guard.py (or a fake helper, Python code),
+// and push-guard-go/bin/push-guard when bin is "built" (a copy of goBin) or a
+// shell script; with no bin there is no push-guard-go at all.
+function hooksLayout(name: string, opts: { bin?: string; helper?: string } = {}) {
+  const fs = require("node:fs");
+  const dir = resolve(scratch, name);
+  fs.mkdirSync(dir, { recursive: true });
+  fs.copyFileSync(resolve(hooksSrc, "push-guard.sh"), resolve(dir, "push-guard.sh"));
+  if (opts.helper === undefined) fs.copyFileSync(resolve(hooksSrc, "push-guard.py"), resolve(dir, "push-guard.py"));
+  else fs.writeFileSync(resolve(dir, "push-guard.py"), opts.helper);
+  if (opts.bin !== undefined) {
+    fs.mkdirSync(resolve(dir, "push-guard-go/bin"), { recursive: true });
+    const bin = resolve(dir, "push-guard-go/bin/push-guard");
+    if (opts.bin === "built") fs.copyFileSync(goBin, bin);
+    else fs.writeFileSync(bin, `#!/bin/sh\n${opts.bin}\n`);
+    fs.chmodSync(bin, 0o755);
+  }
+  return resolve(dir, "push-guard.sh");
+}
+
+hooksLayout("hooks");
 
 beforeAll(() => {
   process.env.XDG_STATE_HOME = resolve(scratch, "state");
@@ -27,7 +53,6 @@ beforeAll(() => {
     env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
   });
   if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
-  process.env.PUSH_GUARD_BIN = goBin;
 }, 120_000);
 
 afterAll(() => {
@@ -35,6 +60,8 @@ afterAll(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
+  // A test may leave a directory without permissions behind.
+  Bun.spawnSync(["chmod", "-R", "u+rwx", scratch]);
   rmSync(scratch, { recursive: true, force: true });
 });
 
@@ -311,7 +338,7 @@ function runHook(script: string, command: string, env: Record<string, string> = 
 }
 
 describe("Claude Code push guard hook", () => {
-  const hook = "agents/.claude/hooks/push-guard.sh";
+  const hook = liveHook;
 
   test.each([...pushCommands, ...deepPushCommands])("asks for %s", (command) => {
     expect(runHook(hook, command)?.permissionDecision).toBe("ask");
@@ -359,7 +386,7 @@ describe("Claude Code push guard hook", () => {
       fs.writeFileSync(resolve(dir, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
       const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
-        env: { ...process.env, PUSH_GUARD_PYTHON: resolve(dir, "python3"), PUSH_GUARD_BIN: "" },
+        env: { ...process.env, PUSH_GUARD_PYTHON: resolve(dir, "python3") },
       });
       expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
     } finally {
@@ -375,7 +402,7 @@ describe("Claude Code push guard hook", () => {
       fs.writeFileSync(resolve(bin, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
       const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
-        env: { ...process.env, PATH: `${bin}:${process.env.PATH}`, PUSH_GUARD_BIN: "" },
+        env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
       });
       expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
     } finally {
@@ -397,12 +424,12 @@ const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "
 
 describe("Go reading alone", () => {
   const run = (command: string, dialect = "zsh") => {
-    const proc = Bun.spawnSync([goBin, "--decision", "deny", "--dialect", dialect], {
+    const proc = Bun.spawnSync([goBin, "deny", "--dialect", dialect, "--go-only"], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
     });
     expect(proc.exitCode).toBe(0);
-    const out = proc.stdout.toString().trim();
-    return out === "allow" ? null : JSON.parse(out).hookSpecificOutput;
+    const out = proc.stdout.toString();
+    return out === "" ? null : JSON.parse(out).hookSpecificOutput;
   };
 
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])("denies every pushCommands entry (%s)", (dialect) => {
@@ -424,22 +451,30 @@ describe("Go reading alone", () => {
   });
 });
 
+// Runs a hook as the agents do: payload on stdin, the decision on stdout.
+function hookRun(hook: string, args: string[], payload: string | Uint8Array, env: Record<string, string | undefined> = process.env) {
+  const start = Date.now();
+  const proc = Bun.spawnSync([hook, ...args], {
+    stdin: typeof payload === "string" ? new TextEncoder().encode(payload) : payload,
+    // A copy: Bun runs a child with the env from its own start when given process.env itself.
+    env: { ...env },
+    timeout: 10_000,
+  });
+  const out = proc.stdout.toString();
+  return { exitCode: proc.exitCode, out, ms: Date.now() - start, decision: out ? JSON.parse(out).hookSpecificOutput : null };
+}
+const bashPayload = (command: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
+
 describe("push-guard.sh with both readings", () => {
-  const hook = resolve(repo, "agents/.claude/hooks/push-guard.sh");
-  const run = (command: string, env: Record<string, string> = {}) => {
-    const proc = Bun.spawnSync([hook, "deny", "--dialect", "zsh"], {
-      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
-      env: { ...process.env, ...env },
-    });
-    expect(proc.exitCode).toBe(0);
-    const out = proc.stdout.toString().trim();
-    return out ? JSON.parse(out).hookSpecificOutput : null;
+  const run = (command: string, hook = liveHook) => {
+    const r = hookRun(hook, ["deny", "--dialect", "zsh"], bashPayload(command));
+    expect(r.exitCode).toBe(0);
+    return r.decision;
   };
-  const fake = (name: string, body: string) => {
-    const file = resolve(scratch, name);
-    writeFileSync(file, `#!/bin/sh\n${body}\n`, { mode: 0o755 });
-    return file;
-  };
+  // A hooks dir with the real Go binary and a fake Python helper (Python code).
+  const withHelper = (name: string, helper: string) => hooksLayout(name, { bin: "built", helper });
+  const denyLine = (reason: string) =>
+    JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 
   test.each(valueErrorCases)("still denies the ValueError case %p (the union keeps Python's denial)", (command) => {
     expect(run(command)?.permissionDecision).toBe("deny");
@@ -453,124 +488,170 @@ describe("push-guard.sh with both readings", () => {
     expect(log).toContain('{"command":"git @(push)","python":"allow","go":"deny","denied_by":"go","rule":"git-unknown-subcommand"}');
   });
 
-  test("runs the Python reading alone when the binary is missing", () => {
-    expect(run("ls", { PUSH_GUARD_BIN: resolve(scratch, "missing") })).toBeNull();
-    expect(run("git push", { PUSH_GUARD_BIN: resolve(scratch, "missing") })?.permissionDecision).toBe("deny");
+  test.skipIf(!hasGo)("logs a Python-only denial after answering", () => {
+    const log = resolve(scratch, "state/push-guard/disagree.jsonl");
+    expect(run("echo a # don't")?.permissionDecision).toBe("deny");
+    expect(require("node:fs").readFileSync(log, "utf8")).toContain(
+      '{"command":"echo a # don\'t","python":"error","go":"allow","denied_by":"python","rule":"python-error"}',
+    );
+  });
+
+  test("runs the Python reading alone when the binary does not exist", () => {
+    const fs = require("node:fs");
+    const noGo = hooksLayout("no-go");
+    const noBin = hooksLayout("no-bin");
+    fs.mkdirSync(resolve(scratch, "no-bin/push-guard-go/bin"), { recursive: true });
+    for (const hook of [noGo, noBin]) {
+      expect(run("ls", hook)).toBeNull();
+      expect(run("git push", hook)?.permissionDecision).toBe("deny");
+      expect(run("git @(push)", hook)).toBeNull(); // only the Go reading finds this one
+    }
+  });
+
+  test("takes no binary path from the environment", () => {
+    const fake = resolve(scratch, "allow-all");
+    require("node:fs").writeFileSync(fake, "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
+    const r = hookRun(hooksLayout("env-bin"), ["deny"], bashPayload("git push"), { ...process.env, PUSH_GUARD_BIN: fake });
+    expect(r.decision?.permissionDecision).toBe("deny");
   });
 
   // A raw NUL makes the payload invalid JSON; neither reading may see it stripped.
-  test.each([["with the Go reading", undefined], ["with Python alone", ""]])("denies a payload with a raw NUL byte (%s)", (_, bin) => {
-    const env: Record<string, string | undefined> = { ...process.env };
-    if (bin !== undefined) env.PUSH_GUARD_BIN = bin;
-    const proc = Bun.spawnSync([hook, "deny", "--dialect", "zsh"], {
-      // "\u0000" in this TypeScript string is a raw NUL byte in the payload.
-      stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"l\u0000s"}}'),
-      env,
-    });
-    expect(proc.stdout.toString()).not.toBe("");
-    expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+  test.each([["with the Go reading", true], ["with Python alone", false]])("denies a payload with a raw NUL byte (%s)", (_, withGo) => {
+    if (withGo && !hasGo) return;
+    const hook = withGo ? liveHook : hooksLayout("nul-no-go");
+    // "\u0000" in this TypeScript string is a raw NUL byte in the payload.
+    const r = hookRun(hook, ["deny", "--dialect", "zsh"], '{"tool_name":"Bash","tool_input":{"command":"l\u0000s"}}');
+    expect(r.decision?.permissionDecision).toBe("deny");
+  });
+
+  test.skipIf(!hasGo)("denies a payload with invalid UTF-8", () => {
+    const bytes = new Uint8Array([...new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"l'), 0xff, ...new TextEncoder().encode('s"}}')]);
+    expect(hookRun(liveHook, ["deny"], bytes).decision?.permissionDecision).toBe("deny");
+  });
+
+  test("uses no temp file (Q1)", () => {
+    const r = hookRun(liveHook, ["deny"], bashPayload("ls"), { ...process.env, TMPDIR: resolve(scratch, "no-such-tmp") });
+    expect(r.decision).toBeNull();
+    expect(r.out).toBe("");
   });
 
   test("denies when the Go binary is present but not runnable", () => {
     const fs = require("node:fs");
-    const notExec = resolve(scratch, "not-exec");
-    fs.writeFileSync(notExec, "#!/bin/sh\necho allow\n", { mode: 0o644 });
-    const dangling = resolve(scratch, "dangling");
-    fs.rmSync(dangling, { force: true });
-    fs.symlinkSync(resolve(scratch, "nowhere"), dangling);
-    for (const bin of [notExec, scratch, dangling]) {
-      const decision = run("ls", { PUSH_GUARD_BIN: bin });
+    const notExec = hooksLayout("not-exec", { bin: "echo allow" });
+    fs.chmodSync(resolve(scratch, "not-exec/push-guard-go/bin/push-guard"), 0o644);
+    const asDir = hooksLayout("bin-dir");
+    fs.mkdirSync(resolve(scratch, "bin-dir/push-guard-go/bin/push-guard"), { recursive: true });
+    const dangling = hooksLayout("dangling");
+    fs.mkdirSync(resolve(scratch, "dangling/push-guard-go/bin"), { recursive: true });
+    fs.symlinkSync(resolve(scratch, "nowhere"), resolve(scratch, "dangling/push-guard-go/bin/push-guard"));
+    for (const hook of [notExec, asDir, dangling]) {
+      const decision = run("ls", hook);
       expect(decision?.permissionDecision).toBe("deny");
       expect(decision?.permissionDecisionReason).toContain("go reading not runnable");
     }
   });
 
-  test.each([
-    ["crashes", "exit 3", "go reading crashed"],
-    ["prints nothing", "cat >/dev/null", "go reading printed invalid output"],
-    ["prints junk", "cat >/dev/null; echo maybe", "go reading printed invalid output"],
-    ["prints two lines", `cat >/dev/null; printf '%s\\n%s\\n' '{"hookSpecificOutput":{}}' allow`, "go reading printed invalid output"],
-    ["prints an empty decision", `cat >/dev/null; echo '{"hookSpecificOutput":{}}'`, "go reading printed invalid output"],
-    ["prints allow and blank lines", "cat >/dev/null; printf 'allow\\n\\n\\n'", "go reading printed invalid output"],
-    ["prints allow without a newline", "cat >/dev/null; printf allow", "go reading printed invalid output"],
-    ["prints a decision and a blank line", `cat >/dev/null; printf '%s\\n\\n' '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'`, "go reading printed invalid output"],
-    ["prints a weaker decision", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed s/deny/ask/`, "go reading printed invalid output"],
-    ["prints an extra field", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed 's/}}$/,"x":1}}/'`, "go reading printed invalid output"],
-    ["prints a raw control byte", `cat >/dev/null; echo '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}' | sed 's/no/n\\x01o/'`, "go reading printed invalid output"],
-  ])("denies when the Go reading %s", (name, body, reason) => {
-    const decision = run("ls", { PUSH_GUARD_BIN: fake(name.replace(/ /g, "-"), body) });
+  // Q6: only a path that does not exist falls back to Python alone.
+  test("denies when the binary's path cannot be looked up", () => {
+    const fs = require("node:fs");
+    const unsearchable = hooksLayout("unsearchable", { bin: "echo allow" });
+    fs.chmodSync(resolve(scratch, "unsearchable/push-guard-go/bin"), 0o600);
+    const fileAsDir = hooksLayout("file-as-dir");
+    fs.writeFileSync(resolve(scratch, "file-as-dir/push-guard-go"), "");
+    const danglingDir = hooksLayout("dangling-dir");
+    fs.symlinkSync(resolve(scratch, "nowhere"), resolve(scratch, "dangling-dir/push-guard-go"));
+    try {
+      for (const hook of [unsearchable, fileAsDir, danglingDir]) {
+        expect(run("ls", hook)?.permissionDecision).toBe("deny");
+      }
+    } finally {
+      fs.chmodSync(resolve(scratch, "unsearchable/push-guard-go/bin"), 0o755);
+    }
+  });
+
+  test.skipIf(!hasGo)("passes on Python's decision", () => {
+    const helper = `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine('a "quoted" < reason'))})`;
+    const decision = run("ls", withHelper("py-deny", helper));
+    expect(decision).toEqual({ hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: 'a "quoted" < reason' });
+  });
+
+  test.skipIf(!hasGo)("gives Python the payload's exact bytes", () => {
+    const helper = `import sys\nraw = sys.stdin.buffer.read()\nif raw != ${JSON.stringify(bashPayload("ls é"))}.encode(): print(${JSON.stringify(denyLine("bytes differ"))})`;
+    expect(run("ls é", withHelper("py-bytes", helper))).toBeNull();
+  });
+
+  test.skipIf(!hasGo).each([
+    ["crashes", "import sys; sys.stdin.read(); sys.exit(3)", "helper crashed"],
+    ["prints junk", "print('maybe')", "helper printed invalid output"],
+    ["prints allow", "print('allow')", "helper printed invalid output"],
+    ["prints a NUL (Q4)", "import sys; sys.stdout.write('al\\0low\\n')", "helper printed invalid output"],
+    ["prints a NUL in a decision", `import sys; sys.stdout.write(${JSON.stringify(denyLine("x"))}.replace('x', 'x\\0') + '\\n')`, "helper printed invalid output"],
+    ["prints two lines", `print(${JSON.stringify(denyLine("x"))}); print('allow')`, "helper printed invalid output"],
+    ["prints a blank line", "print()", "helper printed invalid output"],
+    ["prints an empty decision", `print('{"hookSpecificOutput":{}}')`, "helper printed invalid output"],
+    ["prints a weaker decision", `print(${JSON.stringify(denyLine("x"))}.replace('deny', 'ask'))`, "helper printed invalid output"],
+    ["prints an extra field", `print(${JSON.stringify(denyLine("x"))}[:-2] + ',"x":1}}')`, "helper printed invalid output"],
+    ["prints too much", "print('x' * 100000)", "helper printed invalid output"],
+  ])("denies when Python %s", (name, helper, reason) => {
+    const decision = run("ls", withHelper(`py-${name.replace(/\W+/g, "-")}`, helper));
     expect(decision?.permissionDecision).toBe("deny");
     expect(decision?.permissionDecisionReason).toContain(reason);
   });
 
-  test("passes on a well-formed Go decision as it is", () => {
-    const line = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"no"}}'.replace('"no"', '"a \\"quoted\\" \\u003c reason"');
-    const decision = run("ls", { PUSH_GUARD_BIN: fake("well-formed", `cat >/dev/null; printf '%s\\n' '${line}'`) });
-    expect(decision).toEqual(JSON.parse(line).hookSpecificOutput);
-  });
-
-  test("denies when the Go reading times out", () => {
-    const decision = run("ls", { PUSH_GUARD_BIN: fake("slow", "exec sleep 30") });
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).toContain("go reading timed out");
+  // The whole hook answers within its 3 s budget, under Pi's 5 s deadline.
+  test.skipIf(!hasGo)("denies when Python is too slow, within the budget", () => {
+    const r = hookRun(withHelper("py-slow", "import time; time.sleep(30)"), ["deny"], bashPayload("ls"));
+    expect(r.decision?.permissionDecision).toBe("deny");
+    expect(r.decision?.permissionDecisionReason).toContain("timed out");
+    expect(r.ms).toBeLessThan(4_000);
   }, 15_000);
 
-  test("hard-kills a Go reading that ignores SIGTERM", () => {
-    const start = Date.now();
-    const decision = run("ls", { PUSH_GUARD_BIN: fake("stubborn", "trap '' TERM; cat >/dev/null; sleep 30; echo allow") });
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).toContain("go reading timed out");
-    expect(Date.now() - start).toBeLessThan(9_000);
+  // Q2: a child that left Python's process group keeps its stdout open.
+  test.skipIf(!hasGo)("denies at once when Python leaves a detached child holding its output", () => {
+    const helper = "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'], start_new_session=True)";
+    const r = hookRun(withHelper("py-detached", helper), ["deny"], bashPayload("ls"));
+    expect(r.decision?.permissionDecision).toBe("deny");
+    expect(r.decision?.permissionDecisionReason).toContain("helper left its output open");
+    expect(r.ms).toBeLessThan(2_000);
   }, 15_000);
 
-  test("returns Python's denial without waiting on the Go reading", () => {
-    const start = Date.now();
-    const decision = run("git push", { PUSH_GUARD_BIN: fake("stubborn2", "trap '' TERM; cat >/dev/null; sleep 30; echo allow") });
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).not.toContain("go reading");
-    expect(Date.now() - start).toBeLessThan(2_000);
+  test.skipIf(!hasGo)("kills a child left in Python's process group and reads on", () => {
+    const helper = "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'])";
+    const r = hookRun(withHelper("py-child", helper), ["deny"], bashPayload("ls"));
+    expect(r.out).toBe("");
+    expect(r.ms).toBeLessThan(2_000);
   }, 15_000);
 
-  test.skipIf(!hasGo)("still logs a Python-only denial, after answering", async () => {
-    const fs = require("node:fs");
-    const log = resolve(scratch, "state/push-guard/disagree.jsonl");
-    const entry = '{"command":"echo a # don\'t","python":"error","go":"allow","denied_by":"python","rule":"python-error"}';
-    expect(run("echo a # don't")?.permissionDecision).toBe("deny");
-    for (let i = 0; i < 50 && !(fs.existsSync(log) && fs.readFileSync(log, "utf8").includes(entry)); i++) await Bun.sleep(100);
-    expect(fs.readFileSync(log, "utf8")).toContain(entry);
+  test.skipIf(!hasGo)("returns Python's denial at once", () => {
+    const r = hookRun(liveHook, ["deny"], bashPayload("git push"));
+    expect(r.decision?.permissionDecision).toBe("deny");
+    expect(r.decision?.permissionDecisionReason).not.toContain("go reading");
+    expect(r.ms).toBeLessThan(2_000);
   });
 
-  test("denies rather than waits when there is no timeout tool", () => {
-    const fs = require("node:fs");
-    const path = fs.mkdtempSync(resolve(tmpdir(), "push-guard-notimeout-"));
-    try {
-      for (const tool of ["cat", "mktemp", "readlink", "rm", "sed"]) fs.symlinkSync(Bun.which(tool), resolve(path, tool));
-      const env = { PATH: path, PUSH_GUARD_BIN: fake("allow", "cat >/dev/null; echo allow"), XDG_STATE_HOME: resolve(scratch, "state") };
-      const hookRun = (command: string) => {
-        const proc = Bun.spawnSync(["/bin/bash", hook, "deny"], {
-          stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
-          env,
-        });
-        return JSON.parse(proc.stdout.toString()).hookSpecificOutput;
-      };
-      expect(hookRun("ls").permissionDecisionReason).toContain("no timeout tool");
-      expect(hookRun("git push").permissionDecisionReason).not.toContain("could not check");
-    } finally {
-      fs.rmSync(path, { recursive: true, force: true });
-    }
-  });
+  // Pi runs the hook with a 5 s timeout and SIGKILL (pi push-guard.ts).
+  test.skipIf(!hasGo).each([
+    ["slow", "import time; time.sleep(30)"],
+    ["detached", "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'], start_new_session=True)"],
+  ])("answers before Pi's 5 s deadline when Python is %s", async (name, helper) => {
+    const hook = withHelper(`pi-${name}`, helper);
+    const { execFile } = require("node:child_process");
+    const result: { error: any; stdout: string } = await new Promise((done) => {
+      const child = execFile(hook, ["deny"], { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" }, (error: any, stdout: string) =>
+        done({ error, stdout }),
+      );
+      child.stdin.end(bashPayload("ls"));
+    });
+    expect(result.error).toBeNull();
+    expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+  }, 15_000);
 });
 
 describe("push-guard.sh arguments", () => {
-  const hook = resolve(repo, "agents/.claude/hooks/push-guard.sh");
-  const run = (args: string[], command: string) => {
-    const proc = Bun.spawnSync([hook, ...args], {
-      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
-      env: process.env,
-    });
-    expect(proc.exitCode).toBe(0);
-    const out = proc.stdout.toString().trim();
-    return out ? JSON.parse(out).hookSpecificOutput : null;
+  const run = (args: string[], command: string, hook = liveHook) => {
+    const r = hookRun(hook, args, bashPayload(command));
+    expect(r.exitCode).toBe(0);
+    return r.decision;
   };
 
   test.each([[["ask", "--dialect", "zsh"]], [["ask", "--dialect=bash"]], [["deny", "--dialect", "both"]], [["ask"]], [[]]])(
@@ -581,8 +662,8 @@ describe("push-guard.sh arguments", () => {
     },
   );
 
-  // The mode comes only from the first argument; anything else unknown denies.
-  test.each([
+  // The binary checks the arguments after the first; anything unknown denies.
+  test.skipIf(!hasGo).each([
     [["deny", "--dialect", "zsh", "ask"]],
     [["ask", "deny"]],
     [["ask", "--bogus"]],
@@ -594,9 +675,16 @@ describe("push-guard.sh arguments", () => {
     expect(run(args, "ls")?.permissionDecision).toBe("deny");
   });
 
-  test("an unknown first argument means deny, as before", () => {
-    expect(run(["--dialect", "zsh"], "git push")?.permissionDecision).toBe("deny");
-    expect(run(["maybe"], "git push")?.permissionDecision).toBe("deny");
+  // Q7: the first argument must be exactly ask or deny; anything else, empty
+  // included, denies every command, with or without the Go reading.
+  test.each([[["--dialect", "zsh"]], [["maybe"]], [[""]], [["", "ask"]]])("denies everything with first argument %p", (args) => {
+    for (const hook of [liveHook, hooksLayout("args-no-go")]) {
+      for (const command of ["ls", "git push"]) {
+        const decision = run(args, command, hook);
+        expect(decision?.permissionDecision).toBe("deny");
+        expect(decision?.permissionDecisionReason).toContain("unknown arguments");
+      }
+    }
   });
 });
 
@@ -728,7 +816,7 @@ describe("Amp legacy push check", () => {
 });
 
 describe("Codex push guard hook (deny under --yolo)", () => {
-  const hook = resolve(repo, "agents/.claude/hooks/push-guard.sh");
+  const hook = liveHook;
   const run = (toolInput: unknown) => {
     const proc = Bun.spawnSync([hook, "deny"], {
       env: process.env,
