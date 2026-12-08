@@ -124,7 +124,9 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
       const now = Date.now();
       const cachedAccount = account ?? cached?.rows[0]?.account ?? "default";
-      if (!refresh && cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
+      const previousFailures = cached?.failures ?? 0;
+      const previousDeadline = previousFailures > 0 || canBackOff(cached?.lastError) ? cached?.retryAt ?? null : null;
+      if (!refresh && cached && previousDeadline !== null && now < previousDeadline) {
         return failedRows(agent, cachedAccount, cached, true);
       }
       if (!refresh && cached?.failedAt !== undefined
@@ -146,18 +148,24 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       } catch (error) {
         // Unexpected exceptions can be local bugs, so report them without caching them.
         const failure = error instanceof UsageError ? error : new UsageError("invalid usage response");
-        const previousFailures = canBackOff(cached?.lastError) ? cached?.failures ?? 0 : 0;
-        const failures = canBackOff(failure.message) ? Math.min(previousFailures + 1, retryDelays.length) : 0;
+        const remote = failure instanceof RemoteUsageError;
+        const nextFailures = canBackOff(failure.message) ? Math.min(previousFailures + 1, retryDelays.length) : 0;
         const failedAt = Date.now();
+        // An explicit refresh can try early while the current backoff is still in effect.
+        const activeDeadline = previousDeadline !== null && failedAt < previousDeadline ? previousDeadline : null;
+        const retryAt = nextFailures
+          ? Math.max(activeDeadline ?? 0, failure.retryAt ?? 0, failedAt + retryDelays[nextFailures - 1]!)
+          : remote ? activeDeadline : null;
         const entry = {
           rows: cached?.rows ?? [],
           fetchedAt: cached?.fetchedAt ?? null,
           lastError: failure.message,
-          ...(failure instanceof RemoteUsageError && !failures ? { failedAt } : {}),
-          retryAt: failures ? Math.max(failure.retryAt ?? 0, failedAt + retryDelays[failures - 1]!) : null,
-          failures,
+          ...(remote && retryAt === null ? { failedAt } : {}),
+          retryAt,
+          failures: nextFailures || (retryAt === null ? 0 : Math.max(1, previousFailures)),
         };
-        snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
+        // A local error leaves any existing remote backoff intact.
+        if (remote || activeDeadline === null) snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
         return failedRows(agent, cachedAccount, entry);
       }
     };

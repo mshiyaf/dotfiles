@@ -388,6 +388,42 @@ test("explicit refresh bypasses transient HTTP backoff", () => {
   expect(env.requests()).toHaveLength(2);
 });
 
+test.each([
+  [503, "", 3600],
+  [503, "7200", 7201],
+  [401, "", 3600],
+] as const)("keeps the later backoff deadline when refresh returns HTTP %i (Retry-After %s)", (status, retryAfter, seconds) => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const retryAt = now + seconds * 1000;
+  env.run({ now, status: 429, retryAfter: "3600" });
+  const refreshed = goPool(env.run({ now: now + 1000, status, retryAfter, args: ["--refresh"] }).stdout);
+  expect(refreshed.rows[0]).toMatchObject({ lastError: `HTTP ${status}`, retryAt });
+
+  const cached = goPool(env.run({ now: retryAt - 1, body: rollingUsage(50) }).stdout);
+  expect(cached).toEqual(refreshed);
+  expect(env.requests()).toHaveLength(2);
+
+  const recovered = goPool(env.run({ now: retryAt, body: rollingUsage(50) }).stdout);
+  expect(recovered.left).toBe(50);
+  expect(env.requests()).toHaveLength(3);
+});
+
+test("a local refresh error leaves the previous remote backoff in place", () => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const limited = goPool(env.run({ now, status: 429, retryAfter: "3600" }).stdout);
+  const local = goPool(env.run({
+    now: now + 1000, status: "local-error", body: { localError: true }, args: ["--refresh"],
+  }).stdout);
+  expect(local.rows[0].lastError).toBe("invalid usage response");
+  expect(local.rows[0].retryAt).toBeUndefined();
+  expect(goPool(env.run({ now: now + 2000, body: rollingUsage(50) }).stdout)).toEqual(limited);
+  expect(env.requests()).toHaveLength(2);
+});
+
 test("rejects malformed request headers as local errors without backoff", () => {
   const env = fixture();
   env.writeClaudeToken("bad\ntoken");
