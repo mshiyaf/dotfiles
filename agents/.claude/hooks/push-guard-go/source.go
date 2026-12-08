@@ -1,0 +1,153 @@
+package main
+
+import (
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// Fail-closed rules for two places where mvdan's tree does not match what bash
+// and zsh run (docs/push-guard-parser.md, "Parser gaps that hide a push").
+
+// span is a byte range [start, end) of the source.
+type span struct{ start, end int }
+
+func inSpans(off int, spans []span) bool {
+	for _, s := range spans {
+		if off >= s.start && off < s.end {
+			return true
+		}
+	}
+	return false
+}
+
+// literalSpans returns the source ranges whose text is never expanded:
+// single-quoted strings and quoted heredoc bodies.
+func literalSpans(file *syntax.File) []span {
+	var spans []span
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.SglQuoted:
+			spans = append(spans, span{int(x.Pos().Offset()), int(x.End().Offset())})
+		case *syntax.Redirect:
+			if isHeredoc(x) && !heredocUnquoted(x) && x.Hdoc != nil && len(x.Hdoc.Parts) > 0 {
+				spans = append(spans, span{int(x.Hdoc.Pos().Offset()), int(x.Hdoc.End().Offset())})
+			}
+		}
+		return true
+	})
+	return spans
+}
+
+// checkDollarContinuation denies "$" followed by a backslash-newline outside
+// single quotes: mvdan reads "$\<newline>@" as the literals "$" and "@", while
+// bash and zsh join the line and expand "$@" (D3, B2).
+func checkDollarContinuation(src string, file *syntax.File) *finding {
+	if !strings.Contains(src, "$\\\n") {
+		return nil
+	}
+	spans := literalSpans(file)
+	for i := 0; ; {
+		j := strings.Index(src[i:], "$\\\n")
+		if j < 0 {
+			return nil
+		}
+		off := i + j
+		if !inSpans(off, spans) {
+			return &finding{Rule: "dollar-continuation", Detail: "a $ followed by a line continuation, which the parser misreads"}
+		}
+		i = off + 1
+	}
+}
+
+func isHeredoc(r *syntax.Redirect) bool {
+	return r.Op == syntax.Hdoc || r.Op == syntax.DashHdoc
+}
+
+// heredocUnquoted reports a heredoc whose delimiter has no quoting, so its body
+// is expanded and backslash-newlines in it are line continuations.
+func heredocUnquoted(r *syntax.Redirect) bool {
+	if r.Word == nil {
+		return false
+	}
+	for _, p := range r.Word.Parts {
+		lit, ok := p.(*syntax.Lit)
+		if !ok || strings.Contains(lit.Value, `\`) {
+			return false
+		}
+	}
+	return true
+}
+
+// checkHeredocContinuations denies an unquoted heredoc in which bash, after
+// joining continued lines, would see the delimiter before mvdan's end of the
+// body (F2: "tr\" and "ue" make "true"). mvdan joins those lines in the body
+// but does not end the heredoc there, so the commands after it are hidden.
+func checkHeredocContinuations(src string, file *syntax.File) *finding {
+	var found *finding
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if found != nil {
+			return false
+		}
+		r, ok := n.(*syntax.Redirect)
+		if !ok || !isHeredoc(r) || !heredocUnquoted(r) || r.Hdoc == nil || len(r.Hdoc.Parts) == 0 {
+			return true
+		}
+		start := int(r.Hdoc.Pos().Offset())
+		end := len(src)
+		if r.ClosePos.IsValid() {
+			end = int(r.ClosePos.Offset())
+		} else if e := int(r.Hdoc.End().Offset()); e < end {
+			end = e
+		}
+		if start < 0 || start > end || end > len(src) {
+			found = &finding{Rule: "heredoc-continuation", Detail: "a heredoc body the guard could not locate"}
+			return false
+		}
+		delim := r.Word.Lit()
+		dash := r.Op == syntax.DashHdoc
+		for _, anyBackslash := range []bool{false, true} {
+			for _, stripJoined := range []bool{false, true} {
+				if earlyDelimiter(src[start:end], delim, dash, stripJoined, anyBackslash) {
+					found = &finding{Rule: "heredoc-continuation", Detail: "a heredoc delimiter formed by a line continuation, which the parser misreads"}
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// earlyDelimiter reports whether joining continued lines of body (the text
+// between the body start and mvdan's closing delimiter line) produces a line
+// equal to delim. Only lines made by a continuation are of interest: a plain
+// line equal to delim would have ended the heredoc in mvdan too.
+// dash strips leading tabs (<<-) from the first line and, when stripJoined,
+// from continued lines as well. anyBackslash treats "\\" before a newline as a
+// continuation too, which is stricter than bash.
+func earlyDelimiter(body, delim string, dash, stripJoined, anyBackslash bool) bool {
+	lines := strings.Split(body, "\n")
+	// The text after the last newline belongs to the closing line, not the body.
+	lines = lines[:len(lines)-1]
+	logical, joined := "", false
+	for _, line := range lines {
+		if dash && (!joined || stripJoined) {
+			line = strings.TrimLeft(line, "\t")
+		}
+		trailing := len(line) - len(strings.TrimRight(line, `\`))
+		if trailing%2 == 1 || (anyBackslash && trailing > 0) {
+			logical += line[:len(line)-1]
+			joined = true
+			continue
+		}
+		logical += line
+		if joined && logical == delim {
+			return true
+		}
+		logical, joined = "", false
+	}
+	// A continuation on the last body line would join with mvdan's closing line,
+	// so bash would not end the heredoc there: the trees disagree, deny.
+	return joined
+}

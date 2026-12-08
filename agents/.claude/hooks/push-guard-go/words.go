@@ -1,0 +1,236 @@
+package main
+
+import (
+	"strconv"
+	"strings"
+	"unicode/utf8"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// value is what the walker knows about one shell word after expansion.
+// Phase 1 keeps it coarse: a word is either fully known text, or unknown.
+// An unknown word may also be "multi": it can expand to zero or several fields
+// (an unquoted expansion, a glob, a brace, "$@"), so it can carry or hide a push.
+type value struct {
+	text  string // the text if known; the literal parts otherwise
+	known bool
+	multi bool
+}
+
+func knownValue(s string) value { return value{text: s, known: true} }
+
+// evalWord evaluates a word to a value. It never fails: unsupported parts are
+// reported by the walker, which visits every word separately.
+func evalWord(w *syntax.Word) value {
+	v := value{known: true}
+	if w == nil {
+		return v
+	}
+	for _, part := range w.Parts {
+		evalPart(&v, part, false)
+	}
+	return v
+}
+
+func evalPart(v *value, part syntax.WordPart, quoted bool) {
+	switch p := part.(type) {
+	case *syntax.Lit:
+		if quoted {
+			v.text += unescapeDouble(p.Value)
+			return
+		}
+		text, glob, single := unescapeUnquoted(p.Value)
+		v.text += text
+		if glob {
+			v.known, v.multi = false, true
+		} else if single {
+			v.known = false
+		}
+	case *syntax.SglQuoted:
+		if p.Dollar {
+			v.text += decodeANSIC(p.Value)
+		} else {
+			v.text += p.Value
+		}
+	case *syntax.DblQuoted:
+		for _, q := range p.Parts {
+			evalPart(v, q, true)
+		}
+	case *syntax.ParamExp:
+		v.known = false
+		if !quoted || paramIsList(p) {
+			v.multi = true
+		}
+	case *syntax.CmdSubst, *syntax.ArithmExp:
+		v.known = false
+		if !quoted {
+			v.multi = true
+		}
+	case *syntax.ProcSubst:
+		// Expands to one /dev/fd path.
+		v.known = false
+	default:
+		// ExtGlob, BraceExp and anything newer: could be any number of fields.
+		v.known, v.multi = false, true
+	}
+}
+
+// paramIsList reports a quoted expansion that still gives one field per element:
+// "$@", "${@...}", "${a[@]}".
+func paramIsList(p *syntax.ParamExp) bool {
+	if p.Param != nil && p.Param.Value == "@" {
+		return true
+	}
+	if w, ok := p.Index.(*syntax.Word); ok && w.Lit() == "@" {
+		return true
+	}
+	if p.Flags != nil || p.Split == syntax.OptOn || p.NestedParam != nil {
+		// zsh flags such as (f) or (s:...:) split even inside quotes; = forces splitting.
+		return true
+	}
+	return false
+}
+
+// unescapeDouble removes the backslashes that are quoting inside "...".
+func unescapeDouble(s string) string {
+	if !strings.Contains(s, `\`) {
+		return s
+	}
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		if s[i] == '\\' && i+1 < len(s) {
+			switch s[i+1] {
+			case '$', '`', '"', '\\':
+				b.WriteByte(s[i+1])
+				i++
+				continue
+			case '\n':
+				i++
+				continue
+			}
+		}
+		b.WriteByte(s[i])
+	}
+	return b.String()
+}
+
+// unescapeUnquoted removes quoting backslashes from an unquoted literal and
+// reports whether an unescaped glob or brace character makes it a pattern
+// (glob), or a leading tilde makes it one unknown field (single).
+func unescapeUnquoted(s string) (text string, glob, single bool) {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c == '\\' && i+1 < len(s) {
+			if s[i+1] != '\n' {
+				b.WriteByte(s[i+1])
+			}
+			i++
+			continue
+		}
+		switch c {
+		case '*', '?', '[', '{', '(', '|', '<', '^', '#':
+			// Glob, brace, zsh glob group, numeric range or extendedglob operator.
+			// '#' only matters at the start of a word (a comment, already removed)
+			// or in zsh extendedglob; both are rare in the positions we check.
+			glob = true
+		case '~':
+			if i == 0 {
+				single = true
+			} else {
+				glob = true
+			}
+		}
+		b.WriteByte(c)
+	}
+	return b.String(), glob, single
+}
+
+// decodeANSIC decodes the body of a $'...' word as bash and zsh do, and
+// truncates at the first NUL, as both shells do when the result is an argument.
+func decodeANSIC(s string) string {
+	var b strings.Builder
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		if c != '\\' || i+1 >= len(s) {
+			if c == 0 {
+				return b.String()
+			}
+			b.WriteByte(c)
+			continue
+		}
+		i++
+		switch e := s[i]; e {
+		case 'a':
+			b.WriteByte('\a')
+		case 'b':
+			b.WriteByte('\b')
+		case 'e', 'E':
+			b.WriteByte(0x1b)
+		case 'f':
+			b.WriteByte('\f')
+		case 'n':
+			b.WriteByte('\n')
+		case 'r':
+			b.WriteByte('\r')
+		case 't':
+			b.WriteByte('\t')
+		case 'v':
+			b.WriteByte('\v')
+		case '\\', '\'', '"', '?':
+			b.WriteByte(e)
+		case 'c':
+			if i+1 < len(s) {
+				i++
+				if s[i]&0x1f == 0 {
+					return b.String()
+				}
+				b.WriteByte(s[i] & 0x1f)
+			} else {
+				b.WriteString(`\c`)
+			}
+		case '0', '1', '2', '3', '4', '5', '6', '7':
+			j := i
+			for j < len(s) && j < i+3 && s[j] >= '0' && s[j] <= '7' {
+				j++
+			}
+			n, _ := strconv.ParseUint(s[i:j], 8, 16)
+			i = j - 1
+			if byte(n) == 0 {
+				return b.String()
+			}
+			b.WriteByte(byte(n))
+		case 'x', 'u', 'U':
+			max := map[byte]int{'x': 2, 'u': 4, 'U': 8}[e]
+			j := i + 1
+			for j < len(s) && j < i+1+max && isHex(s[j]) {
+				j++
+			}
+			if j == i+1 {
+				// No digits: kept as written.
+				b.WriteByte('\\')
+				b.WriteByte(e)
+				continue
+			}
+			n, _ := strconv.ParseUint(s[i+1:j], 16, 32)
+			i = j - 1
+			if n == 0 {
+				return b.String()
+			}
+			if e == 'x' {
+				b.WriteByte(byte(n))
+			} else if n <= utf8.MaxRune {
+				b.WriteRune(rune(n))
+			}
+		default:
+			b.WriteByte('\\')
+			b.WriteByte(e)
+		}
+	}
+	return b.String()
+}
+
+func isHex(c byte) bool {
+	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
+}

@@ -11,6 +11,7 @@
 #   make restow PKG="nvim"         # re-sync only named packages
 #   make unstow PKG="nvim"         # remove a package's symlinks
 #   make TARGET=/tmp/test stow     # override the install target (default: $HOME)
+#   make push-guard                # build the Go push guard reading (needs Go)
 #
 # Notes:
 #   * --no-folding makes stow create real directories and symlink individual
@@ -35,7 +36,7 @@ DEFAULT_PACKAGES := agents alacritty amp antigravity commandcode fastfetch git h
 #   make stow PKG="alacritty nvim tmux"
 PKG ?= $(DEFAULT_PACKAGES)
 
-.PHONY: help list stow restow unstow bootstrap check hooks agents-sync amp-global-sync verify-agent-workflow
+.PHONY: help list stow restow unstow bootstrap check hooks agents-sync amp-global-sync verify-agent-workflow push-guard push-guard-test
 
 help:
 	@echo "Targets:"
@@ -49,6 +50,8 @@ help:
 	@echo "  make agents-sync                Regenerate Claude/Codex subagents and Codex skill links"
 	@echo "  make amp-global-sync            Sync orb-safe skills/plugins to local Personal repo checkouts"
 	@echo "  make verify-agent-workflow      Validate agent config, scripts, and safety tests"
+	@echo "  make push-guard                 Build the Go push guard reading (static, offline, vendored)"
+	@echo "  make push-guard-test            Run the Go push guard tests (offline, vendored)"
 	@echo "  make stow-<pkg>                Stow a single package (e.g. stow-nvim)"
 	@echo "  make unstow-<pkg>              Unstow a single package"
 	@echo "  make restow-<pkg>             Restow a single package"
@@ -113,6 +116,18 @@ amp-global-sync:
 
 verify-agent-workflow:
 	./scripts/.local/bin/verify-agent-workflow
+
+# The Go reading of the push guard (docs/push-guard-parser.md). Built offline from
+# vendored modules into the repo tree; push-guard.sh finds it beside its real path.
+# The binary is ignored by git; without it the hook runs the Python guard alone.
+PUSH_GUARD_DIR := agents/.claude/hooks/push-guard-go
+PUSH_GUARD_GO  := CGO_ENABLED=0 GOFLAGS=-mod=vendor GOPROXY=off GOTOOLCHAIN=local go
+
+push-guard:
+	cd $(PUSH_GUARD_DIR) && $(PUSH_GUARD_GO) build -trimpath -ldflags='-s -w' -o bin/push-guard .
+
+push-guard-test:
+	cd $(PUSH_GUARD_DIR) && $(PUSH_GUARD_GO) test ./...
 
 # Per-package convenience targets: make stow-git / unstow-nvim / restow-tmux
 stow-%:

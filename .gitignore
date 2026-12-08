@@ -39,3 +39,6 @@ herdr-app/.config/herdr-app/mods/*/*.d.ts
 # voxtype config editor backups and temp files
 voxtype/.config/voxtype/*.bak
 voxtype/.config/voxtype/*.tmp
+
+# Go push guard binary, built locally by `make push-guard`
+agents/.claude/hooks/push-guard-go/bin/

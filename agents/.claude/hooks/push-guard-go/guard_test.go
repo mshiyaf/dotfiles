@@ -1,0 +1,352 @@
+package main
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+func check(t *testing.T, cmd, dialectName string) *finding {
+	t.Helper()
+	readings, err := readingsFor(dialectName)
+	if err != nil {
+		t.Fatal(err)
+	}
+	return checkString(cmd, readings)
+}
+
+func expectRule(t *testing.T, cmd, dialectName, rule string) {
+	t.Helper()
+	f := check(t, cmd, dialectName)
+	if rule == "" {
+		if f != nil {
+			t.Errorf("%q (%s): want allow, got %s", cmd, dialectName, f)
+		}
+		return
+	}
+	if f == nil || f.Rule != rule {
+		t.Errorf("%q (%s): want rule %s, got %v", cmd, dialectName, rule, f)
+	}
+}
+
+var allDialects = []string{"zsh", "bash", "both"}
+
+func TestPushSpellings(t *testing.T) {
+	for _, c := range []string{
+		"git push",
+		"/usr/bin/git push origin main",
+		"git -C /tmp/repo push origin feature",
+		`git -C "my repo" push`,
+		"git -c k=v push",
+		"git --git-dir=/tmp/r/.git push",
+		"git --git-dir /tmp/r/.git push",
+		"git --no-pager -C /tmp/repo push",
+		"printf ok && git push origin main",
+		"printf ok | git push",
+		"bash -c 'git push origin main'",
+		`bash -lc "cd d && git -C e push"`,
+		"FOO=1 git push",
+		"sudo git push",
+		"sudo -u bob git push",
+		"env -i FOO=1 git push",
+		"env -S 'git push'",
+		"git-push origin",
+		"command git push",
+		"nohup nice -n 5 git push",
+		"timeout 5 git push",
+		"git -c alias.p=push p",
+		"git -c 'alias.p=!git push' p",
+		"git --exec-path /x push",
+		"eval git push origin main",
+		`eval "git push"`,
+		"bash <<< 'git push'",
+		"bash <<'EOF'\ngit push\nEOF",
+		// Everywhere in the tree, whether or not it would run.
+		"if false; then git push; fi",
+		"while false; do git push; done",
+		"until true; do git push; done",
+		"for x in a b; do git push; done",
+		"for ((i=0; i<1; i++)); do git push; done",
+		"case x in y) git push;; esac",
+		`echo "$(case x in x) git push;; esac)" # don't`,
+		"(git push)",
+		"{ git push; }",
+		"f() { git push; }",
+		"x=$(git push)",
+		"echo `git push`",
+		"cat <(git push)",
+		"echo ${x:-$(git push)}",
+		"echo $(( $(git push) ))",
+		"[[ $(git push) ]]",
+		"cat <<E\n$(git push)\nE",
+		"echo x > $(git push)",
+		"a=( $(git push) )",
+		"! git push",
+		"git push & wait",
+		"time git push",
+	} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "push")
+		}
+	}
+}
+
+func TestZshForms(t *testing.T) {
+	for _, c := range []string{"repeat 1 git push", "{git push}", "for x in a; git push", "() { git push }", "{ git push } always { true }", "=git push", "noglob git push", "nocorrect git push", "- git push"} {
+		expectRule(t, c, "zsh", "push")
+	}
+}
+
+func TestSafeCommands(t *testing.T) {
+	for _, c := range []string{
+		"grep -c 'git push' notes.txt",
+		`git commit -m "a; git push later"`,
+		"git log --grep=push",
+		"git -c user.name=x commit -m wip",
+		"git status",
+		"git -C /tmp/repo status",
+		"git stash push -m wip",
+		"git pushd",
+		"echo git push",
+		"cat <<EOF\ngit push\nEOF",
+		"git commit -F - <<'EOF'\nit's \"unbalanced\ngit push now\n$(git push)\nEOF",
+		`git -C "$dir" status`,
+		"git -C ~/repo status",
+		"command -v git push",
+		"sudo -l",
+		"bash script.sh push",
+		"echo ======",
+	} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}
+
+// The four commands today's Python guard cannot tokenize (ValueError) parse and
+// are allowed by the Go reading.
+func TestValueErrorCasesAllowed(t *testing.T) {
+	for _, c := range []string{"# it's fine\nls", `python3 -c "print(1)" # what's`, "echo a # don't", `echo $'a\'b'`} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+	expectRule(t, "git push # don't", "zsh", "push")
+	expectRule(t, `echo $'it\'s'; git push`, "zsh", "push")
+}
+
+// Phase 0 parser gaps: mvdan's tree hides a push that bash and zsh run.
+func TestDollarContinuation(t *testing.T) {
+	d3 := "set -- . push; git -C \"$\\\n@\""
+	b2 := "cat <<E\n$\\\n(git push)\nE"
+	unquoted := "echo $\\\n(git push)"
+	for _, c := range []string{d3, b2} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "dollar-continuation")
+		}
+	}
+	expectRule(t, unquoted, "zsh", "dollar-continuation")
+	// In single quotes and quoted heredocs it is plain text.
+	expectRule(t, "echo '$\\\n(git push)'", "zsh", "")
+	expectRule(t, "cat <<'E'\n$\\\n(git push)\nE", "zsh", "")
+	// A backslash-newline elsewhere is fine.
+	expectRule(t, "git status \\\n  --short", "zsh", "")
+}
+
+func TestHeredocContinuation(t *testing.T) {
+	f2 := "cat <<true\nFAKE\ntr\\\nue\ngit push\ntrue"
+	simple := "cat <<E\nE\\\n\ngit push\nE"
+	for _, c := range []string{f2, simple} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "heredoc-continuation")
+		}
+	}
+	// Without the rule the walk alone misses them: the push is inside the body.
+	for _, c := range []string{f2, simple} {
+		file, err := syntax.NewParser(syntax.Variant(syntax.LangBash)).Parse(strings.NewReader(c), "")
+		if err != nil {
+			t.Fatal(err)
+		}
+		if f := (&walker{dialect: bash, strict: true}).stmts(file.Stmts); f != nil {
+			t.Errorf("%q: expected the bare walk to miss the push (parser gap fixed upstream?), got %s", c, f)
+		}
+	}
+	// Quoted heredocs have no continuations; ordinary continued lines are fine.
+	expectRule(t, "cat <<'true'\nFAKE\ntr\\\nue\ngit push\ntrue", "zsh", "")
+	expectRule(t, "cat <<E\nsome \\\ntext\nE", "zsh", "")
+	// R1: <<- with a continued delimiter line; the push after it is a call.
+	expectRule(t, "cat <<-true\n\\\n\ttrue\ngit push\ntrue", "bash", "push")
+}
+
+func TestANSICDecode(t *testing.T) {
+	// F3: $'...' is decoded and truncated at NUL, so the word is "git".
+	for _, d := range allDialects {
+		expectRule(t, `g$'it\0\'x' push`, d, "push")
+		expectRule(t, `git $'pu\x73h'`, d, "push")
+		expectRule(t, `git $'push'`, d, "push")
+	}
+	cases := map[string]string{
+		`it\0\'x`: "it", `a\'b`: "a'b", `pu\x73h`: "push", `é`: "é", `\101\x42`: "AB",
+		`a\nb`: "a\nb", `x\c@y`: "x", `\q`: `\q`, `\x`: `\x`,
+	}
+	for in, want := range cases {
+		if got := decodeANSIC(in); got != want {
+			t.Errorf("decodeANSIC(%q) = %q, want %q", in, got, want)
+		}
+	}
+}
+
+func TestGitWordShapes(t *testing.T) {
+	for _, c := range []string{"git $x", `git "$x"`, `git "$@"`, "git [pP]ush", "git pus?", "git {push,x}", "git $(echo push)"} {
+		expectRule(t, c, "zsh", "git-unknown-subcommand")
+	}
+	for _, c := range []string{"git -C $x log", `git -C "$@" status`, "git -C * status", "git -C {a,b} status"} {
+		expectRule(t, c, "zsh", "git-option-fields")
+	}
+	expectRule(t, "git @(push)", "bash", "git-unknown-subcommand")
+	expectRule(t, `git -c "alias.p=$y" p`, "zsh", "git-alias-unknown")
+}
+
+func TestDialects(t *testing.T) {
+	zshOnly := "for f in ${=P}; do ls $f; done"
+	bashOnly := `for k in "${!m[@]}"; do echo $k; done`
+	expectRule(t, zshOnly, "zsh", "")
+	expectRule(t, zshOnly, "bash", "parse-error")
+	expectRule(t, zshOnly, "both", "parse-error")
+	expectRule(t, bashOnly, "bash", "")
+	expectRule(t, bashOnly, "zsh", "parse-error")
+	// The lenient reading still walks: bash sees the extglob subcommand.
+	expectRule(t, "git @(push)", "zsh", "git-unknown-subcommand")
+	// Malformed in every shell.
+	expectRule(t, `echo "a`, "zsh", "parse-error")
+	// A named shell's string is parsed strictly in that shell's dialect.
+	expectRule(t, `bash -c 'echo "a'`, "zsh", "parse-error")
+	if _, err := readingsFor("fish"); err == nil {
+		t.Error("unknown dialect accepted")
+	}
+}
+
+func TestDepthLimit(t *testing.T) {
+	c := "true"
+	for i := 0; i < maxDepth+2; i++ {
+		c = "bash -c '" + strings.ReplaceAll(c, "'", `'\''`) + "'"
+	}
+	expectRule(t, c, "zsh", "depth")
+}
+
+// Types that embed a known node satisfy the interfaces but are not in any
+// switch, which is what a new node type from a parser upgrade looks like.
+type newCommand struct{ *syntax.CallExpr }
+type newWordPart struct{ *syntax.Lit }
+type newArithm struct{ *syntax.BinaryArithm }
+type newTest struct{ *syntax.UnaryTest }
+type newLoop struct{ *syntax.WordIter }
+
+func TestUnknownNodeDenies(t *testing.T) {
+	w := &walker{}
+	results := []*finding{
+		w.command(&newCommand{&syntax.CallExpr{}}),
+		w.part(&newWordPart{&syntax.Lit{}}),
+		w.arithm(&newArithm{&syntax.BinaryArithm{}}),
+		w.test(&newTest{&syntax.UnaryTest{}}),
+		w.loop(&newLoop{&syntax.WordIter{}}),
+		w.stmt(&syntax.Stmt{Cmd: &newCommand{&syntax.CallExpr{}}}),
+	}
+	for i, f := range results {
+		if f == nil || f.Rule != "unsupported-syntax" {
+			t.Errorf("case %d: want unsupported-syntax, got %v", i, f)
+		}
+	}
+}
+
+func TestArgvPayload(t *testing.T) {
+	r, _ := readingsFor("both")
+	for _, argv := range [][]string{{"git", "push"}, {"git", "-C", "/tmp/r", "push", "origin"}, {"bash", "-lc", "git -C d push origin main"}, {"sh", "-c", "eval 'git push'"}, {"env", "-i", "git", "-c", "k=v", "push"}, {"git push"}} {
+		if f := checkArgv(argv, r); f == nil || f.Rule != "push" {
+			t.Errorf("%q: want push, got %v", argv, f)
+		}
+	}
+	for _, argv := range [][]string{{"git", "stash", "push"}, {"bash", "-lc", "git status"}} {
+		if f := checkArgv(argv, r); f != nil {
+			t.Errorf("%q: want allow, got %s", argv, f)
+		}
+	}
+}
+
+func TestPayload(t *testing.T) {
+	r, _ := readingsFor("zsh")
+	cases := map[string]string{
+		`{"tool_name":"Bash","tool_input":{"command":"git push"}}`:  "push",
+		`{"tool_name":"Bash","tool_input":{"command":"ls"}}`:        "",
+		`{"tool_name":"shell","tool_input":{"cmd":["git","push"]}}`: "push",
+		`{"tool_name":"apply_patch","tool_input":{"input":"x"}}`:    "",
+		`{"tool_name":"Bash","tool_input":{"nothing":1}}`:           "bad-payload",
+		`{"tool_name":"Bash","tool_input":{"command":3}}`:           "bad-payload",
+		`{"tool_name":"Bash","tool_input":{"command":["git",1]}}`:   "bad-payload",
+		`not json`:                  "bad-payload",
+		`[]`:                        "bad-payload",
+		``:                          "bad-payload",
+		`{"tool_input":"git push"}`: "push",
+	}
+	for in, want := range cases {
+		_, f := decide([]byte(in), r)
+		got := ""
+		if f != nil {
+			got = f.Rule
+		}
+		if got != want {
+			t.Errorf("%s: want %q, got %q", in, want, got)
+		}
+	}
+}
+
+func TestShadowLog(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("XDG_STATE_HOME", dir)
+	p := filepath.Join(dir, "push-guard", "disagree.jsonl")
+	shadowLog("ls", "allow", nil)
+	shadowLog("git push", "push", &finding{Rule: "push"})
+	if _, err := os.Stat(p); !os.IsNotExist(err) {
+		t.Fatal("logged an agreement")
+	}
+	shadowLog("echo a # don't", "error", nil)
+	shadowLog("git @(push)", "allow", &finding{Rule: "git-unknown-subcommand", Detail: "x"})
+	data, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
+	if len(lines) != 2 {
+		t.Fatalf("want 2 lines, got %q", data)
+	}
+	var e map[string]string
+	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil {
+		t.Fatal(err)
+	}
+	want := map[string]string{"command": "git @(push)", "python": "allow", "go": "deny", "rule": "git-unknown-subcommand"}
+	if len(e) != len(want) {
+		t.Errorf("unexpected fields: %v", e)
+	}
+	for k, v := range want {
+		if e[k] != v {
+			t.Errorf("%s = %q, want %q", k, e[k], v)
+		}
+	}
+	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
+		t.Errorf("log mode %v", st.Mode().Perm())
+	}
+	// Rotation at 1 MB keeps one previous file.
+	big := strings.Repeat("x", shadowMax/2)
+	shadowLog(big, "error", nil)
+	shadowLog(big, "error", nil)
+	if _, err := os.Stat(p + ".1"); err != nil {
+		t.Fatalf("no rotation: %v", err)
+	}
+	if st, _ := os.Stat(p); st.Size() > shadowMax {
+		t.Errorf("log over 1 MB after rotation: %d", st.Size())
+	}
+}
