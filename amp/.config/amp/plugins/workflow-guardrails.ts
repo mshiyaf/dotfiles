@@ -287,11 +287,13 @@ export default function workflowGuardrails(amp: PluginAPI) {
 
     const pushCheck = await checkSharedPush(hook, event.tool, shell.command, isOrb);
     const push = pushCheck === "missing" ? null : pushCheck;
-    const localReason = push ? null : blockedCommandReason(shell.command, {
+    const localReason = blockedCommandReason(shell.command, {
       allowSandboxElevation: isOrb,
       legacyPushCheck: pushCheck === "missing",
     });
     if (!push && !localReason) return { action: "allow" };
+
+    const reasons = [push?.reason, localReason && `This command ${localReason}.`].filter(Boolean).join("\n\n");
 
     // Ask in every interactive thread, including ones driven from another device or a parent
     // thread. Managed worker runs always reject these commands without prompting.
@@ -299,7 +301,7 @@ export default function workflowGuardrails(amp: PluginAPI) {
       try {
         const confirmed = await ctx.ui.confirm({
           title: "Potentially destructive or outward-facing command",
-          message: `${shell.command}\n\n${push?.reason ?? `This command ${localReason}.`}`,
+          message: `${shell.command}\n\n${reasons}`,
           confirmButtonText: "Allow once",
         });
         if (confirmed) return { action: "allow" };
@@ -311,7 +313,7 @@ export default function workflowGuardrails(amp: PluginAPI) {
     return {
       action: "reject-and-continue",
       message: push
-        ? `${push.reason}\n\nBlocked command: ${shell.command}`
+        ? `${reasons}\n\nBlocked command: ${shell.command}`
         : `Blocked command because it ${localReason}: ${shell.command}`,
     };
   });

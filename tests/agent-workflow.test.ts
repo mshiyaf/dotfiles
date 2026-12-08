@@ -194,7 +194,7 @@ describe("Amp shell tool integration", () => {
     writeFileSync(resolve(hooks, "push-guard.sh"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
   }
 
-  function check(command: string, tool = "shell_command", confirm = async () => false) {
+  function check(command: string, tool = "shell_command", confirm: (options: { message: string }) => Promise<boolean> = async () => false) {
     let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
     const amp = {
       on(event: string, handler: any) {
@@ -240,6 +240,24 @@ describe("Amp shell tool integration", () => {
     process.env.AGENT_WORKER = "1";
     expect((await check(command, "shell_command", approve)).action).toBe("reject-and-continue");
     expect(prompts).toBe(1);
+  });
+
+  test("shows both guard reasons when a command combines a destructive action and a push", async () => {
+    linkSharedGuard();
+    delete process.env.AGENT_WORKER;
+    const prompts: string[] = [];
+    const command = "rm -rf $HOME && git push";
+    const result = await check(command, "shell_command", async ({ message }) => {
+      prompts.push(message);
+      return false;
+    });
+
+    expect(prompts).toHaveLength(1);
+    expect(result.action).toBe("reject-and-continue");
+    for (const message of [prompts[0], result.message]) {
+      expect(message).toContain("recursively deletes files from a root or home path");
+      expect(message).toContain("push guard: this command publishes commits");
+    }
   });
 
   test("rejects when the hook is missing even with interactive approval available", async () => {
