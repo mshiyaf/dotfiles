@@ -447,3 +447,54 @@ func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
 		t.Errorf("wrote to a FIFO: %q", buf[:n])
 	}
 }
+
+// Every directory between the base ($XDG_STATE_HOME, or $HOME) and the log is
+// opened without following symlinks (Q5): a symlinked ~/.local/state or
+// ~/.local is refused, and nothing lands where it points.
+func TestShadowLogRefusesSymlinkedAncestors(t *testing.T) {
+	for _, link := range []string{".local", ".local/state"} {
+		home := t.TempDir()
+		target := t.TempDir()
+		os.MkdirAll(filepath.Join(home, filepath.Dir(link)), 0o700)
+		if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
+			t.Fatal(err)
+		}
+		t.Setenv("HOME", home)
+		t.Setenv("XDG_STATE_HOME", "")
+		shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+		filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
+			if p != target {
+				t.Errorf("%s symlinked: wrote %s", link, p)
+			}
+			return nil
+		})
+	}
+
+	// The default location still works with real directories, created 0700.
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("XDG_STATE_HOME", "")
+	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+	if _, err := os.Stat(filepath.Join(home, ".local", "state", "push-guard", "disagree.jsonl")); err != nil {
+		t.Fatal(err)
+	}
+	if st, _ := os.Stat(filepath.Join(home, ".local", "state", "push-guard")); st.Mode().Perm() != 0o700 {
+		t.Errorf("state dir mode %v", st.Mode().Perm())
+	}
+
+	// A missing XDG_STATE_HOME is created.
+	xdg := filepath.Join(t.TempDir(), "new", "state")
+	t.Setenv("XDG_STATE_HOME", xdg)
+	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+	if _, err := os.Stat(filepath.Join(xdg, "push-guard", "disagree.jsonl")); err != nil {
+		t.Errorf("missing XDG_STATE_HOME: %v", err)
+	}
+
+	// A relative XDG_STATE_HOME is invalid (XDG spec) and ignored.
+	t.Setenv("XDG_STATE_HOME", "rel")
+	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
+	if _, err := os.Stat("rel"); !os.IsNotExist(err) {
+		os.RemoveAll("rel")
+		t.Error("used a relative XDG_STATE_HOME")
+	}
+}

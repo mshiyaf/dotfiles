@@ -13,25 +13,30 @@ import (
 // It stays on this machine, holds only the command (capped), both decisions,
 // which reading denied and the rule, and is rotated at 1 MB (one previous file,
 // disagree.jsonl.1).
-// It is written only to a regular file owned by this user, in a real (not
-// symlinked) directory owned by this user: never through a symlink, and never
-// blocking on a FIFO or device.
+// It is written only to a regular file owned by this user, reached from the base
+// directory ($XDG_STATE_HOME or $HOME) through real directories owned by this
+// user, each opened with O_NOFOLLOW: never through a symlink, and never blocking
+// on a FIFO or device. Logging never changes or delays a decision: main prints
+// the decision first and bounds the logging time.
 const shadowMax = 1 << 20
 
 // shadowRecordMax caps the command text in one record, so no single record can
 // outgrow the rotation; a cut command is marked "truncated".
 const shadowRecordMax = 4 << 10
 
-func shadowPath() string {
-	dir := os.Getenv("XDG_STATE_HOME")
-	if dir == "" {
-		home, err := os.UserHomeDir()
-		if err != nil {
-			return ""
-		}
-		dir = filepath.Join(home, ".local", "state")
+// shadowBase returns the trusted base directory and the directories below it
+// that lead to the log: $XDG_STATE_HOME/push-guard, or
+// $HOME/.local/state/push-guard. A relative XDG_STATE_HOME is invalid (XDG
+// spec) and ignored.
+func shadowBase() (string, []string) {
+	if dir := os.Getenv("XDG_STATE_HOME"); filepath.IsAbs(dir) {
+		return dir, []string{"push-guard"}
 	}
-	return filepath.Join(dir, "push-guard", "disagree.jsonl")
+	home, err := os.UserHomeDir()
+	if err != nil || !filepath.IsAbs(home) {
+		return "", nil
+	}
+	return home, []string{".local", "state", "push-guard"}
 }
 
 type shadowEntry struct {
@@ -66,20 +71,21 @@ func shadowLog(command, python string, f *finding) {
 	if err != nil {
 		return
 	}
-	p := shadowPath()
-	if p == "" {
+	dir := openStateDir()
+	if dir < 0 {
 		return
 	}
-	out := openShadow(p)
+	defer syscall.Close(dir)
+	out := openShadow(dir)
 	if out == nil {
 		return
 	}
 	if st, err := out.Stat(); err == nil && st.Size()+int64(len(line))+1 > shadowMax {
 		out.Close()
-		if err := os.Rename(p, p+".1"); err != nil {
+		if err := syscall.Renameat(dir, shadowName, dir, shadowName+".1"); err != nil {
 			return
 		}
-		if out = openShadow(p); out == nil {
+		if out = openShadow(dir); out == nil {
 			return
 		}
 	}
@@ -87,28 +93,73 @@ func shadowLog(command, python string, f *finding) {
 	_, _ = out.Write(append(line, '\n'))
 }
 
-// openShadow opens the log for appending, or returns nil when it is not safe to.
-func openShadow(p string) *os.File {
-	dir := filepath.Dir(p)
-	if err := os.MkdirAll(dir, 0o700); err != nil {
-		return nil
+const shadowName = "disagree.jsonl"
+
+// openStateDir opens the log's directory and returns its descriptor, or -1.
+// The base must be a directory owned by this user; every directory below it is
+// opened with O_NOFOLLOW (created 0700 when missing) and must be a real
+// directory owned by this user, so a symlinked ~/.local or ~/.local/state is
+// refused rather than followed.
+func openStateDir() int {
+	base, below := shadowBase()
+	if base == "" {
+		return -1
 	}
+	const dirFlags = syscall.O_RDONLY | syscall.O_DIRECTORY | syscall.O_CLOEXEC | syscall.O_NONBLOCK
 	uid := os.Getuid()
-	if st, err := os.Lstat(dir); err != nil || !st.IsDir() || !ownedBy(st, uid) {
-		return nil
+	fd, err := syscall.Open(base, dirFlags, 0)
+	if err == syscall.ENOENT {
+		// The base is trusted as named; only what lies below it is walked.
+		if os.MkdirAll(base, 0o700) != nil {
+			return -1
+		}
+		fd, err = syscall.Open(base, dirFlags, 0)
 	}
-	f, err := os.OpenFile(p, os.O_WRONLY|os.O_APPEND|os.O_CREATE|syscall.O_NOFOLLOW|syscall.O_NONBLOCK, 0o600)
+	if err != nil {
+		return -1
+	}
+	if !fdOwnedBy(fd, uid, syscall.S_IFDIR) {
+		syscall.Close(fd)
+		return -1
+	}
+	for _, name := range below {
+		next, err := syscall.Openat(fd, name, dirFlags|syscall.O_NOFOLLOW, 0)
+		if err == syscall.ENOENT {
+			if err := syscall.Mkdirat(fd, name, 0o700); err != nil && err != syscall.EEXIST {
+				syscall.Close(fd)
+				return -1
+			}
+			next, err = syscall.Openat(fd, name, dirFlags|syscall.O_NOFOLLOW, 0)
+		}
+		syscall.Close(fd)
+		if err != nil {
+			return -1
+		}
+		if !fdOwnedBy(next, uid, syscall.S_IFDIR) {
+			syscall.Close(next)
+			return -1
+		}
+		fd = next
+	}
+	return fd
+}
+
+// openShadow opens the log in dir for appending, or returns nil when it is not
+// safe to: never through a symlink, never blocking on a FIFO or device.
+func openShadow(dir int) *os.File {
+	fd, err := syscall.Openat(dir, shadowName, syscall.O_WRONLY|syscall.O_APPEND|syscall.O_CREAT|syscall.O_NOFOLLOW|syscall.O_NONBLOCK|syscall.O_CLOEXEC, 0o600)
 	if err != nil {
 		return nil
 	}
-	if st, err := f.Stat(); err != nil || !st.Mode().IsRegular() || !ownedBy(st, uid) {
-		f.Close()
+	if !fdOwnedBy(fd, os.Getuid(), syscall.S_IFREG) {
+		syscall.Close(fd)
 		return nil
 	}
-	return f
+	return os.NewFile(uintptr(fd), shadowName)
 }
 
-func ownedBy(st os.FileInfo, uid int) bool {
-	sys, ok := st.Sys().(*syscall.Stat_t)
-	return ok && int(sys.Uid) == uid
+// fdOwnedBy reports whether fd is of the given type (S_IFDIR, S_IFREG) and owned by uid.
+func fdOwnedBy(fd, uid int, kind uint32) bool {
+	var st syscall.Stat_t
+	return syscall.Fstat(fd, &st) == nil && st.Mode&syscall.S_IFMT == kind && int(st.Uid) == uid
 }
