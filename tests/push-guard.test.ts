@@ -567,6 +567,28 @@ describe("push-guard.sh with both readings", () => {
     }
   });
 
+  // R1: bash runs an executable that is not a binary as a script, so an empty
+  // one would exit 0 with no output (an allow). Only an ELF file is exec'd, and
+  // a failed exec denies.
+  test.each([
+    ["an empty executable", new Uint8Array()],
+    ["a shell script", new TextEncoder().encode("#!/bin/sh\ncat >/dev/null\n")],
+    ["a script without #!", new TextEncoder().encode("cat >/dev/null\n")],
+    ["a broken ELF file", new Uint8Array([0x7f, 0x45, 0x4c, 0x46, 0, 0, 0, 0])],
+    ["a short ELF prefix", new Uint8Array([0x7f, 0x45, 0x4c])],
+  ])("denies when the binary is %s", (name, bytes) => {
+    const fs = require("node:fs");
+    const hook = hooksLayout(`bin-${name.replace(/\W+/g, "-")}`, { bin: "" });
+    const bin = resolve(hook, "../push-guard-go/bin/push-guard");
+    fs.writeFileSync(bin, bytes);
+    fs.chmodSync(bin, 0o755);
+    for (const command of ["ls", "git push"]) {
+      const decision = run(command, hook);
+      expect(decision?.permissionDecision).toBe("deny");
+      expect(decision?.permissionDecisionReason).toContain("go reading not runnable");
+    }
+  });
+
   // Q6: only a path that does not exist falls back to Python alone.
   test("denies when the binary's path cannot be looked up", () => {
     const fs = require("node:fs");

@@ -15,7 +15,8 @@
 # Only a binary that does not exist falls back to the Python guard alone, which
 # runs exactly as before the Go reading: push-guard.py (shlex tokenizer, see its
 # header), failing closed if python3 is missing or the helper crashes. A binary
-# that is there but cannot run, or a path that cannot be looked up, denies.
+# that is there but cannot run (not an executable ELF file, or its exec fails),
+# or a path that cannot be looked up, denies.
 # The first argument must be exactly ask or deny (none means ask); anything else
 # denies. The other arguments are checked by the binary.
 # One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
@@ -41,7 +42,19 @@ real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real
 go=${real%/*}/push-guard-go/bin/push-guard
 helper="${BASH_SOURCE[0]%/*}/push-guard.py"
 if [ -f "$go" ] && [ -x "$go" ]; then
+	# Only an ELF file is exec'd: bash runs any other executable file as a
+	# script, and an empty one would exit 0 with no output, an allow. The magic
+	# is read byte by byte (C locale) in a subshell.
+	magic=$(
+		LC_ALL=C
+		IFS= read -r -N 4 m <"$go" 2>/dev/null
+		printf '%s' "${m-}"
+	)
+	[ "$magic" = $'\x7fELF' ] || fail "go reading not runnable"
+	# A failed exec returns here instead of exiting the shell with no output.
+	shopt -s execfail
 	exec "$go" --helper="$helper" "$@"
+	fail "go reading not runnable"
 fi
 # Not runnable: fall back only if some part of the path does not exist (ENOENT)
 # under a directory that can be searched. A part that exists but is not a
