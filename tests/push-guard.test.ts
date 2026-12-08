@@ -585,6 +585,34 @@ describe("push-guard.sh with both readings", () => {
     }
   });
 
+  // As after stow: push-guard.sh (and push-guard.py, unless helper is null) are
+  // symlinks in another dir, into a hooks dir with the real Go binary.
+  const stowed = (name: string, helper: string | null = "link") => {
+    const fs = require("node:fs");
+    const real = hooksLayout(`${name}-real`, { bin: "built" });
+    const dir = resolve(scratch, name);
+    fs.mkdirSync(dir, { recursive: true });
+    fs.symlinkSync(real, resolve(dir, "push-guard.sh"));
+    if (helper === "link") fs.symlinkSync(resolve(real, "../push-guard.py"), resolve(dir, "push-guard.py"));
+    else if (helper !== null) fs.writeFileSync(resolve(dir, "push-guard.py"), helper);
+    return resolve(dir, "push-guard.sh");
+  };
+
+  // R6: the Python helper is the one beside the invoked script, as before Phase 1.
+  test.skipIf(!hasGo)("reaches the binary through a symlinked hook and uses the helper beside it", () => {
+    const hook = stowed("stowed");
+    expect(run("ls", hook)).toBeNull();
+    expect(run("git push", hook)?.permissionDecision).toBe("deny");
+    const own = stowed("stowed-own", `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine("the helper beside the hook"))})`);
+    expect(run("ls", own)?.permissionDecisionReason).toBe("the helper beside the hook");
+  });
+
+  test.skipIf(!hasGo)("denies when no helper is beside the invoked script", () => {
+    const decision = run("ls", stowed("stowed-no-helper", null));
+    expect(decision?.permissionDecision).toBe("deny");
+    expect(decision?.permissionDecisionReason).toContain("helper missing");
+  });
+
   test.skipIf(!hasGo)("passes on Python's decision", () => {
     const helper = `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine('a "quoted" < reason'))})`;
     const decision = run("ls", withHelper("py-deny", helper));

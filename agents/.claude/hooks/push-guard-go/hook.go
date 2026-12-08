@@ -6,7 +6,6 @@ import (
 	"io"
 	"os"
 	"os/exec"
-	"path/filepath"
 	"strings"
 	"sync"
 	"sync/atomic"
@@ -40,19 +39,26 @@ const (
 )
 
 type options struct {
+	helper  string // push-guard.py beside the invoked push-guard.sh
 	mode    string // ask or deny
 	dialect string
 	goOnly  bool   // print the Go reading alone (test build only, item 8 of the brief)
 	bad     string // non-empty: the arguments are not understood, deny
 }
 
-// parseArgs reads push-guard.sh's arguments: [ask|deny] [--dialect bash|zsh|both].
-// No arguments means ask. The mode comes only from the first argument; any
-// other first argument, an unknown argument or dialect denies, in deny mode.
+// parseArgs reads the arguments push-guard.sh execs the binary with:
+// --helper=PATH, then the hook's own [ask|deny] [--dialect bash|zsh|both].
+// PATH is the Python guard beside the invoked push-guard.sh, the one the
+// pre-Phase-1 wrapper ran. No hook arguments means ask. The mode comes only
+// from the first hook argument; any other first argument, an unknown argument
+// or dialect, or a missing --helper denies, in deny mode.
 // --go-only prints the Go reading alone, without Python and without the log; it
 // is accepted only by the test build (goOnlyBuild) and denies in the hook.
 func parseArgs(args []string) options {
 	o := options{mode: "ask", dialect: "both"}
+	if len(args) > 0 && strings.HasPrefix(args[0], "--helper=") {
+		o.helper, args = strings.TrimPrefix(args[0], "--helper="), args[1:]
+	}
 	if len(args) > 0 {
 		o.mode, args = args[0], args[1:]
 		if o.mode != "ask" && o.mode != "deny" {
@@ -73,6 +79,9 @@ func parseArgs(args []string) options {
 		}
 	}
 	if _, err := readingsFor(o.dialect); err != nil {
+		o.bad = "unknown arguments"
+	}
+	if o.helper == "" && !o.goOnly {
 		o.bad = "unknown arguments"
 	}
 	if o.bad != "" {
@@ -164,7 +173,7 @@ func runHook(args []string, stdin io.Reader) {
 		return
 	}
 
-	py := runPython(o.mode, raw, start.Add(hookBudget))
+	py := runPython(o.mode, o.helper, raw, start.Add(hookBudget))
 	if py.verdict != "allow" {
 		// Python's denial is final: out at once, never waiting on Go.
 		out.print(py.line)
@@ -188,31 +197,27 @@ type pyResult struct {
 	line    string
 }
 
-// findPython returns the interpreter and the helper beside this binary's real
-// path (push-guard-go/bin/push-guard -> push-guard.py), or why not.
-func findPython() (python, helper, why string) {
-	exe, err := os.Executable()
-	if err != nil {
-		return "", "", "could not find the helper"
-	}
-	helper = filepath.Join(filepath.Dir(exe), "..", "..", "push-guard.py")
+// findPython checks the helper (a regular file, symlinks followed, as the old
+// wrapper's [ -f ]) and returns the interpreter, or why not.
+func findPython(helper string) (python, why string) {
 	if st, err := os.Stat(helper); err != nil || !st.Mode().IsRegular() {
-		return "", "", "helper missing"
+		return "", "helper missing"
 	}
+	var err error
 	// The system Python first: a python3 on PATH may be a version-manager shim
 	// (mise) that costs about 35 ms. No environment variable names another one.
 	python = "/usr/bin/python3"
 	if syscall.Access(python, 1 /* X_OK */) != nil {
 		if python, err = exec.LookPath("python3"); err != nil {
-			return "", "", "python3 missing"
+			return "", "python3 missing"
 		}
 	}
-	return python, helper, ""
+	return python, ""
 }
 
-func runPython(mode string, raw []byte, deadline time.Time) pyResult {
+func runPython(mode, helper string, raw []byte, deadline time.Time) pyResult {
 	fail := func(why string) pyResult { return pyResult{"error", failJSON(mode, why)} }
-	python, helper, why := findPython()
+	python, why := findPython(helper)
 	if why != "" {
 		return fail(why)
 	}

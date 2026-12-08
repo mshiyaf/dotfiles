@@ -516,21 +516,32 @@ func testHome(t *testing.T) string {
 }
 
 func TestParseArgs(t *testing.T) {
+	const h = "--helper=/hooks/push-guard.py "
 	ok := map[string]options{
-		"":                   {mode: "ask", dialect: "both"},
-		"ask":                {mode: "ask", dialect: "both"},
-		"deny --dialect zsh": {mode: "deny", dialect: "zsh"},
-		"ask --dialect=bash": {mode: "ask", dialect: "bash"},
+		h:                        {helper: "/hooks/push-guard.py", mode: "ask", dialect: "both"},
+		h + "ask":                {helper: "/hooks/push-guard.py", mode: "ask", dialect: "both"},
+		h + "deny --dialect zsh": {helper: "/hooks/push-guard.py", mode: "deny", dialect: "zsh"},
+		h + "ask --dialect=bash": {helper: "/hooks/push-guard.py", mode: "ask", dialect: "bash"},
 	}
 	for in, want := range ok {
 		if got := parseArgs(strings.Fields(in)); got != want {
 			t.Errorf("%q: got %+v, want %+v", in, got, want)
 		}
 	}
-	// The mode comes only from the first argument; anything unknown denies (Q7).
-	// --go-only exists only in the test build (-tags pushguard_goonly, R4).
+	// The mode comes only from the first hook argument; anything unknown denies
+	// (Q7). --go-only exists only in the test build (-tags pushguard_goonly, R4).
+	// The helper comes only from push-guard.sh's leading --helper= (R6).
 	for _, args := range [][]string{{""}, {"maybe"}, {"--dialect", "zsh"}, {"deny", "--dialect", "zsh", "ask"},
-		{"ask", "--bogus"}, {"ask", "--dialect"}, {"deny", "--go-only"}, {"deny", "--dialect", "zsh", "--go-only"}, {"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}} {
+		{"ask", "--bogus"}, {"ask", "--dialect"}, {"deny", "--go-only"}, {"deny", "--dialect", "zsh", "--go-only"},
+		{"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}, {"--helper="}, {"ask", "--helper=/x"}} {
+		for _, args := range [][]string{args, append([]string{"--helper=/h"}, args...)} {
+			if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
+				t.Errorf("%q: got %+v, want a denial", args, got)
+			}
+		}
+	}
+	// Without --helper even valid hook arguments deny.
+	for _, args := range [][]string{{}, {"ask"}, {"deny", "--dialect", "zsh"}} {
 		if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
 			t.Errorf("%q: got %+v, want a denial", args, got)
 		}

@@ -5,9 +5,10 @@
 # Usage: push-guard.sh [ask|deny] [--dialect bash|zsh|both]   (defaults: ask, both)
 #
 # When the Go binary has been built (`make push-guard`), this script execs it
-# with its arguments and untouched stdin; the binary runs push-guard.py as a
-# child, adds its own reading (a real shell parser) and denies if either denies
-# or fails, within a 3 s budget. See push-guard-go/hook.go and
+# with --helper=<push-guard.py beside this script, as invoked>, then its own
+# arguments, and untouched stdin; the binary runs that push-guard.py as a child
+# (denying with "helper missing" when it is not there), adds its own reading (a
+# real shell parser) and denies if either denies or fails, within a 3 s budget. See push-guard-go/hook.go and
 # docs/push-guard-parser.md. The binary is found beside this script's real path,
 # so the stowed symlink in ~/.claude/hooks finds it in the repo checkout.
 #
@@ -38,8 +39,9 @@ esac
 real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ] ||
 	fail "could not find the hook's real path"
 go=${real%/*}/push-guard-go/bin/push-guard
+helper="${BASH_SOURCE[0]%/*}/push-guard.py"
 if [ -f "$go" ] && [ -x "$go" ]; then
-	exec "$go" "$@"
+	exec "$go" --helper="$helper" "$@"
 fi
 # Not runnable: fall back only if some part of the path does not exist (ENOENT)
 # under a directory that can be searched. A part that exists but is not a
@@ -58,7 +60,6 @@ done
 [ -n "$missing" ] || fail "go reading not runnable"
 
 # The Python guard alone, as before the Go reading.
-helper="${BASH_SOURCE[0]%/*}/push-guard.py"
 [ -f "$helper" ] || fail "helper missing"
 # Prefer the system Python: a python3 found on PATH may be a version-manager shim
 # (mise), which costs about 35 ms per call.
