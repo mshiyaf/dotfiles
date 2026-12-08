@@ -1,4 +1,64 @@
 import type { PluginAPI } from "@ampcode/plugin";
+import { execFile } from "node:child_process";
+import { lstat } from "node:fs/promises";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import { promisify } from "node:util";
+
+const execGuard = promisify(execFile);
+
+type PushCheck = { reason: string; canConfirm: boolean } | "missing" | null;
+
+function pushCheckFailure(detail: string) {
+  return { reason: `push guard: could not check this command (${detail})`, canConfirm: false };
+}
+
+async function checkSharedPush(hook: string, toolName: string, command: string, isOrb: boolean): Promise<PushCheck> {
+  let inputFailed = false;
+  let stdout: string;
+  let stderr: string;
+  try {
+    const result = execGuard(hook, ["deny"], {
+      encoding: "utf8",
+      timeout: 5_000,
+      killSignal: "SIGKILL",
+    });
+    const input = result.child.stdin;
+    input?.on("error", () => {
+      inputFailed = true;
+      result.child.kill("SIGKILL");
+    });
+    input?.end(JSON.stringify({ tool_name: toolName, tool_input: { command } }));
+    ({ stdout, stderr } = await result);
+    if (!input || inputFailed) return pushCheckFailure("hook input failed");
+  } catch (error) {
+    const failure = error as NodeJS.ErrnoException & { killed?: boolean };
+    if (failure.code === "ENOENT") {
+      // ENOENT from exec can also mean the hook exists but its interpreter is missing.
+      const missing = await lstat(hook).then(() => false, (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+      if (missing) return isOrb ? "missing" : pushCheckFailure("hook missing");
+      return pushCheckFailure("hook could not start");
+    }
+    if (inputFailed) return pushCheckFailure("hook input failed");
+    if (failure.killed) return pushCheckFailure("hook timed out");
+    return pushCheckFailure("hook exited unsuccessfully");
+  }
+
+  if (stderr) return pushCheckFailure("hook wrote to stderr");
+  if (stdout === "") return null;
+
+  try {
+    const decision = JSON.parse(stdout)?.hookSpecificOutput;
+    const reason = decision?.permissionDecisionReason;
+    if (decision?.permissionDecision === "deny" && typeof reason === "string" && reason.trim()) {
+      // The shared hook also emits a deny when its own check fails.
+      return { reason, canConfirm: reason.startsWith("push guard: this command publishes commits to a remote:") };
+    }
+  } catch {
+    // Invalid JSON is a guard failure.
+  }
+  return pushCheckFailure("invalid hook output");
+}
 
 function commandSegments(command: string): string[][] {
   const segments: string[][] = [];
@@ -98,6 +158,7 @@ function hasShortFlag(args: string[], flag: string) {
 
 type CommandPolicy = {
   allowSandboxElevation?: boolean;
+  legacyPushCheck?: boolean;
 };
 
 function directCommandReason(tokens: string[], policy: CommandPolicy): string | null {
@@ -114,17 +175,17 @@ function directCommandReason(tokens: string[], policy: CommandPolicy): string | 
     if (command) return blockedCommandReason(command, policy);
   }
 
-  const git = gitSubcommand(executable);
-  if (git?.name === "push") return "publishes commits to a remote";
-  if (git?.name === "reset" && git.args.includes("--hard")) return "can discard local work";
-  if (git?.name === "branch") {
-    const deletes = git.args.includes("-D") || git.args.includes("--delete") || hasShortFlag(git.args, "d");
-    const forces = git.args.includes("-D") || git.args.includes("--force") || hasShortFlag(git.args, "f");
+  const subcommand = gitSubcommand(executable);
+  if (policy.legacyPushCheck && subcommand?.name === "push") return "publishes commits to a remote";
+  if (subcommand?.name === "reset" && subcommand.args.includes("--hard")) return "can discard local work";
+  if (subcommand?.name === "branch") {
+    const deletes = subcommand.args.includes("-D") || subcommand.args.includes("--delete") || hasShortFlag(subcommand.args, "d");
+    const forces = subcommand.args.includes("-D") || subcommand.args.includes("--force") || hasShortFlag(subcommand.args, "f");
     if (deletes && forces) return "force-deletes a branch";
   }
-  if (git?.name === "clean") {
-    const dryRun = git.args.includes("--dry-run") || hasShortFlag(git.args, "n");
-    const force = git.args.includes("--force") || hasShortFlag(git.args, "f");
+  if (subcommand?.name === "clean") {
+    const dryRun = subcommand.args.includes("--dry-run") || hasShortFlag(subcommand.args, "n");
+    const force = subcommand.args.includes("--force") || hasShortFlag(subcommand.args, "f");
     if (force && !dryRun) return "can delete untracked files";
   }
 
@@ -209,7 +270,8 @@ export function createLifecycleReporter(report: (state: HerdrState) => Promise<v
 
 export default function workflowGuardrails(amp: PluginAPI) {
   const lifecycle = createLifecycleReporter();
-  const commandPolicy = { allowSandboxElevation: orbSandboxEnabled() };
+  const isOrb = orbSandboxEnabled();
+  const hook = join(process.env.HOME || homedir(), ".claude", "hooks", "push-guard.sh");
 
   amp.on("agent.start", async (event) => {
     await lifecycle.start(event.thread.id, event.id);
@@ -223,16 +285,21 @@ export default function workflowGuardrails(amp: PluginAPI) {
     const shell = amp.helpers.shellCommandFromToolCall(event);
     if (!shell?.command) return { action: "allow" };
 
-    const reason = blockedCommandReason(shell.command, commandPolicy);
-    if (!reason) return { action: "allow" };
+    const pushCheck = await checkSharedPush(hook, event.tool, shell.command, isOrb);
+    const push = pushCheck === "missing" ? null : pushCheck;
+    const localReason = push ? null : blockedCommandReason(shell.command, {
+      allowSandboxElevation: isOrb,
+      legacyPushCheck: pushCheck === "missing",
+    });
+    if (!push && !localReason) return { action: "allow" };
 
     // Ask in every interactive thread, including ones driven from another device or a parent
     // thread. Managed worker runs always reject these commands without prompting.
-    if (process.env.AGENT_WORKER !== "1") {
+    if (process.env.AGENT_WORKER !== "1" && (push?.canConfirm ?? true)) {
       try {
         const confirmed = await ctx.ui.confirm({
           title: "Potentially destructive or outward-facing command",
-          message: `${shell.command}\n\nThis command ${reason}.`,
+          message: `${shell.command}\n\n${push?.reason ?? `This command ${localReason}.`}`,
           confirmButtonText: "Allow once",
         });
         if (confirmed) return { action: "allow" };
@@ -243,7 +310,9 @@ export default function workflowGuardrails(amp: PluginAPI) {
 
     return {
       action: "reject-and-continue",
-      message: `Blocked command because it ${reason}: ${shell.command}`,
+      message: push
+        ? `${push.reason}\n\nBlocked command: ${shell.command}`
+        : `Blocked command because it ${localReason}: ${shell.command}`,
     };
   });
 }

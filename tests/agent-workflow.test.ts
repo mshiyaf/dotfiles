@@ -1,4 +1,4 @@
-import { describe, expect, test } from "bun:test";
+import { afterEach, beforeEach, describe, expect, test } from "bun:test";
 import {
   existsSync,
   lstatSync,
@@ -105,7 +105,7 @@ describe("generated agent files", () => {
   });
 });
 
-describe("Amp workflow guardrails", () => {
+describe("Amp local command checks", () => {
   test.each([
     "git push origin main",
     "/usr/bin/git push origin main",
@@ -128,7 +128,7 @@ describe("Amp workflow guardrails", () => {
     "bash -c 'git push origin main'",
     "printf ok && git push origin main",
   ])("blocks %s", (command) => {
-    expect(blockedCommandReason(command)).not.toBeNull();
+    expect(blockedCommandReason(command, { legacyPushCheck: true })).not.toBeNull();
   });
 
   test.each([
@@ -144,7 +144,7 @@ describe("Amp workflow guardrails", () => {
   });
 
   test("allows sandbox-local elevation in Amp orbs without weakening shared-state guards", () => {
-    const orbPolicy = { allowSandboxElevation: true };
+    const orbPolicy = { allowSandboxElevation: true, legacyPushCheck: true };
     expect(blockedCommandReason("sudo apt-get install -y docker", orbPolicy)).toBeNull();
     expect(blockedCommandReason("bash -c 'sudo apt-get update'", orbPolicy)).toBeNull();
     expect(blockedCommandReason("git push origin main", orbPolicy)).not.toBeNull();
@@ -158,53 +158,171 @@ describe("Amp workflow guardrails", () => {
   });
 });
 
-describe("Amp plugin integration", () => {
-  test("registers shell policy for both shell tool shapes", async () => {
-    const previousGateManaged = process.env.AGENT_WORKER;
-    delete process.env.AGENT_WORKER;
-    try {
-      let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
-      const amp = {
-        on(event: string, handler: any) {
-          if (event === "tool.call") toolHandler = handler;
-        },
-        helpers: {
-          shellCommandFromToolCall(event: any) {
-            const command = event.input.command ?? event.input.cmd;
-            return command ? { command } : null;
-          },
-        },
-        activeThread: { current: null },
-      };
-      workflowGuardrails(amp as any);
+describe("Amp shell tool integration", () => {
+  const envKeys = ["HOME", "AGENT_WORKER", "AMP_ORB"] as const;
+  let home: string;
+  let hooks: string;
+  let originalEnv: Array<string | undefined>;
 
-      const context = { ui: { confirm: () => Promise.resolve(false) } };
-      for (const [tool, input] of [
-        ["shell_command", { command: "git push origin main" }],
-        ["Bash", { cmd: "git branch --delete --force feature" }],
-      ] as const) {
-        const result = await toolHandler?.(
-          { toolUseID: "tool-test", tool, input, thread: { id: "thread-test" } },
-          context,
-        );
-        expect(result?.action).toBe("reject-and-continue");
-      }
-
-      const push = { toolUseID: "tool-test", tool: "shell_command", input: { command: "git push origin main" }, thread: { id: "thread-test" } };
-      let prompts = 0;
-      const approve = { ui: { confirm: () => { prompts += 1; return Promise.resolve(true); } } };
-      expect((await toolHandler?.(push, approve))?.action).toBe("allow");
-      expect(prompts).toBe(1);
-
-      process.env.AGENT_WORKER = "1";
-      expect((await toolHandler?.(push, approve))?.action).toBe("reject-and-continue");
-      expect(prompts).toBe(1);
-    } finally {
-      if (previousGateManaged === undefined) delete process.env.AGENT_WORKER;
-      else process.env.AGENT_WORKER = previousGateManaged;
-    }
+  beforeEach(() => {
+    originalEnv = envKeys.map((key) => process.env[key]);
+    home = mkdtempSync(resolve(tmpdir(), "amp-push-guard-"));
+    hooks = resolve(home, ".claude/hooks");
+    process.env.HOME = home;
+    process.env.AGENT_WORKER = "1";
+    delete process.env.AMP_ORB;
   });
 
+  afterEach(() => {
+    envKeys.forEach((key, index) => {
+      const value = originalEnv[index];
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    });
+    rmSync(home, { recursive: true, force: true });
+  });
+
+  function linkSharedGuard() {
+    mkdirSync(hooks, { recursive: true });
+    for (const file of ["push-guard.sh", "push-guard.py"]) {
+      symlinkSync(resolve(repo, "agents/.claude/hooks", file), resolve(hooks, file));
+    }
+  }
+
+  function writeGuard(body: string) {
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(resolve(hooks, "push-guard.sh"), `#!/bin/sh\n${body}\n`, { mode: 0o755 });
+  }
+
+  function check(command: string, tool = "shell_command", confirm = async () => false) {
+    let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
+    const amp = {
+      on(event: string, handler: any) {
+        if (event === "tool.call") toolHandler = handler;
+      },
+      helpers: {
+        shellCommandFromToolCall(event: any) {
+          const command = event.input.command ?? event.input.cmd;
+          return command ? { command } : null;
+        },
+      },
+    };
+    workflowGuardrails(amp as any);
+    const input = tool === "Bash" ? { cmd: command } : { command };
+    return toolHandler!({ toolUseID: "tool-test", tool, input, thread: { id: "thread-test" } }, { ui: { confirm } });
+  }
+
+  test.each(["$x git push", "PATH=/usr/bin:$PATH git push", "git push"])("uses the shared deny decision for %s", async (command) => {
+    linkSharedGuard();
+    expect(await check(command)).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("push guard: this command publishes commits"),
+    });
+  });
+
+  test("checks both shell tool shapes and still blocks destructive commands", async () => {
+    linkSharedGuard();
+    expect((await check("git push", "Bash")).message).toContain("push guard: this command publishes commits");
+    expect((await check("git branch --delete --force feature", "Bash")).message).toContain("force-deletes a branch");
+    expect(await check("echo $HOME")).toEqual({ action: "allow" });
+  });
+
+  test("preserves interactive approval and rejects managed worker pushes without prompting", async () => {
+    linkSharedGuard();
+    delete process.env.AGENT_WORKER;
+    let prompts = 0;
+    const approve = async () => {
+      prompts += 1;
+      return true;
+    };
+    const command = "git push origin main";
+    expect((await check(command, "shell_command", approve)).action).toBe("allow");
+    process.env.AGENT_WORKER = "1";
+    expect((await check(command, "shell_command", approve)).action).toBe("reject-and-continue");
+    expect(prompts).toBe(1);
+  });
+
+  test("rejects when the hook is missing even with interactive approval available", async () => {
+    delete process.env.AGENT_WORKER;
+    let prompts = 0;
+    const approve = async () => {
+      prompts += 1;
+      return true;
+    };
+    expect(await check("echo $HOME", "Bash", approve)).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("hook missing"),
+    });
+    expect(prompts).toBe(0);
+  });
+
+  test.each([
+    ["exit 1", "hook exited"],
+    ["echo 'invalid JSON'", "invalid hook output"],
+    ["echo '{}'", "invalid hook output"],
+    ["echo 'guard failed' >&2", "hook wrote to stderr"],
+  ])("rejects when the hook runs %s", async (body, reason) => {
+    writeGuard(body);
+    expect(await check("echo $HOME")).toMatchObject({ action: "reject-and-continue", message: expect.stringContaining(reason) });
+  });
+
+  test("rejects when the hook times out", async () => {
+    writeGuard("exec sleep 60");
+    expect(await check("echo $HOME")).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("hook timed out"),
+    });
+  }, 10_000);
+
+  test.each([false, true])("preserves orb approval and sandbox elevation with shared hook installed=%s", async (installed) => {
+    if (installed) linkSharedGuard();
+    process.env.AMP_ORB = "1";
+    delete process.env.AGENT_WORKER;
+    expect(await check("sudo apt-get update")).toEqual({ action: "allow" });
+    const command = "git push origin HEAD:orb/amp-guard-shared";
+    expect((await check(command)).action).toBe("reject-and-continue");
+    expect((await check(command, "Bash", async () => true)).action).toBe("allow");
+    process.env.AGENT_WORKER = "1";
+    expect((await check(command, "Bash", async () => true)).action).toBe("reject-and-continue");
+    expect((await check("git reset --hard HEAD~1")).action).toBe("reject-and-continue");
+  });
+
+  test("rejects when an orb's installed hook fails", async () => {
+    process.env.AMP_ORB = "1";
+    writeGuard("echo 'invalid JSON'");
+    expect(await check("echo $HOME")).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("invalid hook output"),
+    });
+  });
+
+  test("rejects on a hook-reported parser failure without prompting", async () => {
+    linkSharedGuard();
+    delete process.env.AGENT_WORKER;
+    let prompts = 0;
+    const approve = async () => {
+      prompts += 1;
+      return true;
+    };
+    expect(await check("echo 'unterminated", "Bash", approve)).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("could not check this command"),
+    });
+    expect(prompts).toBe(0);
+  });
+
+  test("rejects when an orb's hook exists but its interpreter is missing", async () => {
+    process.env.AMP_ORB = "1";
+    mkdirSync(hooks, { recursive: true });
+    writeFileSync(resolve(hooks, "push-guard.sh"), "#!/nonexistent/amp-guard-test\n", { mode: 0o755 });
+    expect(await check("echo $HOME")).toMatchObject({
+      action: "reject-and-continue",
+      message: expect.stringContaining("hook could not start"),
+    });
+  });
+});
+
+describe("Amp plugin lifecycle integration", () => {
   test("serializes overlapping Herdr lifecycle reports", async () => {
     const reports: string[] = [];
     let releaseFirst: (() => void) | undefined;

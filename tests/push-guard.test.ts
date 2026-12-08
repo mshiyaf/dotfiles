@@ -408,13 +408,14 @@ describe("Command Code push guard hook", () => {
   });
 });
 
-describe("Amp push guard", () => {
+describe("Amp legacy push check", () => {
+  const legacyPolicy = { legacyPushCheck: true };
   test.each([...pushCommands, "bash --rcfile -lc -c 'git push'", "bash -o pipefail -c 'git push'"])("blocks %s", (command) => {
-    expect(blockedCommandReason(command)).not.toBeNull();
+    expect(blockedCommandReason(command, legacyPolicy)).not.toBeNull();
   });
 
   test.each([...safeCommands, ...quotedPushText])("allows %s", (command) => {
-    expect(blockedCommandReason(command)).toBeNull();
+    expect(blockedCommandReason(command, legacyPolicy)).toBeNull();
   });
 });
 
