@@ -116,6 +116,7 @@ func TestSafeCommands(t *testing.T) {
 		"git commit -F - <<'EOF'\nit's \"unbalanced\ngit push now\n$(git push)\nEOF",
 		`git -C "$dir" status`,
 		"git -C ~/repo status",
+		`git --git-dir="$d/.git" log $ref`,
 		"command -v git push",
 		"sudo -l",
 		"bash script.sh push",
@@ -204,6 +205,7 @@ func TestGitWordShapes(t *testing.T) {
 	for _, c := range []string{"git $x", `git "$x"`, `git "$@"`, "git [pP]ush", "git pus?", "git {push,x}", "git $(echo push)"} {
 		expectRule(t, c, "zsh", "git-unknown-subcommand")
 	}
+	expectRule(t, "git --git-dir=$x status", "zsh", "git-unknown-subcommand")
 	for _, c := range []string{"git -C $x log", `git -C "$@" status`, "git -C * status", "git -C {a,b} status"} {
 		expectRule(t, c, "zsh", "git-option-fields")
 	}

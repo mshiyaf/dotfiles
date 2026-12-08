@@ -733,6 +733,10 @@ func (w *walker) git(args []value, aliases map[string]*string, aliasDepth int) *
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
+		if !a.known && !a.multi && strings.HasPrefix(a.prefix, "--") && strings.Contains(a.prefix, "=") {
+			// --git-dir="$d/.git": a long option with its value attached, one field.
+			continue
+		}
 		if !a.known {
 			// An expansion, glob or brace where git expects an option or the
 			// subcommand may be push, or may vanish so a later word is.

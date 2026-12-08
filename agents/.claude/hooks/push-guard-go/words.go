@@ -13,12 +13,14 @@ import (
 // An unknown word may also be "multi": it can expand to zero or several fields
 // (an unquoted expansion, a glob, a brace, "$@"), so it can carry or hide a push.
 type value struct {
-	text  string // the text if known; the literal parts otherwise
-	known bool
-	multi bool
+	text string // the text if known; the literal parts otherwise
+	// prefix is the literal text before the first unknown part (all of it if known).
+	prefix string
+	known  bool
+	multi  bool
 }
 
-func knownValue(s string) value { return value{text: s, known: true} }
+func knownValue(s string) value { return value{text: s, prefix: s, known: true} }
 
 // evalWord evaluates a word to a value. It never fails: unsupported parts are
 // reported by the walker, which visits every word separately.
@@ -29,6 +31,9 @@ func evalWord(w *syntax.Word) value {
 	}
 	for _, part := range w.Parts {
 		evalPart(&v, part, false)
+		if v.known {
+			v.prefix = v.text
+		}
 	}
 	return v
 }
