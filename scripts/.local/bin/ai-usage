@@ -124,7 +124,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
       const now = Date.now();
       const cachedAccount = account ?? cached?.rows[0]?.account ?? "default";
-      if (cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
+      if (!refresh && cached && canBackOff(cached.lastError) && cached.retryAt !== null && now < cached.retryAt) {
         return failedRows(agent, cachedAccount, cached, true);
       }
       if (!refresh && cached?.failedAt !== undefined
@@ -224,6 +224,8 @@ function codexEmail(auth: any): string | undefined {
 }
 async function getJson(url: string, headers: Record<string, string>, redirect?: RequestRedirect): Promise<any> {
   const signal = AbortSignal.timeout(timeoutMs);
+  // Reject malformed local request configuration before the network failure catch.
+  new Request(url, { headers, signal, redirect });
   let body: string;
   try {
     const response = await fetch(url, { headers, signal, redirect });

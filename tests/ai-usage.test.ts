@@ -20,6 +20,7 @@ JSON.parse = (...args) => {
   return value;
 };
 globalThis.fetch = async (input, init) => {
+  new Request(input, init);
   const authorization = init?.headers?.Authorization;
   fs.appendFileSync(process.env.FETCH_LOG, JSON.stringify({
     url: String(input),
@@ -102,6 +103,13 @@ function fixture(useXdg = false) {
           claudeAiOauth: { accessToken: `test-claude-${account}`, subscriptionType: "max", rateLimitTier },
         }));
       }
+    },
+    writeClaudeToken(token: string) {
+      const dir = path.join(home, ".local/share/ai-accounts/claude");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "personal.json"), JSON.stringify({
+        claudeAiOauth: { accessToken: token, subscriptionType: "max" },
+      }));
     },
     writeExpiredCodex() {
       const file = path.join(home, ".codex", "auth.json");
@@ -292,7 +300,7 @@ test.each(["seconds", "HTTP date"])("preserves last good quota and respects Retr
   expect(quota.rows[0].fetchedAt).toBeLessThanOrEqual(now);
   expect(quota.rows[0].retryAt).toBeGreaterThan(now + 478_000);
   expect(quota.rows[0].retryAt).toBeLessThan(now + 482_000);
-  expect(env.run({ status: 429, json: false, args: ["--refresh"] }).stdout).toContain("rate limited, retry in 8 min");
+  expect(env.run({ status: 429, json: false }).stdout).toContain("rate limited, retry in 8 min");
   expect(env.requests()).toHaveLength(2);
 });
 
@@ -305,7 +313,7 @@ test.each(["zero seconds", "past HTTP date"])("uses the backoff floor for Retry-
   expect(goPool(stdout).rows[0].retryAt).toBe(now + 5 * 60_000);
   env.run({ status: 429, retryAfter, now: now + 1 });
   env.run({ status: 429, retryAfter, now: now + 1, args: ["--refresh"] });
-  expect(env.requests()).toHaveLength(1);
+  expect(env.requests()).toHaveLength(2);
 });
 
 test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", () => {
@@ -330,6 +338,46 @@ test("backs off failed fetches at 5, 10, 20, 40 and 60 minutes until recovery", 
   const next = goPool(env.run({ status: "throw", args: ["--refresh"] }).stdout).rows[0];
   expect(next.retryAt - Date.now()).toBeLessThanOrEqual(5 * 60_000);
   expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain(key);
+});
+
+test("explicit refresh bypasses transient HTTP backoff", () => {
+  const env = fixture();
+  env.writeKey();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  env.run({ now, status: 429, retryAfter: "480" });
+
+  const cached = goPool(env.run({ now: now + 1, body: rollingUsage(50) }).stdout);
+  expect(cached.rows[0].lastError).toBe("HTTP 429");
+  expect(env.requests()).toHaveLength(1);
+
+  const refreshed = goPool(env.run({ now: now + 1, body: rollingUsage(50), args: ["--refresh"] }).stdout);
+  expect(refreshed.left).toBe(50);
+  expect(env.requests()).toHaveLength(2);
+});
+
+test("rejects malformed request headers as local errors without backoff", () => {
+  const env = fixture();
+  env.writeClaudeToken("bad\ntoken");
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const failed = JSON.parse(env.run({ now }).stdout)
+    .find((pool: any) => pool.agent === "Claude" && pool.account === "personal");
+  expect(failed.rows[0].note).toBe("invalid usage response");
+  expect(failed.rows[0].retryAt).toBeUndefined();
+  const key = JSON.stringify(["Claude", "personal"]);
+  expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))[key]).toMatchObject({
+    lastError: "invalid usage response",
+    retryAt: null,
+  });
+  expect(JSON.parse(fs.readFileSync(env.snapshotFile, "utf8"))[key].failedAt).toBeUndefined();
+
+  env.writeClaudeToken("fixed-test-token");
+  const recovered = JSON.parse(env.run({
+    now: now + 1,
+    body: { five_hour: { utilization: 50 } },
+    args: ["--refresh"],
+  }).stdout).find((pool: any) => pool.agent === "Claude" && pool.account === "personal");
+  expect(recovered.left).toBe(50);
+  expect(env.requests()).toHaveLength(1);
 });
 
 test.each([undefined, 0o640])("recovers from a local key error immediately (mode %s)", (mode) => {
