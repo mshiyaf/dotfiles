@@ -222,7 +222,7 @@ function codexEmail(auth: any): string | undefined {
   const email = claims.email ?? claims["https://api.openai.com/profile"]?.email;
   return typeof email === "string" && /^[^\s@]+@[^\s@]+$/.test(email) ? email.toLowerCase() : undefined;
 }
-async function getJson(url: string, headers: Record<string, string>, redirect?: RequestRedirect): Promise<any> {
+async function getJson(url: string, headers: Record<string, string>, redirect?: RequestRedirect): Promise<Record<string, unknown>> {
   const signal = AbortSignal.timeout(timeoutMs);
   // Reject malformed local request configuration before the network failure catch.
   new Request(url, { headers, signal, redirect });
@@ -245,6 +245,16 @@ async function getJson(url: string, headers: Record<string, string>, redirect?: 
   return data;
 }
 
+// Providers can omit unavailable fields or return null for them.
+function usageField<T>(value: unknown, valid: (value: unknown) => value is T): T | null {
+  if (value == null) return null;
+  if (valid(value)) return value;
+  throw new RemoteUsageError("invalid usage response");
+}
+
+const isString = (value: unknown): value is string => typeof value === "string";
+const finiteSeconds = (value: unknown): value is number => finiteNumber(value) && Number.isFinite(value * 1000);
+
 function epoch(value: unknown): number | null {
   if (typeof value === "number") return Number.isFinite(value) && value > 0
     ? (value > 10_000_000_000 ? value : value * 1000) : null;
@@ -253,9 +263,15 @@ function epoch(value: unknown): number | null {
   return Number.isNaN(parsed) ? null : parsed;
 }
 
-function percent(value: unknown): number | null {
-  const parsed = typeof value === "number" || (typeof value === "string" && value.trim()) ? Number(value) : NaN;
-  return Number.isFinite(parsed) ? Math.max(0, Math.min(100, parsed)) : null;
+function usageReset(value: unknown): number | null {
+  const timestamp = usageField(value, (value): value is number | string => finiteNumber(value) || isString(value));
+  const resetAt = epoch(timestamp);
+  if (typeof timestamp === "string" && resetAt === null) throw new RemoteUsageError("invalid usage response");
+  return resetAt;
+}
+
+function percent(value: number | null): number | null {
+  return finiteNumber(value) ? Math.max(0, Math.min(100, value)) : null;
 }
 
 function planNote(value: unknown): string | undefined {
@@ -287,11 +303,10 @@ function resetText(resetAt: number | null): string {
   return `in ${duration(resetAt - Date.now())}`;
 }
 
-function windowLabel(seconds: unknown, fallback: string): string {
-  const value = Number(seconds);
-  if (!Number.isFinite(value) || value <= 0) return fallback;
-  if (value % 86400 === 0) return `${value / 86400}d`;
-  if (value % 3600 === 0) return `${value / 3600}h`;
+function windowLabel(seconds: number | null, fallback: string): string {
+  if (seconds === null || seconds <= 0) return fallback;
+  if (seconds % 86400 === 0) return `${seconds / 86400}d`;
+  if (seconds % 3600 === 0) return `${seconds / 3600}h`;
   return fallback;
 }
 
@@ -349,20 +364,27 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
       originator: "codex_cli_rs",
       accept: "application/json",
     });
-    const windows = ["secondary", "primary"].map((id) => ({ id, value: data.rate_limit?.[`${id}_window`] }))
-      .filter(({ value }) => value);
-    if (!windows.some(({ value }) => percent(value.used_percent) !== null)) throw new RemoteUsageError("no limits returned");
-    return windows.map(({ id, value }) => ({
-      agent: "Codex",
-      account: name,
-      pool: "default",
-      id,
-      limit: windowLabel(value.limit_window_seconds, "quota"),
-      used: percent(value.used_percent),
-      resetAt: epoch(value.reset_at) ?? (value.reset_after_seconds ? Date.now() + Number(value.reset_after_seconds) * 1000 : null),
-      ...(Number(value.limit_window_seconds) > 0 ? { windowMs: Number(value.limit_window_seconds) * 1000 } : {}),
-      note: planNote(data.plan_type),
-    }));
+    const rateLimit = usageField(data.rate_limit, isRecord);
+    const note = planNote(usageField(data.plan_type, isString));
+    const rows = ["secondary", "primary"].flatMap((id) => {
+      const value = usageField(rateLimit?.[`${id}_window`], isRecord);
+      if (value === null) return [];
+      const seconds = usageField(value.limit_window_seconds, finiteSeconds);
+      const resetAfter = usageField(value.reset_after_seconds, finiteSeconds);
+      return [{
+        agent: "Codex",
+        account: name,
+        pool: "default",
+        id,
+        limit: windowLabel(seconds, "quota"),
+        used: percent(usageField(value.used_percent, finiteNumber)),
+        resetAt: usageReset(value.reset_at) ?? (resetAfter ? Date.now() + resetAfter * 1000 : null),
+        ...(seconds !== null && seconds > 0 ? { windowMs: seconds * 1000 } : {}),
+        note,
+      }];
+    });
+    if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
+    return rows;
   }, { active, email: codexEmail(auth) })));
   return results.flat();
 }
@@ -392,21 +414,20 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
       "anthropic-beta": "oauth-2025-04-20",
       accept: "application/json",
     });
-    const limits: Array<[string, any]> = [
-      ["5h", data.five_hour],
-      ["7d", data.seven_day],
-      ["7d Opus", data.seven_day_opus],
-      ["7d Sonnet", data.seven_day_sonnet],
-    ];
-    const rows = limits.filter(([, value]) => value).map(([label, value]) => ({
-      agent: "Claude",
-      account: name,
-      pool: label.startsWith("7d ") ? label.slice(3) : "default",
-      limit: label,
-      used: percent(value.utilization),
-      resetAt: epoch(value.resets_at),
-      note: planNote(auth.subscriptionType),
-    }));
+    const limits = [["5h", "five_hour"], ["7d", "seven_day"], ["7d Opus", "seven_day_opus"], ["7d Sonnet", "seven_day_sonnet"]] as const;
+    const rows = limits.flatMap(([label, field]) => {
+      const value = usageField(data[field], isRecord);
+      if (value === null) return [];
+      return [{
+        agent: "Claude",
+        account: name,
+        pool: label.startsWith("7d ") ? label.slice(3) : "default",
+        limit: label,
+        used: percent(usageField(value.utilization, finiteNumber)),
+        resetAt: usageReset(value.resets_at),
+        note: planNote(auth.subscriptionType),
+      }];
+    });
     if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
     return rows;
   }, { active: isActive, plan: claudePlan(auth) })));
@@ -427,23 +448,29 @@ async function loadCommandCodeRows(auth: any): Promise<Row[]> {
     "x-command-code-cli-version": "ai-usage",
     "x-command-code-cli-environment": "production",
   });
-  const limits = data.windowLimits;
+  const limits = usageField(data.windowLimits, isRecord);
+  const credits = usageField(data.credits, isRecord);
+  const monthlyCredits = usageField(credits?.monthlyCredits, finiteNumber);
+  const note = `$${(monthlyCredits ?? 0).toFixed(2)} credits`;
   const rows: Row[] = [];
-  for (const [label, value] of [["5h", limits?.fiveHour], ["7d", limits?.weekly]] as Array<[string, any]>) {
-    if (!value) continue;
+  for (const [label, field] of [["5h", "fiveHour"], ["7d", "weekly"]] as const) {
+    const value = usageField(limits?.[field], isRecord);
+    if (value === null) continue;
+    const cap = usageField(value.cap, finiteNumber);
+    const used = usageField(value.used, finiteNumber);
     rows.push({
       agent: "CommandCode",
       account: auth.userName ?? "default",
       pool: "default",
       limit: label,
-      used: value.cap > 0 ? percent(value.used / value.cap * 100) : null,
-      resetAt: epoch(value.resetAt),
-      note: `$${Number(data.credits?.monthlyCredits ?? 0).toFixed(2)} credits`,
+      used: cap !== null && cap > 0 && used !== null ? percent(used / cap * 100) : null,
+      resetAt: usageReset(value.resetAt),
+      note,
     });
   }
   if (rows.some((row) => row.used !== null)) return rows;
-  if (typeof data.credits?.monthlyCredits !== "number") throw new RemoteUsageError("no usage returned");
-  return rows.length ? rows : [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "monthly", used: null, resetAt: null, note: `$${data.credits.monthlyCredits.toFixed(2)} credits` }];
+  if (monthlyCredits === null) throw new RemoteUsageError("no usage returned");
+  return rows.length ? rows : [{ agent: "CommandCode", account: auth.userName ?? "default", pool: "default", limit: "monthly", used: null, resetAt: null, note }];
 }
 
 async function openCodeGoRows(): Promise<Row[]> {
@@ -477,13 +504,15 @@ async function openCodeGoRows(): Promise<Row[]> {
   const data = await getJson("https://opencode.ai/inference/go/v1/usage", {
     Authorization: `Bearer ${key}`, accept: "application/json",
   }, "error");
+  const usage = usageField(data.usage, isRecord);
   const windows = [["rolling", "5h"], ["weekly", "7d"], ["monthly", "monthly"]] as const;
   const rows = windows.map(([window, limit]) => {
-    const quota = data?.usage?.[window];
-    const reported = typeof quota?.percent === "number" ? percent(quota.percent) : null;
-    const used = quota?.status === "rate-limited" ? 100 : reported;
-    const resetAt = used === null || (window === "rolling" && used === 0) ? null : epoch(quota?.resetsAt);
-    return { ...pool, limit, used, resetAt };
+    const quota = usageField(usage?.[window], isRecord);
+    const reported = percent(usageField(quota?.percent, finiteNumber));
+    const status = usageField(quota?.status, isString);
+    const resetAt = usageReset(quota?.resetsAt);
+    const used = status === "rate-limited" ? 100 : reported;
+    return { ...pool, limit, used, resetAt: used === null || (window === "rolling" && used === 0) ? null : resetAt };
   });
   if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no usage returned");
   return rows;

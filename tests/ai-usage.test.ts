@@ -111,6 +111,13 @@ function fixture(useXdg = false) {
         claudeAiOauth: { accessToken: token, subscriptionType: "max" },
       }));
     },
+    writeCommandCodeAccount() {
+      const dir = path.join(home, ".commandcode");
+      fs.mkdirSync(dir, { recursive: true });
+      fs.writeFileSync(path.join(dir, "auth.json"), JSON.stringify({
+        apiKey: "fake-commandcode-key", userName: "test",
+      }));
+    },
     writeExpiredCodex() {
       const file = path.join(home, ".codex", "auth.json");
       fs.mkdirSync(path.dirname(file), { recursive: true });
@@ -224,6 +231,32 @@ test("caches null provider JSON as an invalid usage response", () => {
     [JSON.stringify(["Claude", "personal"])]: { failedAt: now },
     [JSON.stringify(["Claude", "work"])]: { failedAt: now },
   });
+});
+
+test.each([
+  ["Codex", "default", "writeExpiredCodex", {
+    rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: { toString: null } } },
+  }],
+  ["Claude", "personal", "writeClaudeToken", {
+    five_hour: { utilization: 30, resets_at: [] },
+  }],
+  ["CommandCode", "test", "writeCommandCodeAccount", {
+    windowLimits: { fiveHour: { used: 3, cap: "10" } },
+  }],
+  ["OpenCode Go", "default", "writeKey", {
+    usage: { rolling: { percent: 30, status: {} } },
+  }],
+] as const)("caches a malformed nested field in the %s usage response", (agent, account, setUp, body) => {
+  const env = fixture();
+  if (setUp === "writeClaudeToken") env.writeClaudeToken("fake-claude-token");
+  else env[setUp]();
+  const now = Date.parse("2026-02-15T00:00:00Z");
+  const select = (stdout: string) => JSON.parse(stdout).find((entry: any) => entry.agent === agent && entry.account === account);
+  const live = select(env.run({ now, body }).stdout);
+  const cached = select(env.run({ now: now + 1 }).stdout);
+  expect(env.requests()).toHaveLength(1);
+  expect(live.rows).toMatchObject([{ note: "invalid usage response", lastError: "invalid usage response", used: null }]);
+  expect(cached).toEqual(live);
 });
 
 test("refresh bypasses a fresh remote failure recorded in the same millisecond", () => {
