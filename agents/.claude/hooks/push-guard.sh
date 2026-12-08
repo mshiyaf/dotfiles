@@ -22,6 +22,9 @@
 # push-guard-go is beside the invoked script, which denies.
 # The first argument must be exactly ask or deny (none means ask); anything else
 # denies. The other arguments are checked by the binary.
+# Known limit: the path lookups here run before the binary's time budget, so a
+# hung filesystem (a stalled automount) can stall the hook until the agent's own
+# timeout (Pi: 5 s), as the old wrapper's python3 lookup could.
 # One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
 set -u
 

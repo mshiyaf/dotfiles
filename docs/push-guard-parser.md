@@ -388,23 +388,26 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
 - Module `agents/.claude/hooks/push-guard-go/` (`main.go`, `walk.go`, `words.go`, `source.go`, `shadow.go`, `guard_test.go`), with `mvdan.cc/sh/v3` v3.15.0 vendored.
   `make push-guard` builds a static binary offline (`CGO_ENABLED=0`, `-trimpath`, `-mod=vendor`, `GOPROXY=off`) to `agents/.claude/hooks/push-guard-go/bin/push-guard`, which git ignores; `make push-guard-test` runs the Go tests.
 - The Go binary is the hook entry point (review 2), so no byte handling, timing or process control is left in bash.
-  `push-guard.sh` checks only the first argument (exactly `ask` or `deny`, none means `ask`; anything else, empty included, denies every command), resolves its own real path (`command -p readlink -f`, so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout) and execs `push-guard-go/bin/push-guard` there with its arguments and untouched stdin.
-  Only a path that does not exist falls back to the Python guard alone, run exactly as before the Go reading; a part of the path that cannot be searched or is not a directory, or a binary that is not a runnable regular file, denies.
+  `push-guard.sh` checks only the first argument (exactly `ask` or `deny`, none means `ask`; anything else, empty included, denies every command), resolves its own real path (`command -p readlink -f`, so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout) and execs `push-guard-go/bin/push-guard` there with `--helper=<push-guard.py beside the invoked script>`, its own arguments and untouched stdin.
+  Only an executable regular file starting with the ELF magic is exec'd, with `execfail` set so a failed exec denies (review 3: bash runs an empty executable as an empty script, exit 0 and no output).
+  Only a path that does not exist (ENOENT, read from bash's own error message in the C locale) falls back to the Python guard alone, run exactly as before the Go reading; a part of the path that cannot be searched or is not a directory, any other lookup error, or a binary that is not a runnable ELF file denies.
+  When `readlink -f` is missing or fails, the hook runs as the old wrapper did (Python beside the invoked script), unless a `push-guard-go` is beside the invoked script, which denies.
+  Known limit (review 3, R2, accepted): the path lookups run before the binary's time budget starts, so a hung filesystem (a stalled automount) can stall the hook until the agent's own timeout (Pi: 5 s); the pre-Phase-1 wrapper had the same exposure in its `python3` lookup.
   Nothing in the environment names another binary or interpreter.
   `agents/.stow-local-ignore` keeps the Go tree out of `~/.claude/hooks`.
-- The binary (`hook.go`) reads the payload's exact bytes (a NUL byte, invalid UTF-8 or more than 16 MB denies) and pipes them to `push-guard.py` (found beside its own real path, `/usr/bin/python3` preferred) in its own process group, with no temp file.
+- The binary (`hook.go`) reads the payload's exact bytes (a NUL byte, invalid UTF-8 or more than 16 MB denies) and pipes them to the `push-guard.py` named by `--helper=` (the one beside the invoked `push-guard.sh`, as before Phase 1; missing denies with "helper missing"; `/usr/bin/python3` preferred) in its own process group, with no temp file.
   Python's denial is printed as soon as Python exits, without waiting for the Go reading; otherwise the Go reading is added (union).
   Python's output is read up to 64 KB and accepted only when empty (allow) or exactly one line holding one JSON object in `emit()`'s shape with the mode asked for; the decision is re-encoded before it is printed, and anything else denies.
   After Python exits its process group is killed; a child that left the group and still holds Python's output denies after 200 ms.
   Time budget: 3 s for the whole hook, logging included, from the binary's start, well under the smallest agent deadline (Pi kills the hook at 5 s); when it runs out the binary prints a denial (in the asked mode), kills Python's group and exits.
-  The binary checks the arguments after the first; an unknown argument or dialect denies.
-  `--go-only` prints the Go reading alone (tests).
+  The binary checks the arguments after the first; an unknown argument or dialect, or a missing `--helper=`, denies.
+  `--go-only` prints the Go reading alone; it exists only in a test build (`-tags pushguard_goonly`) and denies in the hook's binary.
 - `--dialect zsh` for Claude Code (`agents/.claude/settings.json`) and Codex (`agents/.codex/hooks.json`): zsh is parsed strictly, the bash tree is walked when it parses.
   Pi keeps the default `both`.
   Command Code's own hook calls `push-guard.py` directly, not `push-guard.sh`, so it has no Go reading and no `--dialect` yet.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
-- Shadow log: `$XDG_STATE_HOME/push-guard/disagree.jsonl` (default `~/.local/state/...`), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
-  It is written after the decision, only to a regular file owned by the user, with `O_NOFOLLOW` and `O_NONBLOCK`; every directory below `$XDG_STATE_HOME` or `$HOME` is opened with `openat` and `O_NOFOLLOW` (created 0700 when missing) and must be owned by the user, so a symlinked `~/.local/state` is refused.
+- Shadow log: `~/.local/state/push-guard/disagree.jsonl` (`XDG_STATE_HOME` is ignored, review 3), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
+  It is written after the decision, only to a regular file owned by the user, with `O_NOFOLLOW` and `O_NONBLOCK`; every directory below `$HOME` is opened with `openat` and `O_NOFOLLOW` (created 0700 when missing) and must be owned by the user, so a symlinked `~/.local` or `~/.local/state` is refused; a missing or relative `HOME` logs nothing.
 - Both the binary and the fallback prefer `/usr/bin/python3` over a `python3` on `PATH` (section 5 item 11).
 
 Hook latency over the 160 test commands, 3 runs each, through Bun `spawnSync`, with the machine under other load (load average about 2):
