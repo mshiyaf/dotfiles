@@ -514,6 +514,51 @@ describe("push-guard.sh with both readings", () => {
     expect(decision?.permissionDecision).toBe("deny");
     expect(decision?.permissionDecisionReason).toContain("go reading timed out");
   }, 15_000);
+
+  test("hard-kills a Go reading that ignores SIGTERM", () => {
+    const start = Date.now();
+    const decision = run("ls", { PUSH_GUARD_BIN: fake("stubborn", "trap '' TERM; cat >/dev/null; sleep 30; echo allow") });
+    expect(decision?.permissionDecision).toBe("deny");
+    expect(decision?.permissionDecisionReason).toContain("go reading timed out");
+    expect(Date.now() - start).toBeLessThan(9_000);
+  }, 15_000);
+
+  test("returns Python's denial without waiting on the Go reading", () => {
+    const start = Date.now();
+    const decision = run("git push", { PUSH_GUARD_BIN: fake("stubborn2", "trap '' TERM; cat >/dev/null; sleep 30; echo allow") });
+    expect(decision?.permissionDecision).toBe("deny");
+    expect(decision?.permissionDecisionReason).not.toContain("go reading");
+    expect(Date.now() - start).toBeLessThan(2_000);
+  }, 15_000);
+
+  test.skipIf(!hasGo)("still logs a Python-only denial, after answering", async () => {
+    const fs = require("node:fs");
+    const log = resolve(scratch, "state/push-guard/disagree.jsonl");
+    const entry = '{"command":"echo a # don\'t","python":"error","go":"allow","denied_by":"python","rule":"python-error"}';
+    expect(run("echo a # don't")?.permissionDecision).toBe("deny");
+    for (let i = 0; i < 50 && !(fs.existsSync(log) && fs.readFileSync(log, "utf8").includes(entry)); i++) await Bun.sleep(100);
+    expect(fs.readFileSync(log, "utf8")).toContain(entry);
+  });
+
+  test("denies rather than waits when there is no timeout tool", () => {
+    const fs = require("node:fs");
+    const path = fs.mkdtempSync(resolve(tmpdir(), "push-guard-notimeout-"));
+    try {
+      for (const tool of ["cat", "mktemp", "readlink", "rm", "sed"]) fs.symlinkSync(Bun.which(tool), resolve(path, tool));
+      const env = { PATH: path, PUSH_GUARD_BIN: fake("allow", "cat >/dev/null; echo allow"), XDG_STATE_HOME: resolve(scratch, "state") };
+      const hookRun = (command: string) => {
+        const proc = Bun.spawnSync(["/bin/bash", hook, "deny"], {
+          stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
+          env,
+        });
+        return JSON.parse(proc.stdout.toString()).hookSpecificOutput;
+      };
+      expect(hookRun("ls").permissionDecisionReason).toContain("no timeout tool");
+      expect(hookRun("git push").permissionDecisionReason).not.toContain("could not check");
+    } finally {
+      fs.rmSync(path, { recursive: true, force: true });
+    }
+  });
 });
 
 describe("push-guard.sh arguments", () => {
