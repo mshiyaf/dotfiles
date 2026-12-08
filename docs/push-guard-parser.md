@@ -388,13 +388,19 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
 - Module `agents/.claude/hooks/push-guard-go/` (`main.go`, `walk.go`, `words.go`, `source.go`, `shadow.go`, `guard_test.go`), with `mvdan.cc/sh/v3` v3.15.0 vendored.
   `make push-guard` builds a static binary offline (`CGO_ENABLED=0`, `-trimpath`, `-mod=vendor`, `GOPROXY=off`) to `agents/.claude/hooks/push-guard-go/bin/push-guard`, which git ignores; `make push-guard-test` runs the Go tests.
 - `push-guard.sh` resolves its own real path (`readlink -f`), so the stowed symlink in `~/.claude/hooks` finds the binary in the repo checkout without restowing.
-  It runs the Python guard, then the Go binary (5 s `timeout`), and denies if either denies or fails; a Go crash, timeout or output other than `allow` or one hook JSON line denies; a missing binary leaves the Python guard alone.
-  `PUSH_GUARD_BIN` and `PUSH_GUARD_PYTHON` override the paths for tests.
+  Both readings get the payload's exact bytes from a private temp file.
+  It runs the Python guard first and returns its denial at once; Go then runs only for the shadow log, detached.
+  Otherwise it runs the Go binary under `timeout -k 1 5` and denies on a crash, a timeout, no `timeout` tool, or output other than exactly `allow` or one decision line in `main.go`'s shape with the mode asked for.
+  A missing binary leaves the Python guard alone; one that is present but not runnable denies.
+  The mode comes only from the first argument; any other unknown argument or dialect denies.
+  `PUSH_GUARD_BIN` overrides the binary path for tests; nothing overrides the Python interpreter.
+  `agents/.stow-local-ignore` keeps the Go tree out of `~/.claude/hooks`.
 - `--dialect zsh` for Claude Code (`agents/.claude/settings.json`) and Codex (`agents/.codex/hooks.json`): zsh is parsed strictly, the bash tree is walked when it parses.
   Pi keeps the default `both`.
   Command Code's own hook calls `push-guard.py` directly, not `push-guard.sh`, so it has no Go reading and no `--dialect` yet.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
-- Shadow log: `$XDG_STATE_HOME/push-guard/disagree.jsonl` (default `~/.local/state/...`), fields `command`, `python` (`allow`, `push` or `error`), `go` and `rule`, mode 0600, rotated to `.1` at 1 MB.
+- Shadow log: `$XDG_STATE_HOME/push-guard/disagree.jsonl` (default `~/.local/state/...`), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
+  It is written after the decision, only to a regular file owned by the user in a real directory, with `O_NOFOLLOW` and `O_NONBLOCK`.
 - `push-guard.sh` prefers `/usr/bin/python3` over a `python3` on `PATH` (section 5 item 11).
 
 Hook latency over the 160 test commands, 3 runs each, through Bun `spawnSync`, with the machine under other load (load average about 2):
