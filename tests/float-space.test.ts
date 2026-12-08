@@ -207,6 +207,42 @@ test("a reconciled launch frees its slot after it later disappears", async () =>
   }
 });
 
+test("a launch seen by reconciliation before its reply frees its slot after removal", async () => {
+  const first = deferred();
+  const second = deferred();
+  const list = deferred();
+  const mod = await setup(tabState(11), [first.promise, second.promise], list.promise);
+  const original = mod.stored.tabs.map((tab) => tab.address);
+  let visible = original;
+  mod.terminals.mockImplementation(() => visible.map((address) => ({ address, state: "live" })));
+  const view = new FloatSpace();
+
+  try {
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(1);
+
+    // Reopen while the launch reply is still pending, after the terminal appears.
+    visible = [...original, "t701"];
+    view.init({}, mod.cx);
+    list.resolve(listed(visible));
+    await mod.pending[1];
+    expect(mod.stored.tabs).toHaveLength(11);
+
+    first.resolve(launched("t701"));
+    await mod.pending[0];
+    expect(mod.stored.tabs).toHaveLength(12);
+
+    visible = original;
+    view.add(mod.cx);
+    expect(mod.startCount).toBe(2);
+    second.resolve(launched("t702"));
+    await mod.pending[2];
+    expect(mod.stored.active).toBe("t702");
+  } finally {
+    mod.restore();
+  }
+});
+
 test("a launch without an address saves nothing and reports an error", async () => {
   const start = deferred();
   const mod = await setup(tabState(1), [start.promise]);

@@ -42,28 +42,36 @@ async function startTerminal() {
   return address;
 }
 
+function observeAddresses(addresses) {
+  const fresh = freshAddresses();
+  for (const address of addresses) {
+    fresh.delete(address);
+    live.seenDuringLaunch?.add(address);
+  }
+}
+
 // Tabs that still hold a slot, for the limit check. Saved tabs count only while live in
 // terminals(); a freshly launched address counts until that list first sees it.
 function liveTabs() {
-  const fresh = freshAddresses();
   const states = new Map(terminals().map((t) => [t.address, t.state]));
-  for (const address of fresh) {
-    if (states.has(address)) fresh.delete(address);
-  }
+  observeAddresses(states.keys());
+  const fresh = freshAddresses();
   return state().tabs.filter((tab) => states.get(tab.address) === "live" || fresh.has(tab.address)).length;
 }
 
 async function launchTab() {
   const pending = live.pending ?? 0;
   if (liveTabs() + pending >= MAX_TABS) throw new Error(`At most ${MAX_TABS} terminals.`);
+  // A listing can see the new terminal before hc run returns its address.
+  const seen = (live.seenDuringLaunch ??= new Set());
   live.pending = pending + 1;
   let address;
   try {
     address = await startTerminal();
+    if (!seen.has(address)) freshAddresses().add(address);
   } finally {
-    live.pending--;
+    if (--live.pending === 0) live.seenDuringLaunch = null;
   }
-  freshAddresses().add(address);
   // A launch can outlast Esc. Reopening the hidden window must record where to return
   // focus, the same way show() does before it opens.
   if (!live.window) live.returnPane = focused()?.pane ?? live.returnPane ?? null;
@@ -81,11 +89,7 @@ async function reconcile() {
   const r = await hc(["ls", "--json"]);
   if (r.code !== 0) throw new Error(r.stderr || `hc ls exited ${r.code}`);
   const alive = new Set(JSON.parse(r.stdout).terminals.map((t) => t.address));
-  // Reconciliation also ends the launch grace period for terminals it has seen.
-  const fresh = freshAddresses();
-  for (const address of fresh) {
-    if (alive.has(address)) fresh.delete(address);
-  }
+  observeAddresses(alive);
   return (s) => {
     const tabs = s.tabs.filter((t) => !listedTabs.has(t.address) || alive.has(t.address));
     const active = tabs.some((t) => t.address === s.active) ? s.active : tabs[0]?.address ?? null;
