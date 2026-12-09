@@ -358,7 +358,7 @@
                 {
                   "id": "terminal-area",
                   "type": "column",
-                  "resizable": false,
+                  "resizable": true,
                   "children": [
                     {
                       "id": "main",
@@ -396,6 +396,8 @@
                       "size": {
                         "px": 32
                       },
+                      "min": 32,
+                      "max": 480,
                       "hidden": true,
                       "content": {
                         "mod": "worker-strip"

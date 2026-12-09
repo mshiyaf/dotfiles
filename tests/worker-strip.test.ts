@@ -148,6 +148,74 @@ test.each([
   }
 });
 
+test("makes the strip draggable against the terminals", () => {
+  const work = workspace.children.find(({ id }) => id === "work");
+  const body = work?.children?.find(({ id }) => id === "work-body");
+  const sheet = body?.children?.find(({ id }) => id === "sheet");
+  const terminalArea = sheet?.children?.find(({ id }) => id === "terminal-area");
+  expect(terminalArea?.resizable).toBe(true);
+  expect(terminalArea?.children?.find(({ id }) => id === "strip")).toMatchObject({ min: 32, max: 480 });
+});
+
+test("fits preview lines to the strip height", async () => {
+  expect(strip.previewCapacity(150)).toBe(6);
+  expect(strip.previewCapacity(32)).toBe(1);
+  expect(strip.previewCapacity(310)).toBe(16);
+  expect(strip.previewCapacity(undefined)).toBe(6);
+
+  const screen = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
+  expect(strip.previewLines(screen, undefined, 3).map(({ text }) => text)).toEqual(["line 28", "line 29", "line 30"]);
+  const exec = mock(async () => ok(screen));
+  const { lines } = await strip.loadPreview(exec, "t2", undefined, 10);
+  expect(exec.mock.calls[0][1]).toEqual(["read", "t2", "--lines", "20"]);
+  expect(lines).toHaveLength(10);
+  await strip.loadPreview(exec, "t2");
+  expect(exec.mock.calls[1][1]).toEqual(["read", "t2", "--lines", "12"]);
+});
+
+test("reads more lines when the strip grows", () => {
+  const view = new strip.default();
+  const refreshPreview = mock(() => {});
+  const notify = mock(() => {});
+  Object.assign(view, { refreshPreview, lineLimit: 6 });
+  view.sized(150, { notify });
+  expect(refreshPreview).not.toHaveBeenCalled();
+  view.sized(310, { notify });
+  expect(view.lineLimit).toBe(16);
+  expect(refreshPreview).toHaveBeenCalledTimes(1);
+  view.sized(315, { notify });
+  expect(refreshPreview).toHaveBeenCalledTimes(1);
+});
+
+test("restores the height the user dragged to when workers reappear", async () => {
+  const herdr = await import("herdr");
+  const block = { id: "strip", size: { px: 150 }, hidden: false };
+  const run = spyOn(herdr, "run").mockImplementation((_, { px }) => {
+    block.size = { px };
+  });
+  const spies = [
+    run,
+    spyOn(herdr, "layout").mockReturnValue({ id: "root", children: [block] }),
+    spyOn(herdr, "window").mockReturnValue({ visible: true }),
+  ];
+  try {
+    const view = new strip.default();
+    view.stripHasWorkers = null;
+    view.resizeStrip(true);
+    expect(run).not.toHaveBeenCalled();
+    view.sized(260, { notify() {} }); // The user drags the strip taller.
+    expect(view.userHeight).toBe(260);
+    view.resizeStrip(false);
+    expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 32 });
+    view.sized(32, { notify() {} }); // The compact size is not remembered.
+    expect(view.userHeight).toBe(260);
+    view.resizeStrip(true);
+    expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 260 });
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+});
+
 test("stopping cancels the timer and invalidates both requests", () => {
   const view = new strip.default();
   const cancel = mock(() => {});

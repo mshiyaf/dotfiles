@@ -6,11 +6,36 @@ const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
 const WORKTREE_TTL = 10_000;
 const PREVIEW_LINES = 6;
+const LINE_HEIGHT = 16;
+// Height the strip spends on the top rule, the tab row and the header row.
+const CHROME_HEIGHT = 51;
+const HEIGHT_KEY = "height";
 // Keep the compact size in step with the initial strip size in the Workspace layout.
 const COMPACT_HEIGHT = 32;
 const PREVIEW_HEIGHT = 150;
-// Read more than we show, so blank screen lines can be dropped and six real ones remain.
-const READ_LINES = PREVIEW_LINES * 2;
+
+// How many preview lines fit in a strip of this height; unknown height shows the default count.
+export function previewCapacity(height) {
+  if (!Number.isFinite(height)) return PREVIEW_LINES;
+  return Math.max(1, Math.floor((height - CHROME_HEIGHT) / LINE_HEIGHT));
+}
+
+function readStoredHeight() {
+  try {
+    const height = Number(localStorage.getItem(HEIGHT_KEY));
+    return Number.isFinite(height) && height > COMPACT_HEIGHT ? height : null;
+  } catch {
+    return null;
+  }
+}
+
+function storeHeight(height) {
+  try {
+    localStorage.setItem(HEIGHT_KEY, String(height));
+  } catch {
+    // Without storage the height is only kept until the mod reloads.
+  }
+}
 
 // The hc parsers, command helper, worker selection, status order and visibility
 // guard come from space-board. Stowed mods cannot import from sibling folders.
@@ -229,17 +254,18 @@ function previewEnd(lines, agent) {
   return lines.length;
 }
 
-export function previewLines(text, agent) {
+export function previewLines(text, agent, limit = PREVIEW_LINES) {
   const lines = stripAnsi(text).trimEnd().split("\n")
     .filter((line) => line.trim() && !/^\s*\[hc\] (?:incomplete|only its screen)\b/.test(line));
-  return lines.slice(0, previewEnd(lines, agent)).slice(-PREVIEW_LINES)
+  return lines.slice(0, previewEnd(lines, agent)).slice(-limit)
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 
-export async function loadPreview(exec, address, agent) {
+export async function loadPreview(exec, address, agent, limit = PREVIEW_LINES) {
   const errors = [];
-  const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(READ_LINES)]);
-  return { lines: output === null ? [] : previewLines(output, agent), error: errors.length > 0 };
+  // Read more than we show, so blank screen lines can be dropped and enough real ones remain.
+  const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(limit * 2)]);
+  return { lines: output === null ? [] : previewLines(output, agent, limit), error: errors.length > 0 };
 }
 
 function findShownStrip(node) {
@@ -266,6 +292,9 @@ export default class WorkerStrip extends View {
     this.workerError = false;
     this.workerRequest = null;
     this.stripHasWorkers = null;
+    this.height = null;
+    this.lineLimit = PREVIEW_LINES;
+    this.userHeight = readStoredHeight();
     this.timer = null;
     this.selected = null;
     this.preview = null;
@@ -315,9 +344,30 @@ export default class WorkerStrip extends View {
     this.stripHasWorkers = hasWorkers;
     const savedHeight = strip.size?.px;
     // Preserve heights set by dragging the strip before startup.
-    if (firstPoll && savedHeight != null && savedHeight !== COMPACT_HEIGHT && savedHeight !== PREVIEW_HEIGHT) return;
-    const px = hasWorkers ? PREVIEW_HEIGHT : COMPACT_HEIGHT;
+    if (firstPoll && savedHeight != null && savedHeight !== COMPACT_HEIGHT && savedHeight !== PREVIEW_HEIGHT) {
+      if (hasWorkers) this.rememberHeight(savedHeight);
+      return;
+    }
+    const px = hasWorkers ? this.userHeight ?? PREVIEW_HEIGHT : COMPACT_HEIGHT;
     if (savedHeight !== px) run("layout.resize", { id: strip.id, px });
+  }
+
+  // Remember the height the user dragged to while workers are shown. The compact size is not theirs.
+  rememberHeight(height) {
+    if (!this.stripHasWorkers || !(height > COMPACT_HEIGHT) || height === this.userHeight) return;
+    this.userHeight = height;
+    storeHeight(height);
+  }
+
+  sized(height, cx) {
+    this.height = height;
+    this.rememberHeight(height);
+    const limit = previewCapacity(height);
+    if (limit === this.lineLimit) return;
+    this.lineLimit = limit;
+    this.previewRequest = null;
+    this.refreshPreview(cx);
+    cx.notify();
   }
 
   refreshWorkers(cx) {
@@ -361,7 +411,7 @@ export default class WorkerStrip extends View {
     cx.spawn(async (cx) => {
       try {
         if (!isCurrent()) return;
-        const preview = await loadPreview(exec, address, agent);
+        const preview = await loadPreview(exec, address, agent, this.lineLimit);
         if (!isCurrent()) return;
         this.preview = preview;
         cx.notify();
@@ -463,7 +513,7 @@ export default class WorkerStrip extends View {
           .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      .children((this.preview?.lines ?? []).map((line) => h_flex().h(16).flex_none().items_center().font_family(monoFont)
+      .children((this.preview?.lines ?? []).slice(-this.lineLimit).map((line) => h_flex().h(16).flex_none().items_center().font_family(monoFont)
         .child(div().w(20).flex_none().text_color(t.dim).child(String(line.number)))
         .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.muted).child(line.text))));
   }
@@ -488,6 +538,7 @@ export default class WorkerStrip extends View {
     const t = theme();
     const root = v_flex().id("worker-strip").size_full().min_h(0).min_w(0).bg(t.background).text_size(12)
       .track_focus(this.handle)
+      .on_size_change((size, cx) => this.sized(size.height, cx))
       .on_mouse_down("left", (_event, cx) => {
         this.handle.focus();
         cx.notify();
