@@ -15,6 +15,7 @@ type value struct {
 	text string // the text if known; the literal parts otherwise
 	// prefix is the literal text before the first unknown part (all of it if known).
 	prefix  string
+	suffix  string // literal text after the last unknown part
 	known   bool
 	multi   bool
 	glob    bool

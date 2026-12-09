@@ -641,6 +641,23 @@ describe("Go reading alone", () => {
     expect(run(command)).toBeNull();
   });
 
+  test.skipIf(!hasGo).each([
+    "$DOCKER push img",
+    '"$HOME/bin/tool" push',
+  ])("allows a bare unknown or fixed non-Git executable in %p", (command) => {
+    expect(run(command, "both")).toBeNull();
+    expect(runHook(liveHook, command)).toBeNull();
+  });
+
+  test.skipIf(!hasGo).each([
+    '"$HOME/bin/git" push',
+    '"$HOME/bin/git-push"',
+    'x=git; "$x" push',
+    '$x git push',
+  ])("denies a literal, inferred, or adjacent Git executable in %p", (command) => {
+    expect(run(command, "both")?.permissionDecision).toBe("deny");
+  });
+
   test.skipIf(!hasGo).each(valueErrorCases)("parses and allows the ValueError case %p", (command) => {
     expect(run(command)).toBeNull();
   });

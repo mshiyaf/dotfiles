@@ -329,6 +329,11 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 			if field.known {
 				field.prefix += v.prefix
 			}
+			if !v.known {
+				field.suffix = v.suffix
+			} else if !field.known {
+				field.suffix += v.text
+			}
 			field.text += v.text
 			field.known = field.known && v.known
 			field.multi = field.multi || v.multi

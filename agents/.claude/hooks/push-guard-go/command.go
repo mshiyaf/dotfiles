@@ -35,24 +35,15 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 		if a.array {
 			return &finding{Rule: "array-command", Detail: "an array expansion can supply the executable and its arguments"}
 		}
-		if a.prefix != "" || a.glob || i+1 < len(args) {
-			for _, name := range []string{"git", "git-push"} {
-				if !a.couldName(name) {
-					continue
-				}
-				// A wholly unknown command alone is outside this check. A
-				// word anchored to git-push is itself a possible push command.
-				if name == "git-push" {
-					if a.prefix != "" || a.glob {
-						return pushFound(name)
-					}
-				} else if a.multi && a.prefix != "" && path.Base(a.prefix) == "git" {
-					return unknownGitSubcommand()
-				} else if a.prefix != "" || a.glob || i+1 < len(args) && gitPushNames[args[i+1].text] {
-					if f := w.git(args[i+1:], ctx, ctx.aliasDepth); f != nil {
-						return f
-					}
-				}
+		if a.couldName("git-push") {
+			return pushFound("git-push")
+		}
+		if a.couldName("git") {
+			if a.multi && path.Base(a.prefix) == "git" {
+				return unknownGitSubcommand()
+			}
+			if f := w.git(args[i+1:], ctx, ctx.aliasDepth); f != nil {
+				return f
 			}
 		}
 		// A leading expansion can leave a later word in command position,
@@ -76,6 +67,14 @@ func programName(text string) string {
 func (a value) couldName(name string) bool {
 	if a.known {
 		return programName(a.text) == name
+	}
+	// A fixed basename can identify the executable even if its directory
+	// is unknown. A bare expansion gives us no such evidence.
+	if i := strings.LastIndexByte(a.suffix, '/'); i >= 0 && !a.multi {
+		return a.suffix[i+1:] == name
+	}
+	if a.prefix == "" && !a.glob {
+		return !strings.HasSuffix(a.suffix, "/") && path.Base(a.suffix) == name
 	}
 	// Go's path matcher does not implement shell character classes or
 	// shell bracket negation. Use the literal prefix for those patterns.
