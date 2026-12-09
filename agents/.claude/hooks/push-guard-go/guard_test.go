@@ -241,6 +241,26 @@ func TestShellAliasesShareTheAliasDepthLimit(t *testing.T) {
 	expectRule(t, cmd, "both", "git-alias-depth")
 }
 
+func TestShellAliasAppendsArguments(t *testing.T) {
+	for _, cmd := range []string{
+		`git -c 'alias.p=!git' p push`,
+		`git -c 'alias.p=!true; git' p -C 'my repo' push`,
+		`git -c 'alias.p=!shift; git' p status push`,
+		`git -c 'alias.p=!git' p "$subcommand"`,
+	} {
+		if f := check(t, cmd, "both"); f == nil {
+			t.Errorf("%q: want deny", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		`git -c 'alias.p=!git' p status`,
+		`git -c 'alias.p=!git status' p 'x; git push'`,
+		`git -c 'alias.p=!git status # comment' p 'git push'`,
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

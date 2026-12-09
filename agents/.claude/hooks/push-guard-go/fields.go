@@ -66,7 +66,12 @@ func collectConstants(file *syntax.File) (constants, bool) {
 				switch evalWord(n.Args[0]).text {
 				case "cd", "pushd", "popd":
 					cwdChanged = true
-				case "read", "printf", "mapfile", "readarray", "getopts", "unset", "eval", "source", ".":
+				case "set", "shift":
+					add("@", value{})
+				case "eval", "source", ".":
+					add("@", value{})
+					add("", value{})
+				case "read", "printf", "mapfile", "readarray", "getopts", "unset":
 					// Operands can be dynamic, and several of these have
 					// implicit destinations or can run arbitrary shell code.
 					add("", value{})
@@ -145,6 +150,12 @@ func joinFields(left, right [][]value) [][]value {
 }
 
 func (w *walker) wordFields(word *syntax.Word) [][]value {
+	if len(w.aliasArgs) > 0 && int(word.Pos().Offset()) == w.aliasArgsAt {
+		if _, changed := w.constants["@"]; changed {
+			return [][]value{{{multi: true}}}
+		}
+		return [][]value{w.aliasArgs}
+	}
 	if word.End().Offset()-word.Pos().Offset() > maxFieldBytes {
 		return [][]value{{{multi: true, limited: true}}}
 	}

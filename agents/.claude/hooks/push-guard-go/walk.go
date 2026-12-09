@@ -105,8 +105,18 @@ func checkArgv(argv []string, readings []reading) (f *finding) {
 // parseAndWalk parses src in one dialect and walks the tree. A parse error
 // denies only when strict.
 func (in *inspection) parseAndWalk(src string, d dialect, strict bool, depth int, base gitContext) *finding {
+	return in.walkSource(src, d, strict, depth, base, nil)
+}
+
+func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, base gitContext, aliasArgs []value) *finding {
 	if depth > maxDepth {
 		return &finding{Rule: "depth", Detail: fmt.Sprintf("code nested more than %d levels", maxDepth)}
+	}
+	// Git appends a quoted positional expansion to shell alias code. Parse
+	// that suffix as shell syntax, keeping the argument values out of the code.
+	aliasArgsAt := len(src) + 1
+	if len(aliasArgs) > 0 {
+		src += ` "$@"`
 	}
 	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
 	file, err := parser.Parse(strings.NewReader(src), "")
@@ -123,18 +133,24 @@ func (in *inspection) parseAndWalk(src string, d dialect, strict bool, depth int
 		return f
 	}
 	constants, cwdChanged := collectConstants(file)
-	w := &walker{dialect: d, strict: strict, depth: depth, constants: constants, cwdChanged: cwdChanged, inspection: in, base: base}
+	w := &walker{
+		dialect: d, strict: strict, depth: depth, inspection: in, base: base,
+		constants: constants, cwdChanged: cwdChanged,
+		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
+	}
 	return w.stmts(file.Stmts)
 }
 
 type walker struct {
-	dialect    dialect
-	strict     bool
-	depth      int
-	constants  constants
-	cwdChanged bool
-	inspection *inspection
-	base       gitContext
+	dialect     dialect
+	strict      bool
+	depth       int
+	constants   constants
+	cwdChanged  bool
+	inspection  *inspection
+	base        gitContext
+	aliasArgsAt int
+	aliasArgs   []value
 }
 
 func unsupported(n any) *finding {
