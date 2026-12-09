@@ -73,10 +73,13 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 				}
 			}
 		case *syntax.CallExpr:
-			name, args := shellBuiltin(n.Args)
+			name, args, unknown := shellBuiltin(n.Args)
+			cwdChanged = cwdChanged || unknown
 			switch name {
 			case "cd", "chdir", "pushd", "popd":
 				cwdChanged = true
+			case "trap":
+				cwdChanged = cwdChanged || trapMayRunCode(args)
 			case "set", "shift":
 				add("@", value{})
 			case "eval", "source", ".":
@@ -103,12 +106,12 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 
 // shellBuiltin finds commands that can mutate the current shell, peeling
 // modifiers that still run the builtin in that shell.
-func shellBuiltin(words []*syntax.Word) (string, []*syntax.Word) {
+func shellBuiltin(words []*syntax.Word) (name string, args []*syntax.Word, unknown bool) {
 	for len(words) > 0 {
 		name := evalWord(words[0])
 		words = words[1:]
 		if !name.known {
-			return "", nil
+			return "", nil, true
 		}
 		switch name.text {
 		case "builtin", "command", "noglob", "nocorrect", "-":
@@ -118,14 +121,32 @@ func shellBuiltin(words []*syntax.Word) (string, []*syntax.Word) {
 			}
 			invocation, f := wrapperCommand(name.text, wrappers[name.text], args)
 			if f != nil {
-				return "", nil
+				return "", nil, true
 			}
 			words = words[invocation.pos:]
 		default:
-			return name.text, words
+			return name.text, words, false
 		}
 	}
-	return "", nil
+	return "", nil, false
+}
+
+func trapMayRunCode(args []*syntax.Word) bool {
+	for _, arg := range args {
+		v := evalWord(arg)
+		if !v.known {
+			return true
+		}
+		switch v.text {
+		case "--":
+			continue
+		case "", "-", "-p", "-l":
+			return false
+		default:
+			return true
+		}
+	}
+	return false
 }
 
 func literalAssignment(a *syntax.Assign) value {

@@ -593,6 +593,10 @@ describe("Go reading alone", () => {
 
   test.skipIf(!hasGo).each([
     "builtin cd other; git deploy",
+    "c=cd; $c other; git deploy",
+    'command c"$part" other; git deploy',
+    'trap "cd other" DEBUG; git deploy',
+    'trap -- "$code" DEBUG; git deploy',
     "command cd other; git deploy",
     "chdir other; git deploy",
     'eval "cd other"; git deploy',
@@ -608,6 +612,14 @@ describe("Go reading alone", () => {
     writeFileSync(f.config, "alias.deploy\nstatus\0");
     expect(run(command, "zsh", f.env)?.permissionDecisionReason).toContain("git-alias-unknown");
     expect(existsSync(f.calls)).toBe(false);
+  });
+
+  test.skipIf(!hasGo)("keeps resolving aliases after trap queries and resets", () => {
+    const f = aliasFixture('/bin/cat "$GIT_CONFIG_GLOBAL"');
+    writeFileSync(f.config, "alias.deploy\nstatus\0");
+    for (const prefix of ["trap -l", "trap -p DEBUG", "trap - DEBUG", "trap '' DEBUG"]) {
+      expect(run(prefix + "; git deploy", "both", f.env)).toBeNull();
+    }
   });
 
   test.skipIf(!hasGo)("allows explicit aliases and known commands after a directory change", () => {
