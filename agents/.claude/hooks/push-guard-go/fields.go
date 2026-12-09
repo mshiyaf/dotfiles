@@ -372,7 +372,7 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 				// Keep the fixed part of simple globs. Extended zsh
 				// operators can affect text before the first metacharacter.
 				if !strings.ContainsAny(lit.Value, "#^~(<|") {
-					v.prefix, _ = literalGlobPrefix(lit.Value)
+					v.prefix = literalGlobPrefix(lit.Value)
 					if !strings.ContainsRune(lit.Value, '\\') {
 						v.pattern = lit.Value
 					}
@@ -401,17 +401,17 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 	return rows, true
 }
 
-func literalGlobPrefix(s string) (string, bool) {
+func literalGlobPrefix(s string) string {
 	for i := 0; i < len(s); i++ {
 		switch s[i] {
 		case '\\':
 			i++
 		case '*', '?', '[':
 			prefix, _, _ := unescapeUnquoted(s[:i])
-			return prefix, true
+			return prefix
 		}
 	}
-	return "", false
+	return ""
 }
 
 func simpleParam(p *syntax.ParamExp) string {

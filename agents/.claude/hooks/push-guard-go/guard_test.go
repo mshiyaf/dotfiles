@@ -230,6 +230,17 @@ func TestGitWordShapes(t *testing.T) {
 	expectRule(t, `git -c "alias.p=$y" p`, "zsh", "git-alias-unknown")
 }
 
+func TestGlobCommandFields(t *testing.T) {
+	expectRule(t, "[[:alpha:]]it-push", "zsh", "push")
+	expectRule(t, "./*.sh", "zsh", "")
+}
+
+func TestShellAliasesShareTheAliasDepthLimit(t *testing.T) {
+	cmd := "git -c 'alias.a=!git b' -c 'alias.b=!git c' -c 'alias.c=!git d' " +
+		"-c 'alias.d=!git e' -c 'alias.e=!git f' -c 'alias.f=!git status' a"
+	expectRule(t, cmd, "both", "git-alias-depth")
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

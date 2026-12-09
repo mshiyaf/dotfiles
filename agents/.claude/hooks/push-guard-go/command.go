@@ -46,7 +46,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 				} else if a.multi && a.prefix != "" && path.Base(a.prefix) == "git" {
 					return unknownGitSubcommand()
 				} else if a.prefix != "" || a.glob || i+1 < len(args) && gitPushNames[args[i+1].text] {
-					if f := w.git(args[i+1:], ctx, 0); f != nil {
+					if f := w.git(args[i+1:], ctx, ctx.aliasDepth); f != nil {
 						return f
 					}
 				}
@@ -74,7 +74,10 @@ func (a value) couldName(name string) bool {
 	if a.known {
 		return programName(a.text) == name
 	}
-	if a.pattern != "" {
+	// Go's path matcher does not implement shell character classes or
+	// shell bracket negation. Use the literal prefix for those patterns.
+	if a.pattern != "" && !strings.Contains(a.pattern, "[[") &&
+		!strings.Contains(a.pattern, "[!") {
 		if matches, err := path.Match(path.Base(a.pattern), name); err == nil {
 			return matches
 		}
@@ -91,7 +94,7 @@ func (a value) couldName(name string) bool {
 func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	switch prog {
 	case "git":
-		return w.git(args, ctx, 0)
+		return w.git(args, ctx, ctx.aliasDepth)
 	case "git-push", "git-send-pack", "git-http-push":
 		return pushFound(prog)
 	case "git-subtree", "git-lfs", "git-svn":

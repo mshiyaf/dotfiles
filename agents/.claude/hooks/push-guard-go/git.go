@@ -8,10 +8,11 @@ import (
 
 type gitContext struct {
 	// Only known repository selectors are passed to the trusted git reader.
-	selectors []string
-	config    []string
-	env       []gitEnvVar
-	uncertain bool
+	selectors  []string
+	config     []string
+	env        []gitEnvVar
+	aliasDepth int
+	uncertain  bool
 }
 
 type gitEnvVar struct {
@@ -248,6 +249,7 @@ func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDe
 		return nil
 	}
 	if strings.HasPrefix(alias, "!") {
+		ctx.aliasDepth = aliasDepth + 1
 		return w.inspection.parseAndWalk(strings.TrimPrefix(alias, "!"), bash, true, w.depth+1, ctx)
 	}
 	words, ok := splitGitAlias(alias)
