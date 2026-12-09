@@ -150,6 +150,7 @@ type walker struct {
 	base        gitContext
 	aliasArgsAt int
 	aliasArgs   []value
+	stdin       value
 }
 
 func unsupported(n any) *finding {
@@ -166,6 +167,10 @@ func (w *walker) stmts(list []*syntax.Stmt) *finding {
 }
 
 func (w *walker) stmt(s *syntax.Stmt) *finding {
+	return w.stmtWithInput(s, value{})
+}
+
+func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 	if s == nil {
 		return nil
 	}
@@ -177,8 +182,17 @@ func (w *walker) stmt(s *syntax.Stmt) *finding {
 			return f
 		}
 	}
-	if call, ok := s.Cmd.(*syntax.CallExpr); ok {
-		return w.callExpr(call, s.Redirs)
+	if len(s.Redirs) > 0 {
+		// A redirect can replace the pipe with a different input source.
+		stdin = value{}
+	}
+	switch cmd := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		return w.callExpr(cmd, s.Redirs, stdin)
+	case *syntax.BinaryCmd:
+		if isPipe(cmd) {
+			return first(w.stmtWithInput(cmd.X, stdin), w.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
+		}
 	}
 	return w.command(s.Cmd)
 }
@@ -191,7 +205,7 @@ func (w *walker) command(c syntax.Command) *finding {
 	case nil:
 		return nil
 	case *syntax.CallExpr:
-		return w.callExpr(x, nil)
+		return w.callExpr(x, nil, value{})
 	case *syntax.IfClause:
 		for ; x != nil; x = x.Else {
 			if f := first(w.stmts(x.Cond), w.stmts(x.Then)); f != nil {
@@ -415,14 +429,16 @@ func first(fs ...*finding) *finding {
 
 // callExpr walks a simple command: its assignments and words for substitutions,
 // then the command itself.
-func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect) *finding {
+func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect, stdin value) *finding {
 	if f := first(w.assigns(c.Assigns), w.words(c.Args)); f != nil {
 		return f
 	}
 	ctx := w.base.withAssignments(c.Assigns)
 	ctx.shellChanged = ctx.shellChanged || w.aliasContextChanged(ctx.env[len(w.base.env):])
+	call := *w
+	call.stdin = stdin
 	for _, args := range w.expandWords(c.Args) {
-		if f := w.callWithContext(args, redirs, ctx, 0); f != nil {
+		if f := call.callWithContext(args, redirs, ctx, 0); f != nil {
 			return f
 		}
 	}

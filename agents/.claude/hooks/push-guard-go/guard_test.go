@@ -289,6 +289,41 @@ func TestImplicitArrayAndPositionalCommands(t *testing.T) {
 	expectRule(t, `set -- git push; printf '%s' "$@"`, "both", "")
 }
 
+func TestWrapperInputSuppliesArguments(t *testing.T) {
+	for _, cmd := range []string{
+		"parallel git ::: push",
+		"parallel --env X git ::: status push",
+		"parallel git ::: -C ::: . ::: push",
+		"echo push | parallel git",
+		"echo push | xargs git",
+		`printf "%s\n" push | xargs git`,
+		"echo --no-pager push | xargs git",
+		"echo status push | xargs -n1 git",
+		"echo push | xargs --replace git '{}'",
+		"echo push | command xargs git",
+		"echo push | cat | xargs git",
+		`echo "$job" | parallel git`,
+		`echo "$job" | xargs git`,
+		"echo status | xargs -a jobs git",
+		"parallel git :::: jobs",
+	} {
+		if f := check(t, cmd, "both"); f == nil {
+			t.Errorf("%q: want deny", cmd)
+		}
+	}
+	for _, cmd := range []string{
+		"parallel git ::: status log",
+		"echo status | parallel git",
+		"echo status | xargs git",
+		`printf "status\n" | xargs git`,
+		`echo "$job" | xargs git status`,
+		`echo "$job" | parallel git status`,
+		"echo push | xargs printf %s",
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

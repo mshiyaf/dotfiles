@@ -151,16 +151,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				return w.wrapperCode(child, ctx)
 			}
 		case "parallel":
-			// Parallel's inputs are separate from its shell command template.
-			// Jobs may run in another directory or on another host.
-			for i, arg := range child {
-				if arg.known && parallelInputs[arg.text] {
-					child = child[:i]
-					break
-				}
-			}
-			ctx.shellChanged = true
-			return w.wrapperCode(child, ctx)
+			return w.parallel(child, invocation, ctx)
+		case "xargs":
+			return w.xargs(child, invocation, redirs, ctx, depth)
 		}
 		return w.callWithContext(child, redirs, ctx, depth+1)
 	}
@@ -169,12 +162,12 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 
 var findExec = set("-exec", "-execdir", "-ok", "-okdir")
 
-var parallelInputs = set(":::", ":::+", "::::", "::::+")
-
 type wrapperInvocation struct {
-	pos  int
-	code *value
-	exec bool
+	pos          int
+	code         *value
+	exec         bool
+	inputUnknown bool
+	replace      *value
 }
 
 func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *finding) {
@@ -210,6 +203,20 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 		if prog == "watch" && watchExec(a.text, name) {
 			in.exec = true
 		}
+		if (prog == "xargs" || prog == "parallel") &&
+			(a.text == "--null" || strings.ContainsRune(shortFlags(a.text, name), '0')) {
+			in.inputUnknown = true
+		}
+		if prog == "xargs" && (a.text == "--replace" || strings.HasPrefix(a.text, "-i") && !strings.HasPrefix(a.text, "--")) {
+			pattern := strings.TrimPrefix(a.text, "-i")
+			if a.text == "--replace" || pattern == "" {
+				pattern = "{}"
+			}
+			v := knownValue(pattern)
+			in.replace = &v
+			i++
+			continue
+		}
 		if name != "" {
 			v := knownValue(attachedText)
 			if !attached {
@@ -222,8 +229,18 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 					return in, wrapperFields(prog)
 				}
 			}
-			if (prog == "script" || prog == "flock") && (name == "c" || name == "command") {
-				in.code = &v
+			switch prog {
+			case "script", "flock":
+				if name == "c" || name == "command" {
+					in.code = &v
+				}
+			case "xargs":
+				in.inputUnknown = in.inputUnknown || xargsInputOptions[name]
+				if name == "I" || name == "replace" {
+					in.replace = &v
+				}
+			case "parallel":
+				in.inputUnknown = in.inputUnknown || parallelInputOptions[name]
 			}
 		}
 		i++
@@ -274,14 +291,24 @@ func watchExec(option, valueOption string) bool {
 	if strings.HasPrefix(option, "--") {
 		return option == "--exec"
 	}
-	flags := option
-	if valueOption != "" {
-		flags, _, _ = strings.Cut(option, valueOption)
+	return strings.ContainsRune(shortFlags(option, valueOption), 'x')
+}
+
+func shortFlags(option, valueOption string) string {
+	if strings.HasPrefix(option, "--") {
+		return ""
 	}
-	return strings.ContainsRune(flags, 'x')
+	if valueOption != "" {
+		option, _, _ = strings.Cut(option, valueOption)
+	}
+	return option
 }
 
 func (w *walker) wrapperCode(args []value, ctx gitContext) *finding {
+	return w.wrapperCodeWithArgs(args, nil, ctx)
+}
+
+func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *finding {
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
 		if a.limited {
@@ -293,7 +320,7 @@ func (w *walker) wrapperCode(args []value, ctx gitContext) *finding {
 			parts = append(parts, a.prefix+`"$__push_guard_unknown"`+a.suffix)
 		}
 	}
-	return w.inspection.parseAndWalk(strings.Join(parts, " "), bash, true, w.depth+1, ctx)
+	return w.inspection.walkSource(strings.Join(parts, " "), bash, true, w.depth+1, ctx, appended)
 }
 
 func wrapperFields(name string) *finding {
