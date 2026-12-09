@@ -104,6 +104,19 @@ func TestZshForms(t *testing.T) {
 }
 
 func TestSafeCommands(t *testing.T) {
+	home := t.TempDir()
+	t.Setenv("HOME", home)
+	t.Setenv("GIT_CONFIG_GLOBAL", filepath.Join(home, "gitconfig"))
+	t.Setenv("GIT_CONFIG_NOSYSTEM", "1")
+	t.Setenv("GIT_CONFIG_COUNT", "0")
+	t.Setenv("GIT_CONFIG_PARAMETERS", "")
+	fake := filepath.Join(home, "git")
+	if err := os.WriteFile(fake, []byte("#!/bin/sh\nexit 1\n"), 0o700); err != nil {
+		t.Fatal(err)
+	}
+	original := aliasGitPath
+	aliasGitPath = fake
+	t.Cleanup(func() { aliasGitPath = original })
 	for _, c := range []string{
 		"grep -c 'git push' notes.txt",
 		`git commit -m "a; git push later"`,
@@ -205,9 +218,10 @@ func TestANSICDecode(t *testing.T) {
 }
 
 func TestGitWordShapes(t *testing.T) {
-	for _, c := range []string{"git $x", `git "$x"`, `git "$@"`, "git [pP]ush", "git pus?", "git {push,x}", "git $(echo push)"} {
+	for _, c := range []string{"git $x", `git "$x"`, `git "$@"`, "git [pP]ush", "git pus?", "git $(echo push)"} {
 		expectRule(t, c, "zsh", "git-unknown-subcommand")
 	}
+	expectRule(t, "git {push,x}", "zsh", "push")
 	expectRule(t, "git --git-dir=$x status", "zsh", "git-unknown-subcommand")
 	for _, c := range []string{"git -C $x log", `git -C "$@" status`, "git -C * status", "git -C {a,b} status"} {
 		expectRule(t, c, "zsh", "git-option-fields")

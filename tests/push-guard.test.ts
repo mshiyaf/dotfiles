@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -22,6 +22,9 @@ const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
 const goOnlyBin = resolve(scratch, "go-only/push-guard");
 const savedEnv = { HOME: process.env.HOME };
 const testHome = resolve(scratch, "home");
+const fakeGitDir = resolve(scratch, "fake-git");
+const fakeGit = resolve(fakeGitDir, "git");
+const testGitConfig = resolve(testHome, "gitconfig");
 const shadowLogPath = resolve(testHome, ".local/state/push-guard/disagree.jsonl");
 
 // A hooks dir: push-guard.sh and push-guard.py (or a fake helper, Python code),
@@ -50,8 +53,8 @@ beforeAll(() => {
   if (!hasGo) {
     console.warn("push guard: Go is not installed, so the Go reading tests are skipped and hooks run without it");
   } else {
-    for (const [out, tags] of [[goBin, []], [goOnlyBin, ["-tags", "pushguard_goonly"]]] as const) {
-      const build = Bun.spawnSync(["go", "build", "-trimpath", ...tags, "-o", out, "."], {
+    for (const [out, tags] of [[goBin, "pushguard_testgit"], [goOnlyBin, "pushguard_testgit,pushguard_goonly"]] as const) {
+      const build = Bun.spawnSync(["go", "build", "-trimpath", "-tags", tags, "-o", out, "."], {
         cwd: goDir,
         env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
       });
@@ -59,7 +62,10 @@ beforeAll(() => {
     }
   }
   // After the build, which keeps its cache under the real HOME.
-  require("node:fs").mkdirSync(testHome, { recursive: true });
+  mkdirSync(testHome, { recursive: true });
+  mkdirSync(fakeGitDir);
+  writeFileSync(testGitConfig, "");
+  writeFileSync(fakeGit, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.HOME = testHome;
 }, 120_000);
 
@@ -335,10 +341,30 @@ print(json.dumps(out))
   }
 }
 
+function withTestGit(env: Record<string, string | undefined> = process.env) {
+  return {
+    ...env,
+    PATH: `${fakeGitDir}:${env.PATH ?? "/usr/bin:/bin"}`,
+    HOME: testHome,
+    GIT_CONFIG_GLOBAL: testGitConfig,
+    GIT_CONFIG_NOSYSTEM: "1",
+  };
+}
+
+function aliasFixture(script: string) {
+  const dir = mkdtempSync(resolve(scratch, "alias-"));
+  const config = resolve(dir, "aliases");
+  const calls = resolve(dir, "calls");
+  writeFileSync(config, "");
+  writeFileSync(resolve(dir, "git"), `#!/bin/sh\nprintf 'called\\n' >> "$ALIAS_TEST_CALLS"\n${script}\n`, { mode: 0o755 });
+  const env = { ...withTestGit(), PATH: dir, GIT_CONFIG_GLOBAL: config, ALIAS_TEST_CALLS: calls };
+  return { config, calls, env };
+}
+
 function runHook(script: string, command: string, env: Record<string, string> = {}) {
   const proc = Bun.spawnSync([resolve(repo, script)], {
     stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
-    env: { ...process.env, ...env },
+    env: withTestGit({ ...process.env, ...env }),
   });
   expect(proc.exitCode).toBe(0);
   const out = proc.stdout.toString().trim();
@@ -431,8 +457,10 @@ describe("Claude Code push guard hook", () => {
 const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "echo a # don't", "echo $'a\\'b'"];
 
 describe("Go reading alone", () => {
-  const run = (command: string, dialect = "zsh") => {
+  const run = (command: string, dialect = "zsh", env = withTestGit()) => {
     const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+      env,
+      timeout: 4_500,
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
     });
     expect(proc.exitCode).toBe(0);
@@ -448,6 +476,96 @@ describe("Go reading alone", () => {
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])("allows every safeCommands entry (%s)", (dialect) => {
     const denied = safeCommands.filter((c) => run(c, dialect) !== null);
     expect(denied).toEqual([]);
+  });
+
+  test.skipIf(!hasGo)("denies the deep push cases", () => {
+    expect(deepPushCommands.filter((command) => run(command)?.permissionDecision !== "deny")).toEqual([]);
+  });
+
+  test.skipIf(!hasGo)("reads aliases only for unknown commands and caches the lookup across dialects", () => {
+    const f = aliasFixture(`[ "$#" -eq 5 ] && [ "$1" = --no-pager ] &&
+      [ "$2" = config ] && [ "$3" = --null ] &&
+      [ "$4" = --get-regexp ] && [ "$5" = '^alias\\.' ] || exit 92
+      /bin/cat "$GIT_CONFIG_GLOBAL"`);
+    writeFileSync(f.config, "alias.deliver\nstatus\0");
+    expect(run("git status", "both", f.env)).toBeNull();
+    expect(existsSync(f.calls)).toBe(false);
+    expect(run("git deliver", "both", f.env)).toBeNull();
+    expect(readFileSync(f.calls, "utf8")).toBe("called\n");
+    writeFileSync(f.config, "alias.deliver\npush\0");
+    expect(run("git deliver", "both", f.env)?.permissionDecision).toBe("deny");
+    writeFileSync(f.config, "alias.deliver\nstatus\0");
+    expect(run("git deliver", "both", f.env)).toBeNull();
+  });
+
+  test.skipIf(!hasGo)("passes literal repository selectors to the read-only alias lookup", () => {
+    const f = aliasFixture(`[ "$#" -eq 12 ] && [ "$1" = --no-pager ] &&
+      [ "$2" = -C ] && [ "$3" = "repo root" ] && [ "$4" = -C ] && [ "$5" = next ] &&
+      [ "$6" = --git-dir=.other-git ] && [ "$7" = --work-tree=tree ] &&
+      [ "$8" = --namespace=work ] && shift 8 &&
+      [ "$1" = config ] && [ "$2" = --null ] &&
+      [ "$3" = --get-regexp ] && [ "$4" = '^alias\\.' ] || exit 92
+      /bin/cat "$GIT_CONFIG_GLOBAL"`);
+    const args = 'git -C "repo root" -C next --git-dir .other-git --work-tree=tree --namespace work';
+    writeFileSync(f.config, "alias.safe\nstatus\0alias.deploy\n!git push\0");
+    expect(run(args + " safe", "zsh", f.env)).toBeNull();
+    expect(run(args + " deploy", "zsh", f.env)?.permissionDecisionReason).toContain("publishes");
+  });
+
+  test.skipIf(!hasGo).each([
+    ["failure", "exit 128"],
+    ["a diagnostic", "printf 'failed\\n' >&2; exit 1"],
+    ["malformed output", "printf 'alias.deploy push\\n'"],
+    ["excess output", "/bin/head -c 70000 /dev/zero"],
+    ["a timeout", "exec /bin/sleep 10"],
+  ])("fails closed on %s in alias lookup", (_reason, script) => {
+    const f = aliasFixture(script);
+    const start = performance.now();
+    expect(run("git deploy", "both", f.env)?.permissionDecisionReason).toContain("git-alias-unknown");
+    expect(performance.now() - start).toBeLessThan(1_500);
+  });
+
+  test.skipIf(!hasGo)("keeps inline aliases and environment config in precedence order", () => {
+    const f = aliasFixture("exit 93");
+    const vars = "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.ship GIT_CONFIG_VALUE_0=push";
+    expect(run(vars + " git ship", "both", f.env)?.permissionDecisionReason).toContain("publishes");
+    expect(run(vars + " git -c Alias.SHIP=status ship", "both", f.env)).toBeNull();
+    expect(run("GIT_CONFIG_PARAMETERS=\"'alias.ship'='push'\" git ship", "both", f.env)?.permissionDecisionReason).toContain("publishes");
+    expect(run("git -c alias.a=b -c 'alias.b=!git push' a", "both", f.env)?.permissionDecisionReason).toContain("publishes");
+    expect(run("git -c alias.a=b -c alias.b=a a", "both", f.env)?.permissionDecisionReason).toContain("git-alias-depth");
+    expect(existsSync(f.calls)).toBe(false);
+  });
+
+  test.skipIf(!hasGo).each([
+    "GIT_CONFIG_GLOBAL=/tmp/other-config git deploy",
+    'GIT_CONFIG_COUNT="$n" git deploy',
+    'git -C "$dir" deploy',
+    'git --git-dir="$dir" deploy',
+    "git -c include.path=/tmp/other-config deploy",
+    "git --config-env=alias.deploy=CMD deploy",
+  ])("fails closed without reading a command-selected config for %p", (command) => {
+    const f = aliasFixture("exit 1");
+    expect(run(command, "both", f.env)?.permissionDecisionReason).toContain("git-alias-unknown");
+    expect(existsSync(f.calls)).toBe(false);
+  });
+
+  test.skipIf(!hasGo).each([
+    'x=C; git "-$x" . push',
+    "git @(push)",
+    'set -- . push; git -C "$\\\n@"',
+    "x=' git push '; env -C .${x}origin",
+    "x='root git push'; sudo -u $x status",
+    "sudo -u $x status",
+    "t='5 git push'; timeout $t status",
+    "timeout $t status",
+  ])("denies the Phase 2 regression %p", (command) => {
+    expect(run(command)?.permissionDecision).toBe("deny");
+  });
+
+  test.skipIf(!hasGo).each([
+    "PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", 'git -C "$dir" status',
+  ])("allows the Phase 2 case %p", (command) => {
+    expect(run(command)).toBeNull();
   });
 
   test.skipIf(!hasGo).each(valueErrorCases)("parses and allows the ValueError case %p", (command) => {
@@ -474,7 +592,7 @@ function hookRun(hook: string, args: string[], payload: string | Uint8Array, env
   const proc = Bun.spawnSync([hook, ...args], {
     stdin: typeof payload === "string" ? new TextEncoder().encode(payload) : payload,
     // A copy: Bun runs a child with the env from its own start when given process.env itself.
-    env: { ...env },
+    env: withTestGit(env),
     timeout: 10_000,
   });
   const out = proc.stdout.toString();
@@ -955,7 +1073,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
   const hook = liveHook;
   const run = (toolInput: unknown) => {
     const proc = Bun.spawnSync([hook, "deny"], {
-      env: process.env,
+      env: withTestGit(),
       stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", tool_input: toolInput })),
     });
     expect(proc.exitCode).toBe(0);
@@ -994,7 +1112,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
 
   test("passes non-shell tools and fails closed to deny for shell payloads it cannot read", () => {
     const other = Bun.spawnSync([hook, "deny"], {
-      env: process.env,
+      env: withTestGit(),
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "apply_patch", tool_input: { input: "x" } })),
     });
     expect(other.stdout.toString().trim()).toBe("");
@@ -1028,7 +1146,7 @@ describe("worker git-level push backstop", () => {
     expect(command).toMatch(/GIT_CONFIG_VALUE_0=(\s|$)/);
   });
 
-  test("push fails and fetch works under the backstop environment (local bare remote only)", () => {
+  test("push dry-runs fail and fetch works under the backstop environment (local bare remote only)", () => {
     const dir = fs.mkdtempSync(resolve(require("node:os").tmpdir(), "push-backstop-"));
     const setupEnv = {
       ...Object.fromEntries(Object.entries(process.env).filter(([name]) =>
@@ -1051,11 +1169,11 @@ describe("worker git-level push backstop", () => {
       plain(dir, "init", "--quiet", "--bare", bare);
       plain(dir, "clone", "--quiet", bare, work);
       plain(work, "commit", "--quiet", "--allow-empty", "-m", "base");
-      expect(plain(work, "push", "--quiet", "origin", "HEAD:refs/heads/main").exitCode).toBe(0);
+      expect(plain(bare, "fetch", "--quiet", work, "HEAD:refs/heads/main").exitCode).toBe(0);
       plain(work, "commit", "--quiet", "--allow-empty", "-m", "second");
       const before = plain(bare, "rev-parse", "main").stdout.toString();
 
-      for (const args of [["push", "origin", "HEAD:refs/heads/main"], ["-C", work, "push", bare, "HEAD:refs/heads/main"], ["push"]]) {
+      for (const args of [["push", "--dry-run", "origin", "HEAD:refs/heads/main"], ["-C", work, "push", "--dry-run", bare, "HEAD:refs/heads/main"], ["push", "--dry-run"]]) {
         expect(git(work, ...args).exitCode).not.toBe(0);
       }
       expect(plain(bare, "rev-parse", "main").stdout.toString()).toBe(before);

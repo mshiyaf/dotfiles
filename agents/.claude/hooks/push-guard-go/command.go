@@ -1,0 +1,340 @@
+package main
+
+import (
+	"path"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+const maxWrappers = 16
+
+func (w *walker) call(args []value, redirs []*syntax.Redirect) *finding {
+	return w.callWithContext(args, redirs, gitContext{}, 0)
+}
+
+func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	if len(args) == 0 {
+		return nil
+	}
+	if depth > maxWrappers {
+		return &finding{Rule: "depth", Detail: "too many nested command wrappers"}
+	}
+	for i, a := range args {
+		if a.known {
+			if i > 0 && strings.HasPrefix(a.text, "-") {
+				if f := w.shell(bash, args[i:], redirs, ctx); f != nil {
+					return f
+				}
+			}
+			return w.namedCall(programName(a.text), args[i+1:], redirs, ctx, depth)
+		}
+		if a.limited {
+			return &finding{Rule: "word-limit", Detail: "too many expansions in command position"}
+		}
+		if a.prefix != "" || a.glob || i+1 < len(args) {
+			for _, name := range []string{"git", "git-push"} {
+				if !a.couldName(name) {
+					continue
+				}
+				// A wholly unknown command alone is outside this check. A
+				// word anchored to git-push is itself a possible push command.
+				if name == "git-push" {
+					if a.prefix != "" || a.glob {
+						return pushFound(name)
+					}
+				} else if a.multi && a.prefix != "" && path.Base(a.prefix) == "git" {
+					return unknownGitSubcommand()
+				} else if a.prefix != "" || a.glob || i+1 < len(args) && gitPushNames[args[i+1].text] {
+					if f := w.git(args[i+1:], ctx, 0); f != nil {
+						return f
+					}
+				}
+			}
+		}
+		// A leading expansion can leave a later word in command position,
+		// or supply a shell/eval wrapper for a following literal script.
+		if i+1 < len(args) {
+			next := args[i+1]
+			if next.known && strings.Contains(next.text, "git") && strings.Contains(next.text, "push") {
+				if f := w.inspection.parseAndWalk(next.text, w.dialect, false, w.depth+1, ctx); f != nil {
+					return f
+				}
+			}
+		}
+	}
+	return nil
+}
+
+func programName(text string) string {
+	return path.Base(strings.TrimLeft(text, "=!"))
+}
+
+func (a value) couldName(name string) bool {
+	if a.known {
+		return programName(a.text) == name
+	}
+	if a.pattern != "" {
+		if matches, err := path.Match(path.Base(a.pattern), name); err == nil {
+			return matches
+		}
+	}
+	prefix := strings.TrimLeft(a.prefix, "=!")
+	// Unknown text can provide a pathname ending in the executable name.
+	// A slash already present also anchors the basename prefix.
+	if i := strings.LastIndexByte(prefix, '/'); i >= 0 {
+		prefix = prefix[i+1:]
+	}
+	return strings.HasPrefix(name, prefix) || a.multi && strings.HasPrefix(prefix, name)
+}
+
+func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	switch prog {
+	case "git":
+		return w.git(args, ctx, 0)
+	case "git-push":
+		return pushFound(prog)
+	case "eval":
+		return w.eval(args, ctx)
+	case "env":
+		return w.envCall(args, redirs, ctx, depth)
+	case "find":
+		for i, a := range args {
+			if a.known && findExec[a.text] {
+				end := i + 1
+				for ; end < len(args); end++ {
+					if args[end].known && (args[end].text == ";" || args[end].text == "+") {
+						break
+					}
+				}
+				inner := ctx
+				inner.uncertain = inner.uncertain || strings.HasSuffix(a.text, "dir")
+				if f := w.callWithContext(args[i+1:end], nil, inner, depth+1); f != nil {
+					return f
+				}
+			}
+		}
+		return nil
+	}
+	if d, ok := shells[prog]; ok {
+		return w.shell(d, args, redirs, ctx)
+	}
+	if wr, ok := wrappers[prog]; ok {
+		i, f := wrapperCommand(prog, wr, args)
+		if f != nil {
+			return f
+		}
+		if prog == "sudo" || prog == "doas" {
+			ctx.uncertain = true // user, environment or cwd can change
+		}
+		return w.callWithContext(args[i:], redirs, ctx, depth+1)
+	}
+	return nil
+}
+
+var findExec = set("-exec", "-execdir", "-ok", "-okdir")
+
+func wrapperCommand(prog string, wr wrapper, args []value) (int, *finding) {
+	i := 0
+	for i < len(args) {
+		a := args[i]
+		if !a.known && (a.prefix == "" || strings.HasPrefix(a.prefix, "-")) {
+			return 0, wrapperFields(prog)
+		}
+		if !a.known || !strings.HasPrefix(a.text, "-") || a.text == "-" {
+			break
+		}
+		switch {
+		case a.text == "--":
+			i++
+			goto positional
+		case prog == "command" && (a.text == "-v" || a.text == "-V"):
+			return len(args), nil
+		}
+		if takesWrapperValue(a.text, wr) {
+			if i+1 < len(args) && (args[i+1].multi || args[i+1].brace) {
+				return 0, wrapperFields(prog)
+			}
+			i++
+		}
+		i++
+	}
+
+positional:
+	end := min(i+wr.after, len(args))
+	for j := i; j < end; j++ {
+		if args[j].multi || args[j].brace {
+			return 0, wrapperFields(prog)
+		}
+	}
+	return min(end, len(args)), nil
+}
+
+func takesWrapperValue(option string, wr wrapper) bool {
+	if long, ok := strings.CutPrefix(option, "--"); ok {
+		return wr.long[long]
+	}
+	for i := 1; i < len(option); i++ {
+		if strings.IndexByte(wr.short, option[i]) >= 0 {
+			return i == len(option)-1
+		}
+	}
+	return false
+}
+
+func wrapperFields(name string) *finding {
+	return &finding{Rule: "wrapper-option-fields", Detail: name + " option or operand can split into a command"}
+}
+
+var envOptions = wrapper{short: "uCP", long: set("unset", "chdir")}
+
+func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	if depth > maxWrappers {
+		return &finding{Rule: "depth", Detail: "too many nested env expansions"}
+	}
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !a.known && !isAssignment(a.prefix) {
+			if a.multi {
+				return wrapperFields("env")
+			}
+			return w.callWithContext(args[i:], redirs, ctx, depth+1)
+		}
+		t := a.text
+		if !a.known {
+			t = a.prefix
+		}
+		switch {
+		case t == "--":
+			return w.callWithContext(args[i+1:], redirs, ctx, depth+1)
+		case isAssignment(t):
+			k, v, _ := strings.Cut(t, "=")
+			ctx = ctx.withEnv(k, knownOrUnknown(v, a.known))
+			if a.multi {
+				ctx.uncertain = true
+			}
+		case strings.HasPrefix(t, "-") && t != "-":
+			if raw, separate, split := envSplitOption(t); split {
+				if separate {
+					i++
+					if i == len(args) {
+						return nil
+					}
+					if !args[i].known {
+						return wrapperFields("env")
+					}
+					raw = args[i].text
+				}
+				splitArgs, ok := splitEnvString(raw)
+				if !ok {
+					return wrapperFields("env")
+				}
+				return w.envCall(append(splitArgs, args[i+1:]...), redirs, ctx, depth+1)
+			}
+			if t == "-i" || t == "--ignore-environment" || strings.HasPrefix(t, "--unset") ||
+				strings.HasPrefix(t, "--chdir") || strings.ContainsAny(t[1:], "uCP") {
+				ctx.uncertain = true
+			}
+			if takesWrapperValue(t, envOptions) {
+				i++
+				if i < len(args) && (args[i].multi || args[i].brace) {
+					return wrapperFields("env")
+				}
+			}
+		default:
+			return w.callWithContext(args[i:], redirs, ctx, depth+1)
+		}
+	}
+	return nil
+}
+
+func envSplitOption(option string) (text string, separate, ok bool) {
+	if option == "--split-string" {
+		return "", true, true
+	}
+	if s, ok := strings.CutPrefix(option, "--split-string="); ok {
+		return s, false, true
+	}
+	if strings.HasPrefix(option, "--") {
+		return "", false, false
+	}
+	for i := 1; i < len(option); i++ {
+		switch option[i] {
+		case 'u', 'C', 'P':
+			return "", false, false
+		case 'S':
+			return option[i+1:], i+1 == len(option), true
+		}
+	}
+	return "", false, false
+}
+
+// GNU env -S splits one string into argv and prepends those fields to the
+// remaining arguments. It does not interpret shell operators or substitutions.
+func splitEnvString(s string) ([]value, bool) {
+	var args []value
+	var word strings.Builder
+	var quote byte
+	started := false
+	flush := func() {
+		if started {
+			args = append(args, knownValue(word.String()))
+			word.Reset()
+			started = false
+		}
+	}
+	for i := 0; i < len(s); i++ {
+		c := s[i]
+		switch {
+		case quote == 0 && strings.ContainsRune(" \t\n\r\v\f", rune(c)):
+			flush()
+		case quote == 0 && c == '#' && !started:
+			return args, true
+		case c == quote:
+			quote = 0
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote, started = c, true
+		case c == '$' && quote != '\'':
+			// env can interpolate values from its own environment.
+			return nil, false
+		case c == '\\' && i+1 < len(s):
+			next := s[i+1]
+			if quote == '\'' && next != '\\' && next != '\'' {
+				word.WriteByte(c)
+				continue
+			}
+			i++
+			switch next {
+			case '_':
+				if quote == 0 {
+					flush()
+					continue
+				}
+				next = ' '
+			case 'c':
+				flush()
+				return args, quote == 0
+			case 't':
+				next = '\t'
+			case 'n':
+				next = '\n'
+			case 'r':
+				next = '\r'
+			case 'v':
+				next = '\v'
+			case 'f':
+				next = '\f'
+			case '\\', '"', '\'', '#', '$':
+			default:
+				return nil, false
+			}
+			word.WriteByte(next)
+			started = true
+		default:
+			word.WriteByte(c)
+			started = true
+		}
+	}
+	flush()
+	return args, quote == 0
+}

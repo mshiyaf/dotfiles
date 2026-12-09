@@ -9,15 +9,18 @@ import (
 )
 
 // value is what the walker knows about one shell word after expansion.
-// Phase 1 keeps it coarse: a word is either fully known text, or unknown.
 // An unknown word may also be "multi": it can expand to zero or several fields
 // (an unquoted expansion, a glob, a brace, "$@"), so it can carry or hide a push.
 type value struct {
 	text string // the text if known; the literal parts otherwise
 	// prefix is the literal text before the first unknown part (all of it if known).
-	prefix string
-	known  bool
-	multi  bool
+	prefix  string
+	known   bool
+	multi   bool
+	glob    bool
+	pattern string // simple glob pattern, when known
+	brace   bool   // a field from a word that expands into several fields
+	limited bool   // expansion exceeded a bound
 }
 
 func knownValue(s string) value { return value{text: s, prefix: s, known: true} }
@@ -48,7 +51,7 @@ func evalPart(v *value, part syntax.WordPart, quoted bool) {
 		text, glob, single := unescapeUnquoted(p.Value)
 		v.text += text
 		if glob {
-			v.known, v.multi = false, true
+			v.known, v.multi, v.glob = false, true, true
 		} else if single {
 			v.known = false
 		}
@@ -72,6 +75,8 @@ func evalPart(v *value, part syntax.WordPart, quoted bool) {
 		if !quoted {
 			v.multi = true
 		}
+	case *syntax.ExtGlob:
+		v.known, v.multi, v.glob = false, true, true
 	case *syntax.ProcSubst:
 		// Expands to one /dev/fd path.
 		v.known = false
@@ -121,7 +126,7 @@ func unescapeDouble(s string) string {
 }
 
 // unescapeUnquoted removes quoting backslashes from an unquoted literal and
-// reports whether an unescaped glob or brace character makes it a pattern
+// reports whether an unescaped glob character makes it a pattern
 // (glob), or a leading tilde makes it one unknown field (single).
 func unescapeUnquoted(s string) (text string, glob, single bool) {
 	var b strings.Builder
@@ -135,7 +140,9 @@ func unescapeUnquoted(s string) (text string, glob, single bool) {
 			continue
 		}
 		switch c {
-		case '*', '?', '[', '{', '(', '|', '<', '^', '#':
+		case '[':
+			glob = glob || strings.ContainsRune(s[i+1:], ']')
+		case '*', '?', '(', '|', '<', '^', '#':
 			// Glob, brace, zsh glob group, numeric range or extendedglob operator.
 			// '#' only matters at the start of a word (a comment, already removed)
 			// or in zsh extendedglob; both are rare in the positions we check.

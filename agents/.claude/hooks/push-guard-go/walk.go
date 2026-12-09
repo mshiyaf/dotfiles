@@ -2,7 +2,6 @@ package main
 
 import (
 	"fmt"
-	"path"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -69,8 +68,9 @@ func checkString(src string, readings []reading) (f *finding) {
 			f = &finding{Rule: "panic", Detail: fmt.Sprint(r)}
 		}
 	}()
+	in := &inspection{}
 	for _, rd := range readings {
-		if f := parseAndWalk(src, rd.dialect, rd.strict, 0); f != nil {
+		if f := in.parseAndWalk(src, rd.dialect, rd.strict, 0, gitContext{}); f != nil {
 			return f
 		}
 	}
@@ -84,8 +84,9 @@ func checkArgv(argv []string, readings []reading) (f *finding) {
 			f = &finding{Rule: "panic", Detail: fmt.Sprint(r)}
 		}
 	}()
+	in := &inspection{}
 	for _, rd := range readings {
-		w := &walker{dialect: rd.dialect, strict: rd.strict}
+		w := &walker{dialect: rd.dialect, strict: rd.strict, inspection: in}
 		vals := make([]value, len(argv))
 		for i, a := range argv {
 			vals[i] = knownValue(a)
@@ -103,7 +104,7 @@ func checkArgv(argv []string, readings []reading) (f *finding) {
 
 // parseAndWalk parses src in one dialect and walks the tree. A parse error
 // denies only when strict.
-func parseAndWalk(src string, d dialect, strict bool, depth int) *finding {
+func (in *inspection) parseAndWalk(src string, d dialect, strict bool, depth int, base gitContext) *finding {
 	if depth > maxDepth {
 		return &finding{Rule: "depth", Detail: fmt.Sprintf("code nested more than %d levels", maxDepth)}
 	}
@@ -121,14 +122,19 @@ func parseAndWalk(src string, d dialect, strict bool, depth int) *finding {
 	if f := checkHeredocContinuations(src, file); f != nil {
 		return f
 	}
-	w := &walker{dialect: d, strict: strict, depth: depth}
+	constants, cwdChanged := collectConstants(file)
+	w := &walker{dialect: d, strict: strict, depth: depth, constants: constants, cwdChanged: cwdChanged, inspection: in, base: base}
 	return w.stmts(file.Stmts)
 }
 
 type walker struct {
-	dialect dialect
-	strict  bool
-	depth   int
+	dialect    dialect
+	strict     bool
+	depth      int
+	constants  constants
+	cwdChanged bool
+	inspection *inspection
+	base       gitContext
 }
 
 func unsupported(n any) *finding {
@@ -398,70 +404,49 @@ func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect) *findin
 	if f := first(w.assigns(c.Assigns), w.words(c.Args)); f != nil {
 		return f
 	}
-	vals := make([]value, len(c.Args))
-	for i, a := range c.Args {
-		vals[i] = evalWord(a)
-	}
-	return w.call(vals, redirs)
-}
-
-var shells = map[string]dialect{"bash": bash, "sh": bash, "dash": bash, "ksh": bash, "zsh": zsh}
-
-// call decides a simple command from its evaluated words.
-func (w *walker) call(args []value, redirs []*syntax.Redirect) *finding {
-	args, extra, ok := unwrap(args)
-	for _, code := range extra {
-		// env -S splits its string into words and runs them; parse it as code.
-		if f := parseAndWalk(code, w.dialect, w.strict, w.depth+1); f != nil {
+	for _, args := range w.expandWords(c.Args) {
+		if f := w.callWithContext(args, redirs, w.base.withAssignments(c.Assigns), 0); f != nil {
 			return f
 		}
 	}
-	if !ok || len(args) == 0 || !args[0].known {
-		// An unknown command name is not read as git (Phase 2 adds that).
-		return nil
-	}
-	prog := path.Base(strings.TrimPrefix(args[0].text, "="))
-	switch {
-	case prog == "git":
-		return w.git(args[1:], nil, 0)
-	case prog == "git-push":
-		return pushFound("git-push")
-	case prog == "eval":
-		return w.eval(args[1:])
-	}
-	if d, ok := shells[prog]; ok {
-		return w.shell(d, args[1:], redirs)
-	}
 	return nil
 }
+
+var shells = map[string]dialect{"bash": bash, "sh": bash, "dash": bash, "ksh": bash, "zsh": zsh}
 
 func pushFound(how string) *finding {
 	return &finding{Rule: "push", Detail: "this command publishes commits to a remote (" + how + ")"}
 }
 
 // eval joins its arguments with spaces and runs them as code.
-func (w *walker) eval(args []value) *finding {
+func (w *walker) eval(args []value, ctx gitContext) *finding {
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
+		if a.limited {
+			return &finding{Rule: "word-limit", Detail: "eval arguments exceeded the expansion limit"}
+		}
 		if !a.known {
 			// Code with unknown parts is Phase 3 (the mention rule).
 			return nil
 		}
 		parts = append(parts, a.text)
 	}
-	return parseAndWalk(strings.Join(parts, " "), w.dialect, w.strict, w.depth+1)
+	return w.inspection.parseAndWalk(strings.Join(parts, " "), w.dialect, w.strict, w.depth+1, ctx)
 }
 
 // shell handles bash/sh/zsh/...: a -c string, or code on stdin from a heredoc
 // or here-string, is parsed in that shell's dialect. The shell is named, so its
 // own parse errors deny regardless of the outer reading.
-func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect) *finding {
+func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
 	code, hasC, script := shellCommandString(args)
 	if hasC {
+		if code != nil && code.limited {
+			return &finding{Rule: "word-limit", Detail: "shell command exceeded the expansion limit"}
+		}
 		if code == nil || !code.known {
 			return nil
 		}
-		return parseAndWalk(code.text, d, true, w.depth+1)
+		return w.inspection.parseAndWalk(code.text, d, true, w.depth+1, ctx)
 	}
 	if script {
 		return nil
@@ -480,7 +465,7 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect) *find
 		if body == nil || !v.known {
 			continue
 		}
-		if f := parseAndWalk(v.text, d, true, w.depth+1); f != nil {
+		if f := w.inspection.parseAndWalk(v.text, d, true, w.depth+1, ctx); f != nil {
 			return f
 		}
 	}
@@ -536,8 +521,7 @@ func shellCommandString(args []value) (code *value, hasC, script bool) {
 	return nil, false, i < len(args)
 }
 
-// Wrappers whose options are skipped before the real command (Phase 1 basics;
-// Phase 3 adds the full table).
+// Wrappers whose options are skipped before the real command.
 type wrapper struct {
 	short string          // short options that take a value
 	long  map[string]bool // long options that take a value
@@ -557,6 +541,8 @@ var wrappers = map[string]wrapper{
 	"-":         {},
 	"time":      {short: "fo", long: set("format", "output")},
 	"nice":      {short: "n", long: set("adjustment")},
+	"stdbuf":    {short: "ioe", long: set("input", "output", "error")},
+	"xargs":     {short: "aEILnPs", long: set("arg-file", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var", "delimiter")},
 	"timeout":   {short: "sk", long: set("signal", "kill-after"), after: 1},
 }
 
@@ -566,145 +552,6 @@ func set(names ...string) map[string]bool {
 		m[n] = true
 	}
 	return m
-}
-
-// unwrap strips assignments-free wrappers (sudo, env, command, ...). It returns
-// the remaining words, strings to parse as code (env -S), and ok=false when an
-// option word is unknown so the command position cannot be found.
-func unwrap(args []value) ([]value, []string, bool) {
-	var extra []string
-	for n := 0; n < 16 && len(args) > 0; n++ {
-		if !args[0].known {
-			return args, extra, true
-		}
-		prog := path.Base(args[0].text)
-		rest := args[1:]
-		if prog == "env" {
-			var code []string
-			var ok bool
-			args, code, ok = unwrapEnv(rest)
-			extra = append(extra, code...)
-			if !ok {
-				return nil, extra, false
-			}
-			continue
-		}
-		if prog == "command" {
-			for _, a := range rest {
-				if a.known && (a.text == "-v" || a.text == "-V") {
-					return nil, extra, true
-				}
-				if !a.known || !strings.HasPrefix(a.text, "-") {
-					break
-				}
-			}
-		}
-		wr, ok := wrappers[prog]
-		if !ok {
-			return args, extra, true
-		}
-		i, ok := skipOptions(rest, wr.short, wr.long)
-		if !ok {
-			return nil, extra, false
-		}
-		i += wr.after
-		if i > len(rest) {
-			i = len(rest)
-		}
-		args = rest[i:]
-	}
-	return args, extra, true
-}
-
-// skipOptions returns how many leading option words (and their values) to skip.
-func skipOptions(args []value, short string, long map[string]bool) (int, bool) {
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if !a.known {
-			return i, false
-		}
-		t := a.text
-		switch {
-		case t == "--":
-			return i + 1, true
-		case strings.HasPrefix(t, "--"):
-			if !strings.Contains(t, "=") && long[t[2:]] {
-				i += 2
-			} else {
-				i++
-			}
-		case strings.HasPrefix(t, "-") && len(t) > 1:
-			if len(t) > 2 && strings.IndexByte(short, t[1]) >= 0 {
-				i++
-			} else if strings.IndexByte(short, t[len(t)-1]) >= 0 {
-				i += 2
-			} else {
-				i++
-			}
-		default:
-			return i, true
-		}
-	}
-	return min(i, len(args)), true
-}
-
-func unwrapEnv(args []value) ([]value, []string, bool) {
-	var extra []string
-	i := 0
-	for i < len(args) {
-		a := args[i]
-		if !a.known {
-			return nil, extra, false
-		}
-		t := a.text
-		switch {
-		case t == "-S" || t == "--split-string":
-			if i+1 < len(args) {
-				if !args[i+1].known {
-					return nil, extra, false
-				}
-				extra = append(extra, args[i+1].text)
-			}
-			i += 2
-		case strings.HasPrefix(t, "--split-string="):
-			extra = append(extra, strings.SplitN(t, "=", 2)[1])
-			i++
-		case len(t) > 1 && t[0] == '-' && t[1] != '-' && strings.Contains(t[1:], "S"):
-			// A cluster such as -iS: the split string is attached or the next word.
-			if attached := t[strings.Index(t, "S")+1:]; attached != "" {
-				extra = append(extra, attached)
-				i++
-			} else if i+1 < len(args) {
-				if !args[i+1].known {
-					return nil, extra, false
-				}
-				extra = append(extra, args[i+1].text)
-				i += 2
-			} else {
-				i++
-			}
-		case t == "--":
-			return args[i+1:], extra, true
-		case strings.HasPrefix(t, "--"):
-			if !strings.Contains(t, "=") && (t == "--unset" || t == "--chdir") {
-				i += 2
-			} else {
-				i++
-			}
-		case len(t) > 1 && t[0] == '-':
-			if len(t) == 2 && strings.ContainsRune("uCP", rune(t[1])) {
-				i += 2
-			} else {
-				i++
-			}
-		case isAssignment(t):
-			i++
-		default:
-			return args[i:], extra, true
-		}
-	}
-	return nil, extra, true
 }
 
 func isAssignment(t string) bool {
@@ -719,101 +566,4 @@ func isAssignment(t string) bool {
 		}
 	}
 	return name != ""
-}
-
-// Git global options that take the next word as their value.
-var gitValueOpts = set("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
-
-// git decides a git invocation from the words after "git". aliases holds
-// -c alias.NAME=VALUE seen so far; an empty-string value marks an alias whose
-// value is not known.
-func (w *walker) git(args []value, aliases map[string]*string, aliasDepth int) *finding {
-	if aliases == nil {
-		aliases = map[string]*string{}
-	}
-	for i := 0; i < len(args); i++ {
-		a := args[i]
-		if !a.known && !a.multi && strings.HasPrefix(a.prefix, "--") && strings.Contains(a.prefix, "=") {
-			// --git-dir="$d/.git": a long option with its value attached, one field.
-			continue
-		}
-		if !a.known {
-			// An expansion, glob or brace where git expects an option or the
-			// subcommand may be push, or may vanish so a later word is.
-			return &finding{Rule: "git-unknown-subcommand", Detail: "a git option or subcommand that is not plain text"}
-		}
-		t := a.text
-		if !strings.HasPrefix(t, "-") || t == "-" {
-			return w.gitSubcommand(t, args[i+1:], aliases, aliasDepth)
-		}
-		name, val, hasEq := strings.Cut(t, "=")
-		if t == "--exec-path" {
-			// Ambiguous: a flag, or (per older docs) a spaced value. Check both.
-			return first(w.git(args[i+1:], aliases, aliasDepth), w.git(args[min(i+2, len(args)):], aliases, aliasDepth))
-		}
-		if !hasEq && gitValueOpts[t] {
-			if i+1 >= len(args) {
-				return nil
-			}
-			v := args[i+1]
-			if v.multi {
-				// The value may split into several words, one of them push.
-				return &finding{Rule: "git-option-fields", Detail: "a git option value that may split into several words"}
-			}
-			switch {
-			case t == "-c" && strings.HasPrefix(v.text, "alias."):
-				key, aval, _ := strings.Cut(strings.TrimPrefix(v.text, "alias."), "=")
-				if v.known {
-					aliases[key] = &aval
-				} else {
-					aliases[key] = nil
-				}
-			case t == "--config-env" && strings.HasPrefix(v.text, "alias."):
-				key, _, _ := strings.Cut(strings.TrimPrefix(v.text, "alias."), "=")
-				aliases[key] = nil
-			}
-			i++
-			continue
-		}
-		if hasEq && name == "--config-env" && strings.HasPrefix(val, "alias.") {
-			key, _, _ := strings.Cut(strings.TrimPrefix(val, "alias."), "=")
-			aliases[key] = nil
-		}
-	}
-	return nil
-}
-
-var gitPushNames = set("push", "git-push")
-
-func (w *walker) gitSubcommand(sub string, rest []value, aliases map[string]*string, aliasDepth int) *finding {
-	if gitPushNames[sub] {
-		return pushFound("git " + sub)
-	}
-	val, isAlias := aliases[sub]
-	if !isAlias {
-		return nil
-	}
-	if val == nil {
-		return &finding{Rule: "git-alias-unknown", Detail: "a git alias whose value is not known: " + sub}
-	}
-	if aliasDepth >= maxAliasDepth {
-		return &finding{Rule: "git-alias-depth", Detail: "git aliases nested too deep"}
-	}
-	if strings.HasPrefix(*val, "!") {
-		// A shell alias: git runs it with sh -c.
-		return parseAndWalk(strings.TrimPrefix(*val, "!"), bash, true, w.depth+1)
-	}
-	words := strings.Fields(*val)
-	vals := make([]value, 0, len(words)+len(rest))
-	for _, x := range words {
-		vals = append(vals, knownValue(x))
-	}
-	// git does not expand an alias into itself; copy so other readings keep it.
-	inner := make(map[string]*string, len(aliases))
-	for k, v := range aliases {
-		if k != sub {
-			inner[k] = v
-		}
-	}
-	return w.git(append(vals, rest...), inner, aliasDepth+1)
 }

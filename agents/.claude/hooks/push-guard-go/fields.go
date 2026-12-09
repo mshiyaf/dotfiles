@@ -1,0 +1,425 @@
+package main
+
+import (
+	"fmt"
+	"strconv"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+const maxBraceFields = 256
+const maxFieldChoices = 64
+const maxFieldBytes = 128 << 10
+
+type constants map[string][]string
+
+// collectConstants reads literal assignments throughout this parse. A nil
+// entry means that some write to the name could not be resolved.
+func collectConstants(file *syntax.File) (constants, bool) {
+	cwdChanged := false
+	values := constants{}
+	add := func(name string, v value) {
+		old, seen := values[name]
+		if !v.known || seen && old == nil || len(old) >= maxFieldChoices {
+			values[name] = nil
+			return
+		}
+		for _, s := range old {
+			if s == v.text {
+				return
+			}
+		}
+		values[name] = append(old, v.text)
+	}
+	syntax.Walk(file, func(node syntax.Node) bool {
+		switch n := node.(type) {
+		case *syntax.Assign:
+			if n.Name != nil && !n.Naked {
+				v := literalAssignment(n)
+				add(n.Name.Value, v)
+			}
+		case *syntax.WordIter:
+			if n.Name != nil {
+				if len(n.Items) == 0 {
+					add(n.Name.Value, value{})
+				}
+				for _, item := range n.Items {
+					add(n.Name.Value, evalWord(item))
+				}
+			}
+			for _, name := range n.Names {
+				add(name.Value, value{})
+			}
+		case *syntax.DeclClause:
+			for _, a := range n.Args {
+				if a.Naked {
+					v := evalWord(a.Value)
+					if v.known && (strings.Contains(v.text, "n") && strings.HasPrefix(v.text, "-") || n.Variant.Value == "nameref") {
+						// A reference can assign through any other name.
+						add("", value{})
+					}
+				}
+			}
+		case *syntax.CallExpr:
+			if len(n.Args) > 0 {
+				switch evalWord(n.Args[0]).text {
+				case "cd", "pushd", "popd":
+					cwdChanged = true
+				case "read", "printf", "mapfile", "readarray", "getopts", "unset", "eval", "source", ".":
+					// Operands can be dynamic, and several of these have
+					// implicit destinations or can run arbitrary shell code.
+					add("", value{})
+				}
+			}
+		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
+			add("", value{})
+		}
+		return true
+	})
+	return values, cwdChanged
+}
+
+func literalAssignment(a *syntax.Assign) value {
+	if a.Append || a.Array != nil || a.Index != nil {
+		return value{}
+	}
+	v := knownValue("")
+	if a.Value != nil {
+		for i, p := range a.Value.Parts {
+			if lit, ok := p.(*syntax.Lit); ok {
+				s, _, tilde := unescapeUnquoted(lit.Value)
+				if tilde && i == 0 {
+					return value{}
+				}
+				v.text += s
+			} else {
+				evalPart(&v, p, true)
+			}
+		}
+	}
+	v.prefix = v.text
+	return v
+}
+
+// expandWords returns possible argument lists. Each brace expansion contributes
+// all of its fields to the same list. Alternative variable values contribute
+// separate lists so a consumer never skips over a possible command position.
+func (w *walker) expandWords(words []*syntax.Word) [][]value {
+	choices := [][]value{make([]value, 0, len(words))}
+	for i, word := range words {
+		forms := w.wordFields(word)
+		if len(choices)*len(forms) > maxFieldChoices {
+			for j := i; j < len(words); j++ {
+				v := evalWord(words[j])
+				if !v.known {
+					v.limited = true
+				}
+				for k := range choices {
+					choices[k] = append(choices[k], v)
+				}
+			}
+			break
+		}
+		choices = joinFields(choices, forms)
+	}
+	return choices
+}
+
+func joinFields(left, right [][]value) [][]value {
+	if len(right) == 1 {
+		for i := range left {
+			left[i] = append(left[i], right[0]...)
+		}
+		return left
+	}
+	result := make([][]value, 0, len(left)*len(right))
+	for _, l := range left {
+		for _, r := range right {
+			row := make([]value, 0, len(l)+len(r))
+			row = append(row, l...)
+			result = append(result, append(row, r...))
+		}
+	}
+	return result
+}
+
+func (w *walker) wordFields(word *syntax.Word) [][]value {
+	if word.End().Offset()-word.Pos().Offset() > maxFieldBytes {
+		return [][]value{{{multi: true, limited: true}}}
+	}
+	copy := *word
+	syntax.SplitBraces(&copy)
+	forms, ok := braceParts(copy.Parts)
+	if !ok {
+		return [][]value{{{multi: true, limited: true}}}
+	}
+	choices := [][]value{nil}
+	for _, parts := range forms {
+		fields := w.expandParts(parts, false)
+		if len(choices)*len(fields) > maxFieldChoices {
+			return [][]value{{{multi: true, limited: true}}}
+		}
+		if len(forms) > 1 {
+			for _, form := range fields {
+				for i := range form {
+					form[i].brace = true
+				}
+			}
+		}
+		choices = joinFields(choices, fields)
+	}
+	return choices
+}
+
+func braceParts(parts []syntax.WordPart) ([][]syntax.WordPart, bool) {
+	forms := [][]syntax.WordPart{nil}
+	for _, part := range parts {
+		b, ok := part.(*syntax.BraceExp)
+		if !ok {
+			for i := range forms {
+				forms[i] = append(forms[i], part)
+			}
+			continue
+		}
+		var alts [][]syntax.WordPart
+		if b.Sequence {
+			alts = braceSequence(b)
+			if alts == nil {
+				return nil, false
+			}
+		} else {
+			for _, elem := range b.Elems {
+				rows, ok := braceParts(elem.Parts)
+				if !ok || len(alts)+len(rows) > maxBraceFields {
+					return nil, false
+				}
+				alts = append(alts, rows...)
+			}
+		}
+		if len(forms)*len(alts) > maxBraceFields {
+			return nil, false
+		}
+		next := make([][]syntax.WordPart, 0, len(forms)*len(alts))
+		for _, form := range forms {
+			for _, alt := range alts {
+				row := make([]syntax.WordPart, 0, len(form)+len(alt))
+				row = append(row, form...)
+				next = append(next, append(row, alt...))
+			}
+		}
+		forms = next
+	}
+	return forms, true
+}
+
+func braceSequence(b *syntax.BraceExp) [][]syntax.WordPart {
+	if len(b.Elems) < 2 || len(b.Elems) > 3 {
+		return nil
+	}
+	a, z := b.Elems[0].Lit(), b.Elems[1].Lit()
+	start, startErr := strconv.ParseInt(a, 10, 32)
+	end, endErr := strconv.ParseInt(z, 10, 32)
+	alpha := startErr != nil || endErr != nil
+	if alpha {
+		if len(a) != 1 || len(z) != 1 || !asciiLetter(a[0]) || !asciiLetter(z[0]) {
+			return nil
+		}
+		start, end = int64(a[0]), int64(z[0])
+	}
+	step := int64(1)
+	if len(b.Elems) == 3 {
+		n, err := strconv.ParseInt(b.Elems[2].Lit(), 10, 32)
+		if err != nil {
+			return nil
+		}
+		if n != 0 {
+			step = max(n, -n)
+		}
+	}
+	width := 0
+	for _, s := range []string{a, z} {
+		digits := strings.TrimPrefix(s, "-")
+		if len(digits) > 1 && digits[0] == '0' {
+			width = max(len(a), len(z))
+		}
+	}
+	if start > end {
+		step = -step
+	}
+	var rows [][]syntax.WordPart
+	for n := start; (step > 0 && n <= end) || (step < 0 && n >= end); n += step {
+		if len(rows) == maxBraceFields {
+			return nil
+		}
+		s := fmt.Sprintf("%0*d", width, n)
+		if alpha {
+			s = string(rune(n))
+		}
+		rows = append(rows, []syntax.WordPart{&syntax.Lit{Value: s}})
+	}
+	return rows
+}
+
+func asciiLetter(c byte) bool { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 'z' }
+
+type fieldPart struct {
+	value
+	split bool
+}
+
+func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
+	rows, ok := w.fieldParts(parts, quoted)
+	if !ok {
+		return [][]value{{{multi: true, limited: true}}}
+	}
+	result := make([][]value, 0, len(rows))
+	for _, row := range rows {
+		var fields []value
+		var field value
+		haveField := false
+		add := func(v value) {
+			if !haveField {
+				field, haveField = v, true
+				return
+			}
+			if field.known {
+				field.prefix += v.prefix
+			}
+			field.text += v.text
+			field.known = field.known && v.known
+			field.multi = field.multi || v.multi
+			field.limited = field.limited || v.limited
+			field.glob = field.glob || v.glob
+			field.pattern = ""
+		}
+		flush := func() {
+			if haveField {
+				fields = append(fields, field)
+				haveField = false
+			}
+		}
+		for _, part := range row {
+			if !part.split {
+				add(part.value)
+				continue
+			}
+			s := part.text
+			for len(s) > 0 {
+				i := strings.IndexAny(s, " \t\n")
+				if i < 0 {
+					i = len(s)
+				}
+				if i > 0 {
+					v := knownValue(s[:i])
+					if strings.ContainsAny(v.text, "*?[") {
+						v.known, v.multi, v.glob, v.prefix, v.pattern = false, true, true, "", v.text
+					}
+					add(v)
+				}
+				s = s[i:]
+				if len(s) > 0 {
+					flush()
+					s = strings.TrimLeft(s, " \t\n")
+				}
+				if len(fields) > maxBraceFields {
+					return [][]value{{{multi: true, limited: true}}}
+				}
+			}
+		}
+		flush()
+		result = append(result, fields)
+	}
+	return result
+}
+
+func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart, bool) {
+	rows := [][]fieldPart{nil}
+	for _, p := range parts {
+		var alts [][]fieldPart
+		switch p := p.(type) {
+		case *syntax.DblQuoted:
+			var ok bool
+			alts, ok = w.fieldParts(p.Parts, true)
+			if !ok {
+				return nil, false
+			}
+			if len(p.Parts) == 0 {
+				alts = [][]fieldPart{{{value: knownValue("")}}}
+			}
+		case *syntax.ParamExp:
+			if name := simpleParam(p); name != "" {
+				_, changedIFS := w.constants["IFS"]
+				_, unknownWrites := w.constants[""]
+				if !unknownWrites && (quoted || !changedIFS) {
+					for _, s := range w.constants[name] {
+						alts = append(alts, []fieldPart{{value: knownValue(s), split: !quoted}})
+						if !quoted && w.dialect == zsh {
+							alts = append(alts, []fieldPart{{value: knownValue(s)}})
+						}
+					}
+				}
+			}
+		}
+		// Keep the unknown reading beside inferred values. An assignment
+		// elsewhere in the tree may never run or may follow this use.
+		if _, isDoubleQuote := p.(*syntax.DblQuoted); !isDoubleQuote {
+			v := knownValue("")
+			evalPart(&v, p, quoted)
+			if v.known {
+				v.prefix = v.text
+			} else if lit, ok := p.(*syntax.Lit); ok && v.multi {
+				// Keep the fixed part of simple globs. Extended zsh
+				// operators can affect text before the first metacharacter.
+				if !strings.ContainsAny(lit.Value, "#^~(<|") {
+					v.prefix, _ = literalGlobPrefix(lit.Value)
+					if !strings.ContainsRune(lit.Value, '\\') {
+						v.pattern = lit.Value
+					}
+				}
+			}
+			alts = append(alts, []fieldPart{{value: v}})
+		}
+		if len(rows)*len(alts) > maxFieldChoices {
+			return nil, false
+		}
+		if len(alts) == 1 {
+			for i := range rows {
+				rows[i] = append(rows[i], alts[0]...)
+			}
+			continue
+		}
+		var next [][]fieldPart
+		for _, row := range rows {
+			for _, alt := range alts {
+				copy := append([]fieldPart(nil), row...)
+				next = append(next, append(copy, alt...))
+			}
+		}
+		rows = next
+	}
+	return rows, true
+}
+
+func literalGlobPrefix(s string) (string, bool) {
+	for i := 0; i < len(s); i++ {
+		switch s[i] {
+		case '\\':
+			i++
+		case '*', '?', '[':
+			prefix, _, _ := unescapeUnquoted(s[:i])
+			return prefix, true
+		}
+	}
+	return "", false
+}
+
+func simpleParam(p *syntax.ParamExp) string {
+	if p.Param != nil && p.Flags == nil && !p.Excl && !p.Length && !p.Width && !p.IsSet &&
+		p.Split == syntax.OptUnset && p.GlobSubst == syntax.OptUnset && p.RcExpand == syntax.OptUnset &&
+		p.NestedParam == nil && p.Index == nil && len(p.Subscripts) == 0 && len(p.Modifiers) == 0 &&
+		p.Slice == nil && p.Repl == nil && p.Names == 0 && p.Exp == nil {
+		return p.Param.Value
+	}
+	return ""
+}
