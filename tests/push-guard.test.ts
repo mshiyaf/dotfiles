@@ -1201,7 +1201,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
   const run = (toolInput: unknown) => {
     const proc = Bun.spawnSync([hook, "deny"], {
       env: withTestGit(),
-      stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", tool_input: toolInput })),
+      stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", cwd: scratch, tool_input: toolInput })),
     });
     expect(proc.exitCode).toBe(0);
     const out = proc.stdout.toString().trim();
