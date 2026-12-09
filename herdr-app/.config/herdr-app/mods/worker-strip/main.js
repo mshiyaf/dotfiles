@@ -513,9 +513,11 @@ export default class WorkerStrip extends View {
           .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      .children((this.preview?.lines ?? []).slice(-this.lineLimit).map((line) => h_flex().h(16).flex_none().items_center().font_family(monoFont)
-        .child(div().w(20).flex_none().text_color(t.dim).child(String(line.number)))
-        .child(div().min_w(0).whitespace_nowrap().overflow_hidden().text_color(t.muted).child(line.text))));
+      // Bottom-anchored: wrapped rows that overflow clip the oldest lines at the top, never the newest.
+      .child(v_flex().flex_1().min_h(0).overflow_hidden().justify_end()
+        .children((this.preview?.lines ?? []).slice(-this.lineLimit).map((line) => h_flex().min_h(LINE_HEIGHT).flex_none().items_start().font_family(monoFont)
+          .child(div().w(20).flex_none().line_height(LINE_HEIGHT).text_color(t.dim).child(String(line.number)))
+          .child(div().flex_1().min_w(0).whitespace_normal().line_height(LINE_HEIGHT).text_color(t.muted).child(line.text)))));
   }
 
   render(cx) {
