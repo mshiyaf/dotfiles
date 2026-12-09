@@ -60,6 +60,10 @@ func payloadCommands(raw []byte) ([]any, string, error) {
 			}
 		}
 		if len(found) > 0 {
+			if workdir, present := in["workdir"]; present {
+				// An invalid override must not fall back to the session directory.
+				cwd, _ = workdir.(string)
+			}
 			return found, cwd, nil
 		}
 	}

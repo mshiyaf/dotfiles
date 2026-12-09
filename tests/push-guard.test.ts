@@ -1,5 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
@@ -1198,10 +1198,10 @@ describe("Amp legacy push check", () => {
 
 describe("Codex push guard hook (deny under --yolo)", () => {
   const hook = liveHook;
-  const run = (toolInput: unknown) => {
+  const run = (toolInput: unknown, env = withTestGit(), cwd = scratch) => {
     const proc = Bun.spawnSync([hook, "deny"], {
-      env: withTestGit(),
-      stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", cwd: scratch, tool_input: toolInput })),
+      env,
+      stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", cwd, tool_input: toolInput })),
     });
     expect(proc.exitCode).toBe(0);
     const out = proc.stdout.toString().trim();
@@ -1230,6 +1230,28 @@ describe("Codex push guard hook (deny under --yolo)", () => {
 
   test.each([...safeCommands, ...expansionSafeCommands, ...quotedPushText, ...dataPushText])("passes %s", (command) => {
     expect(run({ command })).toBeNull();
+  });
+
+  test.skipIf(!hasGo)("uses the Codex workdir for Git aliases before the session cwd", () => {
+    const f = aliasFixture('/bin/cat aliases');
+    const env = { ...f.env, PATH: `${f.env.PATH}:/usr/bin:/bin` };
+    const safe = mkdtempSync(resolve(scratch, "safe-workdir-"));
+    const publishing = mkdtempSync(resolve(scratch, "publishing-workdir-"));
+    writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
+    writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
+    for (const command of ["git deploy", ["git", "deploy"]]) {
+      expect(run({ command }, env, safe)).toBeNull();
+      expect(run({ command, workdir: publishing }, env, safe)).toBe("deny");
+      expect(run({ command, workdir: safe }, env, publishing)).toBeNull();
+    }
+    const unreadable = mkdtempSync(resolve(scratch, "unreadable-workdir-"));
+    chmodSync(unreadable, 0o111);
+    const invalid: unknown[] = [null, 3, "", ".", resolve(scratch, "missing-workdir"), f.config];
+    if (process.getuid?.() !== 0) invalid.push(unreadable);
+    for (const workdir of invalid) {
+      expect(run({ command: "git deploy", workdir }, env, safe)).toBe("deny");
+      expect(run({ command: "git status", workdir }, env, safe)).toBeNull();
+    }
   });
 
   test("passes argv arrays that are not pushes", () => {
