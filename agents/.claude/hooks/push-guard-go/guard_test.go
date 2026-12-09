@@ -324,6 +324,28 @@ func TestWrapperInputSuppliesArguments(t *testing.T) {
 	}
 }
 
+func TestExpandedGitExecutableLiteralParts(t *testing.T) {
+	for _, cmd := range []string{
+		`${G:-git} push`,
+		`"${G:=git}" push`,
+		`"${G:+/usr/bin/git}" push`,
+		`"$A/git$B" push`,
+		`"$A"/git"$B" push`,
+		`"prefix$A/git$B" push`,
+		`"${A}g${B}t${C}" push`,
+	} {
+		expectRule(t, cmd, "both", "push")
+	}
+	for _, cmd := range []string{
+		`$DOCKER push img`,
+		`"$HOME/bin/tool" push`,
+		`"$A/docker$B" push`,
+		`${G:-docker} push`,
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

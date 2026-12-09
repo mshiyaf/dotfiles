@@ -74,8 +74,21 @@ func (a value) couldName(name string) bool {
 	if i := strings.LastIndexByte(a.suffix, '/'); i >= 0 && !a.multi {
 		return a.suffix[i+1:] == name
 	}
-	if a.prefix == "" && !a.glob {
-		return !strings.HasSuffix(a.suffix, "/") && path.Base(a.suffix) == name
+	if !a.glob && (a.prefix == "" || strings.LastIndexByte(a.text, '/') >= len(a.prefix)) {
+		if a.text == "" || !a.multi && !strings.HasSuffix(name, a.suffix) {
+			return false
+		}
+		// The literal text after the last slash must fit inside the
+		// basename, with unknown parts able to fill the gaps.
+		tail := a.text[strings.LastIndexByte(a.text, '/')+1:]
+		for i := 0; i < len(tail); i++ {
+			at := strings.IndexByte(name, tail[i])
+			if at < 0 {
+				return false
+			}
+			name = name[at+1:]
+		}
+		return true
 	}
 	// Go's path matcher does not implement shell character classes or
 	// shell bracket negation. Use the literal prefix for those patterns.
