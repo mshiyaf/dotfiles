@@ -254,10 +254,21 @@ function previewEnd(lines, agent) {
   return lines.length;
 }
 
+const MAX_INDENT = 4;
+const RIGHT_ALIGNED_INDENT = 12;
+
+// Right-aligned screen lines carry long space runs that would wrap into blank rows.
+function squeezeSpaces(line) {
+  const indent = /^ */.exec(line)[0].length;
+  const lead = indent > RIGHT_ALIGNED_INDENT ? "" : " ".repeat(Math.min(indent, MAX_INDENT));
+  return lead + line.slice(indent).trimEnd().replace(/ {3,}/g, "  ");
+}
+
 export function previewLines(text, agent, limit = PREVIEW_LINES) {
   const lines = stripAnsi(text).trimEnd().split("\n")
     .filter((line) => line.trim() && !/^\s*\[hc\] (?:incomplete|only its screen)\b/.test(line));
   return lines.slice(0, previewEnd(lines, agent)).slice(-limit)
+    .map(squeezeSpaces).filter(Boolean)
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 

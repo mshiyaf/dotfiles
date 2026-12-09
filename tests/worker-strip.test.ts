@@ -516,6 +516,24 @@ describe("worker preview", () => {
     expect(preview.lines.map(({ text }) => text)).toEqual([history, ...output].slice(-6));
   });
 
+  test("squeezes Codex right-aligned warning padding and long space runs", () => {
+    const warning = "⚠ weekly limit: 16% left · resets at 1:30 PM on 10 Dec · /status";
+    const screen = [
+      "• Working (3m 12s • esc to interrupt)",
+      "",
+      " ".repeat(135) + warning + "   ",
+      "› Improve documentation in @filename",
+      "  gpt-6.2 high · Context 17% used",
+      "  ? for shortcuts",
+    ].join("\n");
+    expect(strip.previewLines(screen, "codex").map(({ text }) => text)).toEqual([
+      "• Working (3m 12s • esc to interrupt)",
+      warning,
+    ]);
+    expect(strip.previewLines("      deep   indent\nname     value  ").map(({ text }) => text))
+      .toEqual(["    deep  indent", "name  value"]);
+  });
+
   test("recognizes the ASCII input prompt below a rule", () => {
     const screen = "Worker output\n────────────────────\n> Ask your question...\nA keyboard hint";
     expect(strip.previewLines(screen)).toEqual([{ number: 1, text: "Worker output" }]);
