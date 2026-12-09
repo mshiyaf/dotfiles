@@ -105,11 +105,11 @@ func shellBuiltin(words []*syntax.Word) (string, []*syntax.Word) {
 			for i, word := range words {
 				args[i] = evalWord(word)
 			}
-			i, f := wrapperCommand(name.text, wrappers[name.text], args)
+			invocation, f := wrapperCommand(name.text, wrappers[name.text], args)
 			if f != nil {
 				return "", nil
 			}
-			words = words[i:]
+			words = words[invocation.pos:]
 		default:
 			return name.text, words
 		}

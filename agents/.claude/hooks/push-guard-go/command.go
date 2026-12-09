@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -129,66 +130,170 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return w.shell(d, args, redirs, ctx)
 	}
 	if wr, ok := wrappers[prog]; ok {
-		i, f := wrapperCommand(prog, wr, args)
+		invocation, f := wrapperCommand(prog, wr, args)
 		if f != nil {
 			return f
 		}
 		if prog == "sudo" || prog == "doas" {
 			ctx.uncertain = true // user, environment or cwd can change
 		}
-		return w.callWithContext(args[i:], redirs, ctx, depth+1)
+		if invocation.code != nil {
+			return w.wrapperCode([]value{*invocation.code}, ctx)
+		}
+		child := args[invocation.pos:]
+		switch prog {
+		case "flock":
+			if len(child) == 2 && child[0].known && (child[0].text == "-c" || child[0].text == "--command") {
+				return w.wrapperCode(child[1:], ctx)
+			}
+		case "watch":
+			if !invocation.exec {
+				return w.wrapperCode(child, ctx)
+			}
+		case "parallel":
+			// Parallel's inputs are separate from its shell command template.
+			// Jobs may run in another directory or on another host.
+			for i, arg := range child {
+				if arg.known && parallelInputs[arg.text] {
+					child = child[:i]
+					break
+				}
+			}
+			ctx.shellChanged = true
+			return w.wrapperCode(child, ctx)
+		}
+		return w.callWithContext(child, redirs, ctx, depth+1)
 	}
 	return nil
 }
 
 var findExec = set("-exec", "-execdir", "-ok", "-okdir")
 
-func wrapperCommand(prog string, wr wrapper, args []value) (int, *finding) {
+var parallelInputs = set(":::", ":::+", "::::", "::::+")
+
+type wrapperInvocation struct {
+	pos  int
+	code *value
+	exec bool
+}
+
+func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *finding) {
+	in := wrapperInvocation{}
 	i := 0
+	var scriptFile, endOptions bool
 	for i < len(args) {
 		a := args[i]
 		if !a.known && (a.prefix == "" || strings.HasPrefix(a.prefix, "-")) {
-			return 0, wrapperFields(prog)
+			return in, wrapperFields(prog)
 		}
 		if !a.known || !strings.HasPrefix(a.text, "-") || a.text == "-" {
+			if prog == "script" && !scriptFile {
+				if a.multi || a.brace {
+					return in, wrapperFields(prog)
+				}
+				scriptFile = true
+				i++
+				continue
+			}
 			break
 		}
 		switch {
 		case a.text == "--":
+			endOptions = true
 			i++
 			goto positional
 		case prog == "command" && (a.text == "-v" || a.text == "-V"):
-			return len(args), nil
+			in.pos = len(args)
+			return in, nil
 		}
-		if takesWrapperValue(a.text, wr) {
-			if i+1 < len(args) && (args[i+1].multi || args[i+1].brace) {
-				return 0, wrapperFields(prog)
+		name, attachedText, attached := wrapperValueOption(a.text, wr)
+		if prog == "watch" && watchExec(a.text, name) {
+			in.exec = true
+		}
+		if name != "" {
+			v := knownValue(attachedText)
+			if !attached {
+				i++
+				if i == len(args) {
+					break
+				}
+				v = args[i]
+				if v.multi || v.brace {
+					return in, wrapperFields(prog)
+				}
 			}
-			i++
+			if (prog == "script" || prog == "flock") && (name == "c" || name == "command") {
+				in.code = &v
+			}
 		}
 		i++
 	}
 
 positional:
-	end := min(i+wr.after, len(args))
-	for j := i; j < end; j++ {
-		if args[j].multi || args[j].brace {
-			return 0, wrapperFields(prog)
+	after := wr.after
+	if prog == "chrt" && i < len(args) {
+		// Some policies accept a command with the priority omitted.
+		if _, err := strconv.Atoi(args[i].text); err == nil || !args[i].known {
+			after = 1
 		}
 	}
-	return min(end, len(args)), nil
+	in.pos = min(i+after, len(args))
+	for _, a := range args[i:in.pos] {
+		if a.multi || a.brace {
+			return in, wrapperFields(prog)
+		}
+	}
+	if prog == "script" && !endOptions {
+		in.pos = len(args)
+	}
+	return in, nil
+}
+
+func wrapperValueOption(option string, wr wrapper) (name, arg string, attached bool) {
+	if long, ok := strings.CutPrefix(option, "--"); ok {
+		name, arg, attached := strings.Cut(long, "=")
+		if wr.long[name] {
+			return name, arg, attached
+		}
+	} else {
+		for i := 1; i < len(option); i++ {
+			if strings.IndexByte(wr.short, option[i]) >= 0 {
+				return option[i : i+1], option[i+1:], i+1 < len(option)
+			}
+		}
+	}
+	return "", "", false
 }
 
 func takesWrapperValue(option string, wr wrapper) bool {
-	if long, ok := strings.CutPrefix(option, "--"); ok {
-		return wr.long[long]
+	name, _, attached := wrapperValueOption(option, wr)
+	return name != "" && !attached
+}
+
+func watchExec(option, valueOption string) bool {
+	if strings.HasPrefix(option, "--") {
+		return option == "--exec"
 	}
-	for i := 1; i < len(option); i++ {
-		if strings.IndexByte(wr.short, option[i]) >= 0 {
-			return i == len(option)-1
+	flags := option
+	if valueOption != "" {
+		flags, _, _ = strings.Cut(option, valueOption)
+	}
+	return strings.ContainsRune(flags, 'x')
+}
+
+func (w *walker) wrapperCode(args []value, ctx gitContext) *finding {
+	parts := make([]string, 0, len(args))
+	for _, a := range args {
+		if a.limited {
+			return &finding{Rule: "word-limit", Detail: "wrapper command exceeded the expansion limit"}
+		}
+		if a.known {
+			parts = append(parts, a.text)
+		} else {
+			parts = append(parts, a.prefix+`"$__push_guard_unknown"`+a.suffix)
 		}
 	}
-	return false
+	return w.inspection.parseAndWalk(strings.Join(parts, " "), bash, true, w.depth+1, ctx)
 }
 
 func wrapperFields(name string) *finding {

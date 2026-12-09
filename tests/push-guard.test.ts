@@ -662,6 +662,43 @@ describe("Go reading alone", () => {
     expect(run(command)).toBeNull();
   });
 
+  test.skipIf(!hasGo).each([
+    "ionice git push",
+    "ionice -tc2 --classdata 5 git push",
+    "chrt --other 0 git push",
+    "chrt -o git push",
+    "taskset -c 0 git push",
+    "flock --timeout 1 lock git push",
+    "flock lock -c 'git push'",
+    "flock --command='git push' lock",
+    "watch --interval 1 git push",
+    "watch -xn1 git push",
+    "watch -n 1 'git push'",
+    "watch 'git push' \"$remote\"",
+    "parallel -j2 --workdir repo git push ::: origin",
+    "parallel --arg-file jobs 'git push'",
+    "script -q -c 'git push' /dev/null",
+    "script --log-out /dev/null --command='git push'",
+    "script -- git push",
+  ])("denies the additional wrapper %p in the Go reading and union", (command) => {
+    expect(run(command, "both")?.permissionDecision).toBe("deny");
+    expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
+  });
+
+  test.skipIf(!hasGo).each([
+    "ionice -c2 git status",
+    "chrt -o git status",
+    "taskset --cpu-list 0 git status",
+    "flock --conflict-exit-code 4 lock -c 'git log'",
+    "watch --interval 1 'git log --grep=push'",
+    "watch -xn1 echo 'ok; git push'",
+    "parallel --jobs 2 --arg-file 'git push' git status",
+    "script --log-out 'git push' -qc 'git status'",
+    "script -q -c 'echo git push' /dev/null",
+  ])("allows the additional wrapper %p when the child does not publish", (command) => {
+    expect(run(command, "both")).toBeNull();
+  });
+
   test.skipIf(!hasGo)("names the rule when it denies", () => {
     expect(run("git @(push)", "bash").permissionDecisionReason).toContain("git-unknown-subcommand");
   });

@@ -541,7 +541,7 @@ func shellCommandString(args []value) (code *value, hasC, script bool) {
 type wrapper struct {
 	short string          // short options that take a value
 	long  map[string]bool // long options that take a value
-	after int             // positional words to skip after the options (timeout's duration)
+	after int             // wrapper operands before the child command
 }
 
 var wrappers = map[string]wrapper{
@@ -560,6 +560,21 @@ var wrappers = map[string]wrapper{
 	"stdbuf":    {short: "ioe", long: set("input", "output", "error")},
 	"xargs":     {short: "aEILnPs", long: set("arg-file", "eof", "replace", "max-lines", "max-args", "max-procs", "max-chars", "process-slot-var", "delimiter")},
 	"timeout":   {short: "sk", long: set("signal", "kill-after"), after: 1},
+	"ionice":    {short: "cnpPu", long: set("class", "classdata", "pid", "pgid", "uid")},
+	"chrt":      {short: "TPD", long: set("sched-runtime", "sched-period", "sched-deadline")},
+	"taskset":   {after: 1},
+	"flock":     {short: "wEc", long: set("timeout", "wait", "conflict-exit-code", "command", "start", "length"), after: 1},
+	"watch":     {short: "nqs", long: set("interval", "equexit", "shotsdir")},
+	"script":    {short: "cIOBTmEo", long: set("command", "log-in", "log-out", "log-io", "log-timing", "logging-format", "echo", "output-limit")},
+	"parallel": {short: "aCdEHIjJLnNPsSW", long: set(
+		"arg-file", "argfile", "arg-sep", "argsep", "arg-file-sep", "argfilesep",
+		"jobs", "max-procs", "maxprocs", "sshlogin", "sshloginfile", "slf", "ssh",
+		"workdir", "work-dir", "wd", "env", "profile", "id", "nice", "retries",
+		"timeout", "delay", "ssh-delay", "halt", "halt-on-error", "limit",
+		"joblog", "results", "tmpdir", "rpl", "replace", "delimiter", "col-sep", "colsep",
+		"header", "tagstring", "tag-string", "max-args", "max-replace-args",
+		"block", "block-size", "recstart", "recend", "filter", "group-by",
+	)},
 }
 
 func set(names ...string) map[string]bool {
