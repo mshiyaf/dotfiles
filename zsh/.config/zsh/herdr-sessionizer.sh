@@ -292,14 +292,19 @@ ensure_repo_local() {
 }
 
 select_project_owner() {
-    local login orgs header="enter select owner · esc cancel"
+    local login orgs="" notice="" header="enter select owner · esc cancel"
 
-    if ! login=$(gh api user --jq .login 2>/dev/null) || [[ -z "$login" ]] \
-        || ! orgs=$(gh api user/orgs --paginate --jq '.[].login' 2>/dev/null); then
+    if ! login=$(gh api user --jq .login 2>/dev/null) || [[ -z "$login" ]]; then
         login=$(git config --get github.user 2>/dev/null) || login=""
         login="${login:-mshiyaf}"
+        notice="GitHub login unavailable (offline or signed out)."
+    elif ! orgs=$(gh api user/orgs --paginate --jq '.[].login' 2>/dev/null); then
         orgs=""
-        header+=$'\n'"${c_dim}GitHub owner list unavailable (offline or signed out). Using $login.${c_reset}"
+        notice="GitHub organization list unavailable."
+    fi
+
+    if [[ -n "$notice" ]]; then
+        header+=$'\n'"${c_dim}$notice Using $login.${c_reset}"
     fi
 
     fzf --height=100% --reverse --border --ansi --no-sort --no-multi --no-select-1 \
@@ -422,7 +427,15 @@ else
 fi
 
 if [[ "$new_project" == 1 ]]; then
-    selected=$(prepare_new_project "$project_query")
+    selected=$(prepare_new_project "$project_query") || {
+        status=$?
+        if [[ "${1:-}" != "--new" ]]; then
+            printf '\nPress any key to close. ' >&2
+            IFS= read -r -s -n 1 || true
+            printf '\n' >&2
+        fi
+        exit "$status"
+    }
 fi
 
 [[ -z "$selected" ]] && exit 0

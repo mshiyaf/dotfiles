@@ -36,16 +36,27 @@ printf '%s\n' "$*" >> "$HOME/gh-calls"
 case "$1 $2" in
   "api user") printf '%s\n' my-login ;;
   "api user/orgs") printf '%s\n' org-one org-two ;;
+  "repo clone") mkdir -p "$4" ;;
   *) exit 1 ;;
 esac`);
   fake("fzf", String.raw`
 if [[ " $* " == *" --print-query "* ]]; then
   cat >/dev/null
   printf '%s\n' "$@" > "$HOME/picker-args"
-  [[ " $* " == *"ctrl-n:transform["*"print(ctrl-n)+accept"* ]] || exit 1
-  printf '%s\n' "$TEST_PICKER_QUERY" ctrl-n
+  case "$TEST_PICKER_KEY" in
+    ctrl-n) [[ " $* " == *"ctrl-n:transform["*"print(ctrl-n)+accept"* ]] || exit 1 ;;
+    force-github) [[ " $* " == *"ctrl-g:print(force-github)+accept"* ]] || exit 1 ;;
+    *) exit 1 ;;
+  esac
+  printf '%s\n' "$TEST_PICKER_QUERY" "$TEST_PICKER_KEY"
   [[ -n "$TEST_PICKER_SELECTION" ]] || exit 1
   printf '%s\n' "$TEST_PICKER_SELECTION"
+  exit 0
+fi
+
+if [[ " $* " == *" --prompt=gh > "* ]]; then
+  printf '%s\n' "$@" > "$HOME/github-args"
+  printf '%s\n' "$TEST_GITHUB_REPO"
   exit 0
 fi
 
@@ -73,8 +84,8 @@ case "$1 $2" in
   *) exit 1 ;;
 esac`);
 
-  function run(args: string[], env: Record<string, string> = {}) {
-    const result = Bun.spawnSync([script, ...args], {
+  function options(env: Record<string, string>) {
+    return {
       cwd: home,
       env: {
         HOME: home,
@@ -85,13 +96,19 @@ esac`);
         TEST_GUI_SPACES: '{"spaces":[]}',
         TEST_GH_FAILURE: "",
         TEST_OWNER_SELECTION: "default",
+        TEST_PICKER_KEY: "ctrl-n",
         TEST_PICKER_QUERY: "",
         TEST_PICKER_SELECTION: "",
+        TEST_GITHUB_REPO: "",
         ...env,
       },
-      stdout: "pipe",
-      stderr: "pipe",
-    });
+      stdout: "pipe" as const,
+      stderr: "pipe" as const,
+    };
+  }
+
+  function run(args: string[], env: Record<string, string> = {}) {
+    const result = Bun.spawnSync([script, ...args], options(env));
     return {
       exitCode: result.exitCode,
       stderr: result.stderr.toString(),
@@ -100,7 +117,7 @@ esac`);
     };
   }
 
-  return { home, projects, run };
+  return { home, projects, options, run };
 }
 
 test("--new owner/name initializes a local repo and opens its GUI space", () => {
@@ -162,6 +179,7 @@ test.each(["..", "a/b/c", "-x", "a b", ".hidden", "../valid", "/valid", "valid/"
 
     expect(result.exitCode).toBe(1);
     expect(result.stderr).toMatch(/invalid project (name|owner)/i);
+    expect(result.stderr).not.toContain("Press any key to close.");
     expect(existsSync(env.projects)).toBe(false);
     expect(result.herdrCalls).toEqual([]);
   },
@@ -182,7 +200,7 @@ test("--new name offers the GitHub login first and only lists its orgs", () => {
 test.each([
   { failure: "user", configuredLogin: "local-login", expected: "local-login" },
   { failure: "user", configuredLogin: "", expected: "mshiyaf" },
-  { failure: "user/orgs", configuredLogin: "local-login", expected: "local-login" },
+  { failure: "user/orgs", configuredLogin: "local-login", expected: "my-login" },
 ])("--new uses $expected when GitHub $failure fails", ({ failure, configuredLogin, expected }) => {
   const env = fixture();
   if (configuredLogin) {
@@ -231,6 +249,60 @@ test("ctrl-n with owner/name skips the owner picker even with no matching row", 
   expect(existsSync(join(target, ".git"))).toBe(true);
   expect(existsSync(join(env.home, "owner-choices"))).toBe(false);
   expect(result.herdrCalls).toEqual([["do", "space.new", "--name", "typed-project", "--folder", target]]);
+});
+
+test("ctrl-n keeps an invalid name visible until a key is pressed", async () => {
+  const env = fixture();
+  const child = Bun.spawn([script], {
+    ...env.options({ TEST_PICKER_QUERY: ".hidden" }),
+    stdin: "pipe",
+  });
+
+  try {
+    const reader = child.stderr.getReader();
+    const decoder = new TextDecoder();
+    let error = "";
+    while (!error.includes("Press any key to close.")) {
+      const chunk = await reader.read();
+      if (chunk.done) break;
+      error += decoder.decode(chunk.value, { stream: true });
+    }
+
+    expect(error).toContain("Invalid project name .hidden");
+    expect(error).toContain("Press any key to close.");
+    const exitedBeforeKeypress = await Promise.race([
+      child.exited.then(() => true),
+      Bun.sleep(50).then(() => false),
+    ]);
+    expect(exitedBeforeKeypress).toBe(false);
+    child.stdin.write("x");
+    await child.stdin.flush();
+
+    expect(await child.exited).toBe(1);
+    expect(existsSync(env.projects)).toBe(false);
+    expect(readFileSync(join(env.home, "herdr-calls"), "utf8")).toBe("");
+  } finally {
+    child.kill();
+    await child.exited;
+  }
+});
+
+test("ctrl-g sends the typed query to GitHub search even with a highlighted local project", () => {
+  const env = fixture();
+  const existing = join(env.projects, "other", "searchable-local");
+  const target = join(env.projects, "org-one", "searchable");
+  mkdirSync(existing, { recursive: true });
+  const result = env.run([], {
+    TEST_PICKER_KEY: "force-github",
+    TEST_PICKER_QUERY: "searchable",
+    TEST_PICKER_SELECTION: existing,
+    TEST_GITHUB_REPO: "org-one/searchable",
+  });
+
+  expect(result.exitCode).toBe(0);
+  expect(readFileSync(join(env.home, "github-args"), "utf8")).toContain("--query\nsearchable\n");
+  expect(readFileSync(join(env.home, "gh-calls"), "utf8")).toBe(`repo clone org-one/searchable ${target}\n`);
+  expect(result.herdrCalls).toEqual([["do", "space.new", "--name", "searchable", "--folder", target]]);
 });
 
 test("ctrl-n with an empty query leaves the highlighted project alone", () => {
