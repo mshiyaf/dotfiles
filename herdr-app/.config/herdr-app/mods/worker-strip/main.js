@@ -7,6 +7,9 @@ const POLL_INTERVAL = 3000;
 const WORKTREE_TTL = 10_000;
 const PREVIEW_LINES = 6;
 const LINE_HEIGHT = 16;
+const PREVIEW_PADDING = 14;
+const LINE_NUMBER_WIDTH = 20;
+const MONO_CHAR_WIDTH = 7.2; // Approximate the advance at the strip's 12 px font size.
 // Height the strip spends on the top rule, the tab row and the header row.
 const CHROME_HEIGHT = 51;
 const HEIGHT_KEY = "height";
@@ -14,7 +17,7 @@ const HEIGHT_KEY = "height";
 const COMPACT_HEIGHT = 32;
 const PREVIEW_HEIGHT = 150;
 
-// How many preview lines fit in a strip of this height; unknown height shows the default count.
+// How many preview rows fit in a strip of this height; unknown height shows the default count.
 export function previewCapacity(height) {
   if (!Number.isFinite(height)) return PREVIEW_LINES;
   return Math.max(1, Math.floor((height - CHROME_HEIGHT) / LINE_HEIGHT));
@@ -272,6 +275,30 @@ export function previewLines(text, agent, limit = PREVIEW_LINES) {
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 
+export function previewRows(lines, width, height) {
+  const columns = Number.isFinite(width)
+    ? Math.max(1, Math.floor((width - 2 * PREVIEW_PADDING - LINE_NUMBER_WIDTH) / MONO_CHAR_WIDTH))
+    : 80;
+  const rows = [];
+  for (const { number, text } of lines) {
+    const characters = [...text];
+    let start = 0;
+    while (start < characters.length) {
+      let end = Math.min(start + columns, characters.length);
+      if (end < characters.length) {
+        const lastThird = end - Math.floor(columns / 3);
+        // Include a space immediately after a full row so the whole word fits.
+        const space = characters.slice(lastThird, end + 1).lastIndexOf(" ");
+        if (space !== -1) end = lastThird + space;
+      }
+      rows.push({ number: start === 0 ? number : null, text: characters.slice(start, end).join("") });
+      start = end;
+      while (characters[start] === " ") start++;
+    }
+  }
+  return rows.slice(-previewCapacity(height));
+}
+
 export async function loadPreview(exec, address, agent, limit = PREVIEW_LINES) {
   const errors = [];
   // Read more than we show, so blank screen lines can be dropped and enough real ones remain.
@@ -304,6 +331,7 @@ export default class WorkerStrip extends View {
     this.workerRequest = null;
     this.stripHasWorkers = null;
     this.height = null;
+    this.width = null;
     this.lineLimit = PREVIEW_LINES;
     this.userHeight = readStoredHeight();
     this.timer = null;
@@ -370,15 +398,19 @@ export default class WorkerStrip extends View {
     storeHeight(height);
   }
 
-  sized(height, cx) {
+  sized({ width, height }, cx) {
+    const widthChanged = width !== this.width;
+    this.width = width;
     this.height = height;
     this.rememberHeight(height);
     const limit = previewCapacity(height);
-    if (limit === this.lineLimit) return;
-    this.lineLimit = limit;
-    this.previewRequest = null;
-    this.refreshPreview(cx);
-    cx.notify();
+    const limitChanged = limit !== this.lineLimit;
+    if (limitChanged) {
+      this.lineLimit = limit;
+      this.previewRequest = null;
+      this.refreshPreview(cx);
+    }
+    if (widthChanged || limitChanged) cx.notify();
   }
 
   refreshWorkers(cx) {
@@ -517,18 +549,18 @@ export default class WorkerStrip extends View {
     const previewNote = !this.preview ? "Loading…"
       : this.preview.error ? "Could not read worker preview"
       : this.preview.lines.length === 0 ? "No preview yet" : null;
-    return v_flex().px(14).pt(4).min_h(0).overflow_hidden()
-      .child(h_flex().h(17).gap(8).justify_between().text_size(11.5)
+    const rows = previewRows(this.preview?.lines ?? [], this.width, this.height);
+    return v_flex().flex_1().px(PREVIEW_PADDING).pt(4).min_h(0).overflow_hidden()
+      .child(h_flex().h(17).flex_none().gap(8).justify_between().text_size(11.5)
         .child(div().min_w(0).truncate().text_color(t.dim).child(header))
         .when(this.workerError, (el) => el.child(div().max_w("50%").truncate().text_color(t.blocked)
           .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      // Bottom-anchored: wrapped rows that overflow clip the oldest lines at the top, never the newest.
-      .child(v_flex().flex_1().min_h(0).overflow_hidden().justify_end()
-        .children((this.preview?.lines ?? []).slice(-this.lineLimit).map((line) => h_flex().min_h(LINE_HEIGHT).flex_none().items_start().font_family(monoFont)
-          .child(div().w(20).flex_none().line_height(LINE_HEIGHT).text_color(t.dim).child(String(line.number)))
-          .child(div().flex_1().min_w(0).whitespace_normal().line_height(LINE_HEIGHT).text_color(t.muted).child(line.text)))));
+      .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
+        .font_family(monoFont).whitespace_nowrap().line_height(LINE_HEIGHT)
+        .child(div().w(LINE_NUMBER_WIDTH).flex_none().text_color(t.dim).child(number === null ? "" : String(number)))
+        .child(div().flex_1().min_w(0).overflow_hidden().text_color(t.muted).child(text))));
   }
 
   render(cx) {
@@ -551,7 +583,7 @@ export default class WorkerStrip extends View {
     const t = theme();
     const root = v_flex().id("worker-strip").size_full().min_h(0).min_w(0).bg(t.background).text_size(12)
       .track_focus(this.handle)
-      .on_size_change((size, cx) => this.sized(size.height, cx))
+      .on_size_change((size, cx) => this.sized(size, cx))
       .on_mouse_down("left", (_event, cx) => {
         this.handle.focus();
         cx.notify();
