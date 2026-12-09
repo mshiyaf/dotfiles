@@ -766,22 +766,33 @@ describe("push-guard.sh arguments", () => {
   test.each([[["ask", "--dialect", "zsh"]], [["ask", "--dialect=bash"]], [["deny", "--dialect", "both"]], [["ask"]], [[]]])(
     "accepts %p",
     (args) => {
-      expect(run(args, "ls")).toBeNull();
-      expect(run(args, "git push")?.permissionDecision).toBe(args[0] ?? "ask");
+      for (const hook of [liveHook, hooksLayout("args-ok-no-go")]) {
+        expect(run(args, "ls", hook)).toBeNull();
+        expect(run(args, "git push", hook)?.permissionDecision).toBe(args[0] ?? "ask");
+      }
     },
   );
 
-  // The binary checks the arguments after the first; anything unknown denies.
-  test.skipIf(!hasGo).each([
+  // Anything unknown after the first argument denies: the binary checks them,
+  // and so does the Python-alone fallback (U2), so --go-only never skips Python.
+  test.each([
     [["deny", "--dialect", "zsh", "ask"]],
     [["ask", "deny"]],
     [["ask", "--bogus"]],
     [["ask", "--dialect"]],
     [["ask", "--dialect", "fish"]],
     [["ask", "--dialect=", "zsh"]],
+    [["ask", "--dialect="]],
+    [["ask", "--go-only"]],
+    [["deny", "--dialect", "zsh", "--go-only"]],
   ])("denies with %p", (args) => {
-    expect(run(args, "git push")?.permissionDecision).toBe("deny");
-    expect(run(args, "ls")?.permissionDecision).toBe("deny");
+    for (const hook of hasGo ? [liveHook, hooksLayout("args-bad-no-go")] : [hooksLayout("args-bad-no-go")]) {
+      for (const command of ["ls", "git push"]) {
+        const decision = run(args, command, hook);
+        expect(decision?.permissionDecision).toBe("deny");
+        expect(decision?.permissionDecisionReason).toContain("unknown arguments");
+      }
+    }
   });
 
   // Q7: the first argument must be exactly ask or deny; anything else, empty

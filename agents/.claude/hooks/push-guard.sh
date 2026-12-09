@@ -20,8 +20,8 @@
 # or a path that cannot be looked up (any error but ENOENT), denies. Without
 # readlink the real path is unknown: Python alone, as the old wrapper, unless a
 # push-guard-go is beside the invoked script, which denies.
-# The first argument must be exactly ask or deny (none means ask); anything else
-# denies. The other arguments are checked by the binary.
+# The first argument must be exactly ask or deny (none means ask), the others
+# only --dialect bash|zsh|both; anything else denies, with or without the binary.
 # Known limit: the path lookups here run before the binary's time budget, so a
 # hung filesystem (a stalled automount) can stall the hook until the agent's own
 # timeout (Pi: 5 s), as the old wrapper's python3 lookup could.
@@ -33,13 +33,34 @@ fail() {
 	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"%s","permissionDecisionReason":"push guard: could not check this command (%s) - stopping to stay safe"}}\n' "$decision" "$1"
 	exit 0
 }
-case "$decision" in
-ask | deny) ;;
-*)
+bad_args() {
 	decision=deny
 	fail "unknown arguments"
-	;;
+}
+case "$decision" in
+ask | deny) ;;
+*) bad_args ;;
 esac
+# The other arguments: only --dialect bash|zsh|both (or --dialect=...), as the
+# binary accepts. Checked here too, so the Python-alone fallback denies what the
+# binary would (a test-only --go-only included).
+i=2
+while [ "$i" -le "$#" ]; do
+	case ${!i} in
+	--dialect)
+		i=$((i + 1))
+		[ "$i" -le "$#" ] || bad_args
+		dialect=${!i}
+		;;
+	--dialect=*) dialect=${!i#--dialect=} ;;
+	*) bad_args ;;
+	esac
+	case $dialect in
+	bash | zsh | both) ;;
+	*) bad_args ;;
+	esac
+	i=$((i + 1))
+done
 
 helper="${BASH_SOURCE[0]%/*}/push-guard.py"
 
