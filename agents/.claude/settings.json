@@ -1,5 +1,4 @@
 {
-  "model": "opus",
   "permissions": {
     "allow": [
       "Bash(git status*)",
@@ -17,6 +16,7 @@
       "Bash(git push*)"
     ]
   },
+  "model": "opus",
   "hooks": {
     "PreToolUse": [
       {
@@ -72,6 +72,7 @@
   "effortLevel": "high",
   "tui": "fullscreen",
   "skipDangerousModePermissionPrompt": true,
+  "theme": "auto",
   "agentPushNotifEnabled": true,
   "autoMode": {
     "soft_deny": [
@@ -102,6 +103,5 @@
       "**Primary use of Claude Code**: software development (Go, TypeScript and Flutter projects) and this dotfiles setup",
       "**Org-specific CLIs**: hc, herdr, ai-usage, agy, commandcode, mise (routine tooling, not verified org infra)"
     ]
-  },
-  "theme": "auto"
+  }
 }
