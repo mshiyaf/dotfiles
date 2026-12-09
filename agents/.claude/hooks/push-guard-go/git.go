@@ -302,8 +302,11 @@ func splitGitAlias(s string) ([]value, bool) {
 	return fields, quote == 0
 }
 
-// Built-in commands cannot be replaced by git aliases. Keep external commands
-// out of this table unless the guard analyzes them explicitly.
+// These external commands have distinct subcommands. Keep them separate from
+// built-ins so an explicit alias of the same name is still inspected.
+var knownExternalGitCommands = set("lfs", "subtree", "svn", "flow")
+
+// Built-in commands cannot be replaced by Git aliases.
 var knownGitCommands = set(strings.Fields(`
 	add am annotate apply archive backfill bisect blame branch bugreport bundle
 	cat-file check-attr check-ignore check-mailmap check-ref-format checkout

@@ -629,6 +629,28 @@ describe("Go reading alone", () => {
     expect(existsSync(f.calls)).toBe(false);
   });
 
+  test.skipIf(!hasGo)("recognizes known external Git commands after shell context changes", () => {
+    const f = aliasFixture("exit 93");
+    for (const command of [
+      "cd repo && git lfs ls-files",
+      "read GIT_DIR; git subtree split",
+      "source repo-env; git svn info",
+      "cd repo && git flow version",
+      "git lfs ls-files",
+    ]) {
+      expect(run(command, "both", f.env)).toBeNull();
+    }
+    for (const command of [
+      "cd repo && git lfs push",
+      "read GIT_DIR; git subtree push",
+      "source repo-env; git svn dcommit",
+      "cd repo && git -c alias.lfs=push lfs ls-files",
+    ]) {
+      expect(run(command, "both", f.env)?.permissionDecisionReason).toContain("publishes");
+    }
+    expect(existsSync(f.calls)).toBe(false);
+  });
+
   const pythonOnly = hooksLayout("q6-python-only");
   test.each(additionalPushCommands)("records the Python reading for Q6 spelling %p", (command) => {
     expect(runHook(pythonOnly, command)).toBeNull();

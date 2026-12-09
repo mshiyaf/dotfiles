@@ -437,17 +437,24 @@ Implemented on `feat/push-guard-go-p2`.
 - The Go walker builds candidate argv lists from the AST, including ordered brace fields and whitespace splitting of known unquoted values.
   It tracks simple literal assignments, declarations and literal loop values across the command text.
   The unknown reading remains alongside inferred values because shell assignments can be conditional.
+  An unresolved array or positional expansion can supply an executable.
+  Literal parameter alternatives and pathname fragments also supply evidence of a Git executable.
   Globs in bash and literal zsh glob syntax produce unknown fields, with simple glob patterns checked against possible executable names.
   The analysis bounds a brace expansion at 256 fields and explores up to 64 combinations of variable values.
 - Git global options come from an arity table.
   A possible value-taking option, including the spaced interpretation of `--exec-path`, is checked with and without consuming the next field.
-  Wrapper checks cover words that can split in option or duration positions, `env -S` prepends its split fields to the remaining argv, and the walker inspects the command supplied to `find -exec` and `xargs`.
+  Wrapper checks cover words that can split in option or duration positions, and `env -S` prepends its split fields to the remaining argv.
+  The walker inspects commands supplied to `find -exec`, and checks appended arguments for `xargs` and `parallel` from simple literal pipelines and inline Parallel jobs.
+  Input it cannot resolve contributes unknown arguments.
 - Git alias resolution handles literal `-c alias.X=...`, `GIT_CONFIG_COUNT`/key/value entries, and `GIT_CONFIG_PARAMETERS` in Git precedence order.
   It follows at most five alias levels and parses `!` aliases as bash code.
   The read-only lookup uses the system Git with `--no-pager` and NUL-delimited output.
   The guard passes literal repository selectors in order and caches each lookup for the current hook invocation.
   Each lookup has a 120 ms deadline and a 64 KiB output cap, with a shared 350 ms lookup budget.
-  Dynamic repository or config selection that the guard cannot resolve leads to a denial when the Git subcommand could be an alias.
+  The lookup uses the command's `tool_input.workdir` when supplied, then the payload `cwd` when absent.
+  An indirect executable or a trap that runs code can invalidate the repository context, so unresolved aliases deny after such a command.
+  For the recognized external Git commands `lfs`, `subtree`, `svn` and `flow`, alias inspection covers explicit configuration and the Q6 publishing forms still deny.
+  An `eval` argument that remains unknown can supply shell code and denies.
 - The Go reading denies all six Q6 spellings, the Phase 2 regression cases, and every `deepPushCommands` entry.
   The Python-only test allows all six Q6 spellings, and the combined hook asks for all six.
   The alias tests substitute a Git fixture on PATH and isolate HOME and global config.

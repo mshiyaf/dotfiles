@@ -64,6 +64,9 @@ func (w *walker) resolveAlias(ctx gitContext, sub string) (string, bool, bool) {
 	if entry, found := lastAlias(entries, sub); found {
 		return entry.command, true, entry.hasValue
 	}
+	if knownExternalGitCommands[sub] {
+		return "", false, true
+	}
 	if ctx.shellChanged {
 		return "", false, false
 	}
