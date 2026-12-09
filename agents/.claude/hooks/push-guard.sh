@@ -26,6 +26,10 @@
 # Known limit: the path lookups here run before the binary's time budget, so a
 # hung filesystem (a stalled automount) can stall the hook until the agent's own
 # timeout (Pi: 5 s), as the old wrapper's python3 lookup could.
+# Trust: the guard trusts its own folder, as push-guard.py always has. The ELF
+# check and the exec open the binary separately, and any ELF file there (even
+# /usr/bin/true, which allows everything) is run; anything that can write there
+# can already edit push-guard.py or the hook settings.
 # One stowed copy (~/.claude/hooks/) serves Claude, Codex and Pi.
 set -u
 
