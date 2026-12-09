@@ -5,8 +5,7 @@ import { checking, exec, focused, layout, nextCommand, panes, run, settings, the
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
 const WORKTREE_TTL = 10_000;
-const PREVIEW_LINES = 6;
-const EXTRA_PREVIEW_ROWS = 4;
+const PREVIEW_ROWS = 80;
 const LINE_HEIGHT = 16;
 const PREVIEW_PADDING = 14;
 const LINE_NUMBER_WIDTH = 20;
@@ -15,17 +14,6 @@ const HEIGHT_KEY = "height";
 // Keep the compact size in step with the initial strip size in the Workspace layout.
 const COMPACT_HEIGHT = 32;
 const PREVIEW_HEIGHT = 150;
-
-// Count complete rows in the measured area below the header.
-export function previewCapacity(height) {
-  if (!Number.isFinite(height)) return PREVIEW_LINES;
-  return Math.max(0, Math.floor(height / LINE_HEIGHT));
-}
-
-function previewRowLimit(height) {
-  const capacity = previewCapacity(height);
-  return capacity > 0 ? capacity + EXTRA_PREVIEW_ROWS : 0;
-}
 
 function readStoredHeight() {
   try {
@@ -273,7 +261,7 @@ function compactPreviewLine(line) {
     .replace(/[─━┄┅┈┉╌╍═╴╶╸╺╼╾]{9,}/g, (rule) => rule.slice(0, 8));
 }
 
-export function previewLines(text, agent, limit = PREVIEW_LINES) {
+export function previewLines(text, agent, limit = PREVIEW_ROWS) {
   const lines = stripAnsi(text).trimEnd().split("\n")
     .filter((line) => line.trim() && !/^\s*\[hc\] (?:incomplete|only its screen)\b/.test(line));
   return lines.slice(0, previewEnd(lines, agent)).slice(-limit)
@@ -281,9 +269,7 @@ export function previewLines(text, agent, limit = PREVIEW_LINES) {
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 
-export function previewRows(lines, width, height) {
-  const limit = previewRowLimit(height);
-  if (limit === 0) return [];
+export function previewRows(lines, width) {
   const columns = Number.isFinite(width)
     ? Math.max(1, Math.floor((width - LINE_NUMBER_WIDTH) / MONO_CHAR_WIDTH))
     : 80;
@@ -304,10 +290,10 @@ export function previewRows(lines, width, height) {
       while (characters[start] === " ") start++;
     }
   }
-  return rows.slice(-limit);
+  return rows.slice(-PREVIEW_ROWS);
 }
 
-export async function loadPreview(exec, address, agent, limit = PREVIEW_LINES) {
+export async function loadPreview(exec, address, agent, limit = PREVIEW_ROWS) {
   const errors = [];
   // Read more than we show, so blank screen lines can be dropped and enough real ones remain.
   const output = await commandOutput(exec, errors, "hc", ["read", address, "--lines", String(limit * 2)]);
@@ -338,9 +324,7 @@ export default class WorkerStrip extends View {
     this.workerError = false;
     this.workerRequest = null;
     this.stripHasWorkers = null;
-    this.previewHeight = 0;
     this.previewWidth = null;
-    this.lineLimit = PREVIEW_LINES + EXTRA_PREVIEW_ROWS;
     this.userHeight = readStoredHeight();
     this.timer = null;
     this.selected = null;
@@ -406,23 +390,12 @@ export default class WorkerStrip extends View {
     storeHeight(height);
   }
 
-  previewSized(size, cx) {
-    // The size callback reports window pixels. Row styles use units before app zoom.
-    const zoom = settings()?.zoom ?? 1;
-    const width = size.width / zoom;
-    const height = size.height / zoom;
-    const rowLimit = previewRowLimit(height);
-    const rowsChanged = width !== this.previewWidth || rowLimit !== previewRowLimit(this.previewHeight);
-    this.previewWidth = width;
-    this.previewHeight = height;
-
-    const limit = Math.max(1, rowLimit);
-    if (limit !== this.lineLimit) {
-      this.lineLimit = limit;
-      this.previewRequest = null;
-      this.refreshPreview(cx);
-    }
-    if (rowsChanged) cx.notify();
+  previewSized({ width }, cx) {
+    // Convert the measured window width to the units used by row styles.
+    const previewWidth = width / (settings()?.zoom ?? 1);
+    if (previewWidth === this.previewWidth) return;
+    this.previewWidth = previewWidth;
+    cx.notify();
   }
 
   refreshWorkers(cx) {
@@ -466,7 +439,7 @@ export default class WorkerStrip extends View {
     cx.spawn(async (cx) => {
       try {
         if (!isCurrent()) return;
-        const preview = await loadPreview(exec, address, agent, this.lineLimit);
+        const preview = await loadPreview(exec, address, agent);
         if (!isCurrent()) return;
         this.preview = preview;
         cx.notify();
@@ -561,7 +534,7 @@ export default class WorkerStrip extends View {
     const previewNote = !this.preview ? "Loading…"
       : this.preview.error ? "Could not read worker preview"
       : this.preview.lines.length === 0 ? "No preview yet" : null;
-    const rows = previewRows(this.preview?.lines ?? [], this.previewWidth, this.previewHeight);
+    const rows = previewRows(this.preview?.lines ?? [], this.previewWidth);
     return v_flex().flex_1().px(PREVIEW_PADDING).pt(4).min_h(0).overflow_hidden()
       .child(h_flex().h(17).flex_none().gap(8).justify_between().text_size(11.5)
         .child(div().min_w(0).truncate().text_color(t.dim).child(header))

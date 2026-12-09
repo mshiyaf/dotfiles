@@ -157,15 +157,6 @@ test("makes the strip draggable against the terminals", () => {
   expect(terminalArea?.children?.find(({ id }) => id === "strip")).toMatchObject({ min: 32, max: 480 });
 });
 
-test("fits only whole rows in the measured preview area", () => {
-  expect(strip.previewCapacity(15.9)).toBe(0);
-  expect(strip.previewCapacity(16)).toBe(1);
-  expect(strip.previewCapacity(95.9)).toBe(5);
-  expect(strip.previewCapacity(96)).toBe(6);
-  expect(strip.previewCapacity(256)).toBe(16);
-  expect(strip.previewCapacity(undefined)).toBe(6);
-});
-
 test("reads enough terminal output for the requested preview lines", async () => {
   const screen = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
   expect(strip.previewLines(screen, undefined, 3).map(({ text }) => text)).toEqual(["line 28", "line 29", "line 30"]);
@@ -173,8 +164,15 @@ test("reads enough terminal output for the requested preview lines", async () =>
   const { lines } = await strip.loadPreview(exec, "t2", undefined, 10);
   expect(exec.mock.calls[0][1]).toEqual(["read", "t2", "--lines", "20"]);
   expect(lines).toHaveLength(10);
-  await strip.loadPreview(exec, "t2");
-  expect(exec.mock.calls[1][1]).toEqual(["read", "t2", "--lines", "12"]);
+});
+
+test("reads 160 lines by default and keeps up to 80 nonblank terminal lines", async () => {
+  const output = Array.from({ length: 90 }, (_, i) => `line ${i + 1}`);
+  const screen = output.map((line, i) => i % 3 === 0 ? "\n" + line : line).join("\n");
+  const exec = mock(async () => ok(screen));
+  const { lines } = await strip.loadPreview(exec, "t2");
+  expect(exec.mock.calls[0][1]).toEqual(["read", "t2", "--lines", "160"]);
+  expect(lines.map(({ text }) => text)).toEqual(output.slice(-80));
 });
 
 describe("preview rows", () => {
@@ -183,83 +181,72 @@ describe("preview rows", () => {
 
   test("keeps a short line in one numbered row", () => {
     const lines = [{ number: 3, text: "short" }];
-    expect(strip.previewRows(lines, width, 150)).toEqual(lines);
+    expect(strip.previewRows(lines, width)).toEqual(lines);
   });
 
   test("wraps at a space in the last third and numbers only the first row", () => {
-    expect(strip.previewRows([{ number: 3, text: "alpha go beta gamma" }], width, 150)).toEqual([
+    expect(strip.previewRows([{ number: 3, text: "alpha go beta gamma" }], width)).toEqual([
       { number: 3, text: "alpha go" },
       { number: null, text: "beta gamma" },
     ]);
   });
 
   test("hard-breaks a long line without spaces or with only an early space", () => {
-    expect(strip.previewRows([{ number: 3, text: "abcdefghijkl" }], width, 150)).toEqual([
+    expect(strip.previewRows([{ number: 3, text: "abcdefghijkl" }], width)).toEqual([
       { number: 3, text: "abcdefghij" },
       { number: null, text: "kl" },
     ]);
-    expect(strip.previewRows([{ number: 4, text: "hi abcdefghi" }], width, 150)).toEqual([
+    expect(strip.previewRows([{ number: 4, text: "hi abcdefghi" }], width)).toEqual([
       { number: 4, text: "hi abcdefg" },
       { number: null, text: "hi" },
     ]);
   });
 
-  test("keeps four extra older rows after wrapping to fill the clipped preview", () => {
-    const older = Array.from({ length: 6 }, (_, index) => ({ number: index + 1, text: "older" }));
+  test("keeps the newest 80 rows after wrapping", () => {
+    const older = Array.from({ length: 78 }, (_, index) => ({ number: index + 1, text: "older" }));
     const lines = [
       ...older,
-      { number: 7, text: "alpha go beta gamma" },
-      { number: 8, text: "newest" },
+      { number: 79, text: "alpha go beta gamma" },
+      { number: 80, text: "newest" },
     ];
-    expect(strip.previewRows(lines, width, 47.9)).toEqual([
-      ...older.slice(-3),
-      { number: 7, text: "alpha go" },
+    expect(strip.previewRows(lines, width)).toEqual([
+      ...older.slice(1),
+      { number: 79, text: "alpha go" },
       { number: null, text: "beta gamma" },
-      { number: 8, text: "newest" },
+      { number: 80, text: "newest" },
     ]);
   });
 
-  test("hides the rows when even the newest cannot fit completely", () => {
-    expect(strip.previewRows([{ number: 1, text: "newest" }], width, 15.9)).toEqual([]);
-  });
-
   test("uses a conservative text width for wrapping", () => {
-    expect(strip.previewRows([{ number: 1, text: "abcdefghij" }], width - 1, 32)).toEqual([
+    expect(strip.previewRows([{ number: 1, text: "abcdefghij" }], width - 1)).toEqual([
       { number: 1, text: "abcdefghi" },
       { number: null, text: "j" },
     ]);
   });
 });
 
-test("rewraps when the preview area widens and reads more when another row fits", () => {
+test("rewraps on width changes without refreshing the terminal read", () => {
   const view = new strip.default();
   const refreshPreview = mock(() => {});
   const notify = mock(() => {});
-  Object.assign(view, { refreshPreview, lineLimit: 10, previewWidth: 120, previewHeight: 96 });
-  view.previewSized({ width: 120, height: 96 }, { notify });
-  expect(notify).not.toHaveBeenCalled();
-  view.previewSized({ width: 200, height: 96 }, { notify });
+  Object.assign(view, { refreshPreview, previewWidth: 120 });
+  const widerSize = { width: 200, height: 96 };
+  view.previewSized(widerSize, { notify });
   expect(view.previewWidth).toBe(200);
   expect(notify).toHaveBeenCalledTimes(1);
+  const tallerSize = { ...widerSize, height: 256 };
+  view.previewSized(tallerSize, { notify });
+  expect(notify).toHaveBeenCalledTimes(1);
   expect(refreshPreview).not.toHaveBeenCalled();
-  view.previewSized({ width: 200, height: 256 }, { notify });
-  expect(view.lineLimit).toBe(20);
-  expect(refreshPreview).toHaveBeenCalledTimes(1);
-  view.previewSized({ width: 200, height: 261 }, { notify });
-  expect(refreshPreview).toHaveBeenCalledTimes(1);
-  expect(notify).toHaveBeenCalledTimes(2);
 });
 
-test("converts the preview area's measured size to layout units at non-default zoom", async () => {
+test("converts measured preview width to layout units at non-default zoom", async () => {
   const herdr = await import("herdr");
   const settings = spyOn(herdr, "settings").mockReturnValue({ zoom: 1.5 });
   try {
     const view = new strip.default();
-    Object.assign(view, { refreshPreview() {}, lineLimit: 6, previewHeight: 0 });
-    view.previewSized({ width: 147, height: 72 }, { notify() {} });
+    view.previewSized({ width: 147 }, { notify() {} });
     expect(view.previewWidth).toBe(98);
-    expect(view.previewHeight).toBe(48);
-    expect(view.lineLimit).toBe(7);
   } finally {
     settings.mockRestore();
   }
@@ -420,7 +407,7 @@ describe("worker preview", () => {
     expect(strip.workerPlace("C:\\Users\\me\\.herdr\\worktrees\\worktrees\\ui-check\\src")).toBe("wt/ui-check");
   });
 
-  test("strips control sequences and numbers the last six lines, keeping a prompt intact", async () => {
+  test("strips control sequences and numbers preview lines, keeping a prompt intact", async () => {
     const text = "discarded\r\n\x1b[32mWorking\x1b[0m\r\n\r\n" +
       "\x1b]8;;https://example.test\x1b\\Docs\x1b]8;;\x07\r\n" +
       "\x1bPmetadata\x1b\\Do you trust the contents of this project?\r\n" +
@@ -435,8 +422,7 @@ describe("worker preview", () => {
       { number: 5, text: "  ❯ Yes, I trust this folder" },
       { number: 6, text: "  No, exit" },
     ] });
-    // Twelve lines are read so that six remain after blank ones are dropped.
-    expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "12"], { timeout: 2500 });
+    expect(exec).toHaveBeenCalledWith("hc", ["read", "remote/t4", "--lines", "160"], { timeout: 2500 });
   });
 
   test("keeps the last progress update and strips stray terminal controls", () => {
@@ -512,7 +498,7 @@ describe("worker preview", () => {
     },
   ])("shows $name output above the last input box", async ({ earlier, output, footer }) => {
     const screen = [...earlier, ...output, "", ...footer].join("\n");
-    expect(await strip.loadPreview(async () => ok(screen), "t2")).toEqual({
+    expect(await strip.loadPreview(async () => ok(screen), "t2", undefined, output.length)).toEqual({
       error: false,
       lines: output.map((text, index) => ({ number: index + 1, text })),
     });
@@ -591,7 +577,7 @@ describe("worker preview", () => {
     const history = "› Check whether the strip opens";
     const read = async () => ok([history, "", ...output].join("\n"));
     const preview = await strip.loadPreview(read, "t2", "codex");
-    expect(preview.lines.map(({ text }) => text)).toEqual([history, ...output].slice(-6));
+    expect(preview.lines.map(({ text }) => text)).toEqual([history, ...output]);
   });
 
   test("squeezes Codex right-aligned warning padding and long space runs", () => {
@@ -625,7 +611,7 @@ describe("worker preview", () => {
       "═".repeat(8) + " heading " + "━".repeat(8),
       "┌" + "┄╍".repeat(4) + "┐",
     ]);
-    expect(strip.previewRows(lines, 260, 64)).toEqual(lines);
+    expect(strip.previewRows(lines, 260)).toEqual(lines);
   });
 
   test("recognizes the ASCII input prompt below a rule", () => {
