@@ -25,33 +25,33 @@ import (
 var shellToolName = regexp.MustCompile(`(?i)bash|shell|exec|command|terminal`)
 var commandFields = []string{"command", "cmd", "argv", "script", "shell_command"}
 
-// payloadCommands returns the command values to check, nil to pass, or an
-// error when a shell tool payload has no recognised command (fail closed).
-// It mirrors payload_commands in push-guard.py.
-func payloadCommands(raw []byte) ([]any, error) {
+// payloadCommands returns the command values to check and their working
+// directory. A shell tool payload without a recognised command is an error.
+func payloadCommands(raw []byte) ([]any, string, error) {
 	// encoding/json would replace invalid UTF-8 with U+FFFD and read on; the
 	// payload must be read exactly as sent or not at all.
 	if bytes.IndexByte(raw, 0) >= 0 {
-		return nil, fmt.Errorf("NUL byte in the payload")
+		return nil, "", fmt.Errorf("NUL byte in the payload")
 	}
 	if !utf8.Valid(raw) {
-		return nil, fmt.Errorf("invalid UTF-8 in the payload")
+		return nil, "", fmt.Errorf("invalid UTF-8 in the payload")
 	}
 	var payload any
 	if err := json.Unmarshal(raw, &payload); err != nil {
-		return nil, fmt.Errorf("bad JSON")
+		return nil, "", fmt.Errorf("bad JSON")
 	}
 	obj, ok := payload.(map[string]any)
 	if !ok {
-		return nil, fmt.Errorf("payload is not an object")
+		return nil, "", fmt.Errorf("payload is not an object")
 	}
+	cwd, _ := obj["cwd"].(string)
 	name, _ := obj["tool_name"].(string)
 	if obj["tool_name"] != nil && name == "" {
 		name = fmt.Sprint(obj["tool_name"])
 	}
 	switch in := obj["tool_input"].(type) {
 	case string:
-		return []any{in}, nil
+		return []any{in}, cwd, nil
 	case map[string]any:
 		var found []any
 		for _, f := range commandFields {
@@ -60,26 +60,27 @@ func payloadCommands(raw []byte) ([]any, error) {
 			}
 		}
 		if len(found) > 0 {
-			return found, nil
+			return found, cwd, nil
 		}
 	}
 	if name != "" && !shellToolName.MatchString(name) {
-		return nil, nil
+		return nil, cwd, nil
 	}
-	return nil, fmt.Errorf("shell tool payload without a recognised command field")
+	return nil, "", fmt.Errorf("shell tool payload without a recognised command field")
 }
 
 // decide checks every command value. It returns the shown command and the
 // finding, or a nil finding to allow.
 func decide(raw []byte, readings []reading) (string, *finding) {
-	commands, err := payloadCommands(raw)
+	commands, cwd, err := payloadCommands(raw)
 	if err != nil {
 		return "", &finding{Rule: "bad-payload", Detail: err.Error()}
 	}
+	in := &inspection{cwd: cwd}
 	for _, c := range commands {
 		switch v := c.(type) {
 		case string:
-			if f := checkString(v, readings); f != nil {
+			if f := in.checkString(v, readings); f != nil {
 				return v, f
 			}
 		case []any:
@@ -91,7 +92,7 @@ func decide(raw []byte, readings []reading) (string, *finding) {
 				}
 				argv[i] = s
 			}
-			if f := checkArgv(argv, readings); f != nil {
+			if f := in.checkArgv(argv, readings); f != nil {
 				return strings.Join(argv, " "), f
 			}
 		default:

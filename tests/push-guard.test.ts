@@ -373,7 +373,7 @@ function aliasFixture(script: string) {
 
 function runHook(script: string, command: string, env: Record<string, string> = {}) {
   const proc = Bun.spawnSync([resolve(repo, script)], {
-    stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
+    stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: scratch, tool_input: { command } })),
     env: withTestGit({ ...process.env, ...env }),
   });
   expect(proc.exitCode).toBe(0);
@@ -467,11 +467,11 @@ describe("Claude Code push guard hook", () => {
 const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "echo a # don't", "echo $'a\\'b'"];
 
 describe("Go reading alone", () => {
-  const run = (command: string, dialect = "zsh", env = withTestGit()) => {
+  const run = (command: string | string[], dialect = "zsh", env = withTestGit(), cwd: string | null = scratch) => {
     const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
       env,
       timeout: 4_500,
-      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", tool_input: { command } })),
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: cwd ?? undefined, tool_input: { command } })),
     });
     expect(proc.exitCode).toBe(0);
     const out = proc.stdout.toString();
@@ -511,6 +511,33 @@ describe("Go reading alone", () => {
     expect(run("git deliver", "both", f.env)?.permissionDecision).toBe("deny");
     writeFileSync(f.config, "alias.deliver\nstatus\0");
     expect(run("git deliver", "both", f.env)).toBeNull();
+  });
+
+  test.skipIf(!hasGo)("resolves disk aliases from the payload cwd for strings and argv", () => {
+    const f = aliasFixture('/bin/cat aliases');
+    const safe = mkdtempSync(resolve(scratch, "safe-cwd-"));
+    const publishing = mkdtempSync(resolve(scratch, "publishing-cwd-"));
+    writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
+    writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
+    for (const command of ["git deploy", ["git", "deploy"], ["git deploy"]]) {
+      expect(run(command, "both", f.env, safe)).toBeNull();
+      expect(run(command, "both", f.env, publishing)?.permissionDecisionReason).toContain("publishes");
+      expect(run(command, "both", f.env, safe)).toBeNull();
+    }
+  });
+
+  test.skipIf(!hasGo)("fails closed before lookup when the payload cwd cannot be used", () => {
+    const f = aliasFixture('/bin/cat "$GIT_CONFIG_GLOBAL"');
+    writeFileSync(f.config, "alias.deploy\nstatus\0");
+    const inaccessible = mkdtempSync(resolve(scratch, "unreadable-cwd-"));
+    Bun.spawnSync(["chmod", "111", inaccessible]);
+    const invalid = [null, "", ".", resolve(scratch, "missing"), f.config];
+    if (process.getuid?.() !== 0) invalid.push(inaccessible);
+    for (const cwd of invalid) {
+      expect(run("git deploy", "both", f.env, cwd)?.permissionDecisionReason).toContain("git-alias-unknown");
+      expect(run("git status", "both", f.env, cwd)).toBeNull();
+    }
+    expect(existsSync(f.calls)).toBe(false);
   });
 
   test.skipIf(!hasGo)("passes literal repository selectors to the read-only alias lookup", () => {

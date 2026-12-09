@@ -6,6 +6,7 @@ import (
 	"errors"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"strconv"
 	"strings"
 	"syscall"
@@ -19,6 +20,7 @@ const (
 )
 
 type inspection struct {
+	cwd      string
 	reads    map[string]aliasRead
 	deadline time.Time
 }
@@ -214,7 +216,7 @@ func (in *inspection) readAliases(selectors []string) aliasRead {
 	if perRead := time.Now().Add(aliasTimeout); perRead.Before(deadline) {
 		deadline = perRead
 	}
-	result := readGitAliases(selectors, deadline)
+	result := readGitAliases(in.cwd, selectors, deadline)
 	in.reads[key] = result
 	return result
 }
@@ -223,13 +225,22 @@ func (in *inspection) readAliases(selectors []string) aliasRead {
 // the system Git and feeds it a fixed, read-only command with no pager.
 var aliasGitPath = "/usr/bin/git"
 
-func readGitAliases(selectors []string, deadline time.Time) aliasRead {
+func readGitAliases(cwd string, selectors []string, deadline time.Time) aliasRead {
+	if !filepath.IsAbs(cwd) {
+		return aliasRead{}
+	}
+	fd, err := syscall.Open(cwd, syscall.O_RDONLY|syscall.O_DIRECTORY|syscall.O_CLOEXEC, 0)
+	if err != nil {
+		return aliasRead{}
+	}
+	_ = syscall.Close(fd)
 	ctx, cancel := context.WithDeadline(context.Background(), deadline)
 	defer cancel()
 	args := []string{"--no-pager"}
 	args = append(args, selectors...)
 	args = append(args, "config", "--null", "--get-regexp", `^alias\.`)
 	cmd := exec.CommandContext(ctx, aliasGitPath, args...)
+	cmd.Dir = cwd
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	cmd.Cancel = func() error {
 		return syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
@@ -239,14 +250,14 @@ func readGitAliases(selectors []string, deadline time.Time) aliasRead {
 		key, _, _ := strings.Cut(entry, "=")
 		// GIT_CONFIG only affects the config subcommand. Trace output can
 		// write to an inherited path and is irrelevant to the queried data.
-		if key != "GIT_CONFIG" && !configParameterVar(key) && !strings.HasPrefix(key, "GIT_TRACE") {
+		if key != "GIT_CONFIG" && key != "PWD" && !configParameterVar(key) && !strings.HasPrefix(key, "GIT_TRACE") {
 			cmd.Env = append(cmd.Env, entry)
 		}
 	}
-	cmd.Env = append(cmd.Env, "LC_ALL=C")
+	cmd.Env = append(cmd.Env, "LC_ALL=C", "PWD="+cwd)
 	stdout, stderr := &aliasBuffer{}, &aliasBuffer{}
 	cmd.Stdout, cmd.Stderr = stdout, stderr
-	err := cmd.Run()
+	err = cmd.Run()
 	if ctx.Err() != nil || stderr.buf.Len() != 0 || stdout.overflow || stderr.overflow {
 		return aliasRead{}
 	}

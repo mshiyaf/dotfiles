@@ -18,7 +18,7 @@ func check(t *testing.T, cmd, dialectName string) *finding {
 	if err != nil {
 		t.Fatal(err)
 	}
-	return checkString(cmd, readings)
+	return (&inspection{cwd: t.TempDir()}).checkString(cmd, readings)
 }
 
 func expectRule(t *testing.T, cmd, dialectName, rule string) {
@@ -329,12 +329,12 @@ func TestUnknownNodeDenies(t *testing.T) {
 func TestArgvPayload(t *testing.T) {
 	r, _ := readingsFor("both")
 	for _, argv := range [][]string{{"git", "push"}, {"git", "-C", "/tmp/r", "push", "origin"}, {"bash", "-lc", "git -C d push origin main"}, {"sh", "-c", "eval 'git push'"}, {"env", "-i", "git", "-c", "k=v", "push"}, {"git push"}} {
-		if f := checkArgv(argv, r); f == nil || f.Rule != "push" {
+		if f := (&inspection{}).checkArgv(argv, r); f == nil || f.Rule != "push" {
 			t.Errorf("%q: want push, got %v", argv, f)
 		}
 	}
 	for _, argv := range [][]string{{"git", "stash", "push"}, {"bash", "-lc", "git status"}} {
-		if f := checkArgv(argv, r); f != nil {
+		if f := (&inspection{}).checkArgv(argv, r); f != nil {
 			t.Errorf("%q: want allow, got %s", argv, f)
 		}
 	}

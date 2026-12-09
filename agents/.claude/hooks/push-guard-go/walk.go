@@ -62,13 +62,12 @@ func readingsFor(name string) ([]reading, error) {
 }
 
 // checkString decides a command string under every reading.
-func checkString(src string, readings []reading) (f *finding) {
+func (in *inspection) checkString(src string, readings []reading) (f *finding) {
 	defer func() {
 		if r := recover(); r != nil {
 			f = &finding{Rule: "panic", Detail: fmt.Sprint(r)}
 		}
 	}()
-	in := &inspection{}
 	for _, rd := range readings {
 		if f := in.parseAndWalk(src, rd.dialect, rd.strict, 0, gitContext{}); f != nil {
 			return f
@@ -78,13 +77,12 @@ func checkString(src string, readings []reading) (f *finding) {
 }
 
 // checkArgv decides a command given as an argv array (already split).
-func checkArgv(argv []string, readings []reading) (f *finding) {
+func (in *inspection) checkArgv(argv []string, readings []reading) (f *finding) {
 	defer func() {
 		if r := recover(); r != nil {
 			f = &finding{Rule: "panic", Detail: fmt.Sprint(r)}
 		}
 	}()
-	in := &inspection{}
 	for _, rd := range readings {
 		w := &walker{dialect: rd.dialect, strict: rd.strict, inspection: in}
 		vals := make([]value, len(argv))
@@ -97,7 +95,7 @@ func checkArgv(argv []string, readings []reading) (f *finding) {
 	}
 	// A one-element array may hold a whole command line.
 	if len(argv) == 1 {
-		return checkString(argv[0], readings)
+		return in.checkString(argv[0], readings)
 	}
 	return nil
 }
