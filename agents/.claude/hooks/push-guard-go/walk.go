@@ -130,27 +130,35 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if f := checkHeredocContinuations(src, file); f != nil {
 		return f
 	}
-	constants, arrays, cwdChanged := collectConstants(file)
+	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file)
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base,
-		constants: constants, arrays: arrays, cwdChanged: cwdChanged,
+		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
+		functions: collectFunctions(file), indirectCalls: indirectCalls,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
 	}
-	return w.stmts(file.Stmts)
+	if f := w.stmts(file.Stmts); f != nil {
+		return f
+	}
+	return w.unboundFunctions()
 }
 
 type walker struct {
-	dialect     dialect
-	strict      bool
-	depth       int
-	constants   constants
-	arrays      map[string]bool
-	cwdChanged  bool
-	inspection  *inspection
-	base        gitContext
-	aliasArgsAt int
-	aliasArgs   []value
-	stdin       value
+	dialect       dialect
+	strict        bool
+	depth         int
+	constants     constants
+	arrays        map[string]bool
+	arrayLiterals map[string]arrayLiteral
+	indirectCalls []*syntax.ParamExp
+	functions     *functionScan
+	positionals   []value // nil when the current argument list is unknown
+	cwdChanged    bool
+	inspection    *inspection
+	base          gitContext
+	aliasArgsAt   int
+	aliasArgs     []value
+	stdin         value
 }
 
 func unsupported(n any) *finding {
@@ -243,11 +251,14 @@ func (w *walker) command(c syntax.Command) *finding {
 	case *syntax.BinaryCmd:
 		return first(w.stmt(x.X), w.stmt(x.Y))
 	case *syntax.FuncDecl:
-		// Every function body is walked as if called.
-		if f := w.words(x.Args); f != nil {
-			return f
+		if x.Name != nil || len(x.Names) > 0 {
+			// Named bodies are checked at their call sites, with an
+			// unknown argument list for any unresolved invocation.
+			return nil
 		}
-		return w.stmt(x.Body)
+		child := *w
+		child.positionals = nil
+		return first(w.words(x.Args), child.stmt(x.Body))
 	case *syntax.ArithmCmd:
 		return w.arithm(x.X)
 	case *syntax.TestClause:

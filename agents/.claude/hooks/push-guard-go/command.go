@@ -30,6 +30,9 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 			}
 			return w.namedCall(programName(a.text), args[i+1:], redirs, ctx, depth)
 		}
+		if w.functions != nil {
+			w.functions.indirect = true
+		}
 		if a.limited {
 			return &finding{Rule: "word-limit", Detail: "too many expansions in command position"}
 		}
@@ -117,6 +120,17 @@ func (a value) couldName(name string) bool {
 }
 
 func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	if w.functions != nil {
+		switch prog {
+		case "eval", "source", ".", "trap", "alias", "autoload", "zmodload":
+			w.functions.indirect = true
+		}
+		for _, decl := range w.functions.byName[prog] {
+			if f := w.invokeFunction(decl, args, ctx); f != nil {
+				return f
+			}
+		}
+	}
 	switch prog {
 	case "git":
 		return w.git(args, ctx, ctx.aliasDepth)

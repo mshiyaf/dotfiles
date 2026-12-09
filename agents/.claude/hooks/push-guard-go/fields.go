@@ -16,11 +16,20 @@ type constants map[string][]string
 
 // collectConstants reads literal assignments throughout this parse. A nil
 // entry means that some write to the name could not be resolved.
-func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
+func collectConstants(file *syntax.File) (constants, map[string]bool, map[string]arrayLiteral, []*syntax.ParamExp, bool) {
 	cwdChanged := false
 	values := constants{}
 	arrays := map[string]bool{}
+	literals := literalArrays(file)
+	var indirectCalls []*syntax.ParamExp
+	written := map[string]bool{}
 	add := func(name string, v value) {
+		if _, tracked := literals[name]; tracked {
+			if written[name] {
+				delete(literals, name)
+			}
+			written[name] = true
+		}
 		old, seen := values[name]
 		if !v.known || seen && old == nil || len(old) >= maxFieldChoices {
 			values[name] = nil
@@ -36,6 +45,9 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 	syntax.Walk(file, func(node syntax.Node) bool {
 		switch n := node.(type) {
 		case *syntax.Assign:
+			if n.Name != nil && n.Naked {
+				delete(literals, n.Name.Value)
+			}
 			if n.Name != nil && !n.Naked {
 				if n.Array != nil || n.Index != nil {
 					arrays[n.Name.Value] = true
@@ -75,14 +87,24 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 		case *syntax.CallExpr:
 			name, args, unknown := shellBuiltin(n.Args)
 			cwdChanged = cwdChanged || unknown
+			if unknown && len(literals) > 0 {
+				p, _ := wholeParameter(args[0])
+				indirectCalls = append(indirectCalls, p)
+			}
 			switch name {
 			case "cd", "chdir", "pushd", "popd":
 				cwdChanged = true
 			case "trap":
-				cwdChanged = cwdChanged || trapMayRunCode(args)
+				if trapMayRunCode(args) {
+					cwdChanged = true
+					literals = nil
+				}
 			case "set", "shift":
 				add("@", value{})
-			case "eval", "source", ".":
+				literals = nil
+			case "setopt", "unsetopt", "shopt":
+				literals = nil
+			case "eval", "source", ".", "alias", "autoload", "zmodload":
 				add("@", value{})
 				add("", value{})
 			case "printf":
@@ -96,22 +118,28 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 				// Operands can be dynamic, and some have implicit destinations.
 				add("", value{})
 			}
+		case *syntax.ParamExp:
+			if n.Param != nil && n.Exp != nil &&
+				(n.Exp.Op == syntax.AssignUnset || n.Exp.Op == syntax.AssignUnsetOrNull) {
+				delete(literals, n.Param.Value)
+			}
 		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
 			add("", value{})
 		}
 		return true
 	})
-	return values, arrays, cwdChanged
+	return values, arrays, literals, indirectCalls, cwdChanged
 }
 
 // shellBuiltin finds commands that can mutate the current shell, peeling
 // modifiers that still run the builtin in that shell.
 func shellBuiltin(words []*syntax.Word) (name string, args []*syntax.Word, unknown bool) {
 	for len(words) > 0 {
+		wordsBefore := words
 		name := evalWord(words[0])
 		words = words[1:]
 		if !name.known {
-			return "", nil, true
+			return "", wordsBefore, true
 		}
 		switch name.text {
 		case "builtin", "command", "noglob", "nocorrect", "-":
@@ -121,7 +149,7 @@ func shellBuiltin(words []*syntax.Word) (name string, args []*syntax.Word, unkno
 			}
 			invocation, f := wrapperCommand(name.text, wrappers[name.text], args)
 			if f != nil {
-				return "", nil, true
+				return "", wordsBefore, true
 			}
 			words = words[invocation.pos:]
 		default:
@@ -222,6 +250,9 @@ func (w *walker) wordFields(word *syntax.Word) [][]value {
 	}
 	if word.End().Offset()-word.Pos().Offset() > maxFieldBytes {
 		return [][]value{{{multi: true, limited: true}}}
+	}
+	if fields, ok := w.literalListFields(word); ok {
+		return [][]value{fields}
 	}
 	copy := *word
 	syntax.SplitBraces(&copy)

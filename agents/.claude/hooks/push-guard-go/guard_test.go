@@ -284,9 +284,40 @@ func TestImplicitArrayAndPositionalCommands(t *testing.T) {
 		`set -- git; "$1" push`,
 		`run() { "$@"; }; run git push`,
 	} {
-		expectRule(t, cmd, "both", "array-command")
+		if f := check(t, cmd, "both"); f == nil {
+			t.Errorf("%q: want deny", cmd)
+		}
 	}
 	expectRule(t, `set -- git push; printf '%s' "$@"`, "both", "")
+}
+
+func TestLiteralFunctionAndArrayArguments(t *testing.T) {
+	for _, cmd := range []string{
+		`run() { "$@"; }; run make test`,
+		`run() { "$@"; }; run git status; run make test`,
+		`run() { "$1" "$2"; }; run git status`,
+		`run() { "$@"; }; run printf '%s' 'git push'`,
+		`x=(ls -la); "${x[@]}"`,
+		`x=(git status); "${x[@]}"`,
+		`x=(printf '%s' 'git push'); "${x[@]}"`,
+		`x=(ls -la); $x --version`,
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+	for _, cmd := range []string{
+		`run() { "$@"; }; run git status; run git push`,
+		`run() { "$1" "$2"; }; run git push`,
+		`run() { "$@"; }; run "$@"`,
+		`run() { shift; "$@"; }; run make git push`,
+		`run() { "$@"; }; run make test; "$runner" git push`,
+		`x=(git push); "${x[@]}"`,
+		`x=(ls -la); x[0]=git; "${x[@]}"`,
+		`if false; then x=(ls -la); fi; "${x[@]}"`,
+	} {
+		if f := check(t, cmd, "both"); f == nil {
+			t.Errorf("%q: want deny", cmd)
+		}
+	}
 }
 
 func TestWrapperInputSuppliesArguments(t *testing.T) {
