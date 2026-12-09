@@ -674,6 +674,25 @@ const visible = () => boardVisible(herdr.layout(), window()?.visible);
 const tint = (c, a) => (/^#[0-9a-f]{6}$/i.test(c ?? "") ? `${c}${a}` : c);
 const gb = (mb) => `${(mb / 1024).toFixed(1)} GB`;
 
+const FOLDED_KEY = "folded";
+
+function readFolded() {
+  try {
+    const names = JSON.parse(localStorage.getItem(FOLDED_KEY) ?? "[]");
+    return new Set(Array.isArray(names) ? names.filter((name) => typeof name === "string") : []);
+  } catch {
+    return new Set();
+  }
+}
+
+function storeFolded(folded) {
+  try {
+    localStorage.setItem(FOLDED_KEY, JSON.stringify([...folded]));
+  } catch {
+    // Without storage, folds last until the mod reloads.
+  }
+}
+
 export default class SpaceBoard extends View {
   init(_props, cx) {
     this.cwd = focused()?.cwd ?? null;
@@ -691,6 +710,7 @@ export default class SpaceBoard extends View {
     this.machine = fresh(null);
     this.quota = fresh([]);
     this.scroll = ScrollHandle.new();
+    this.folded = readFolded(); // names of the sections shown as a header only
     this.rowIndex = {}; // worker address -> its child index in the scroll area
     this.armed = null; // the worker Enter was pressed on, opened when the key is released
     this.selected = null; // address of the worker row the keyboard is on
@@ -921,9 +941,20 @@ export default class SpaceBoard extends View {
     return rows.find((w) => w.address === this.selected) ?? rows[0] ?? null;
   }
 
+  isFolded(name) {
+    return this.folded?.has(name) === true;
+  }
+
+  toggle(name, cx) {
+    this.folded ??= new Set();
+    if (!this.folded.delete(name)) this.folded.add(name);
+    storeFolded(this.folded);
+    cx.notify();
+  }
+
   move(step, cx) {
     const rows = this.workers.rows;
-    if (!rows.length) return;
+    if (!rows.length || this.isFolded("Workers")) return;
     const i = Math.max(0, rows.findIndex((w) => w.address === this.current()?.address));
     this.selected = rows[Math.min(rows.length - 1, Math.max(0, i + step))].address;
     const at = this.rowIndex[this.selected];
@@ -935,12 +966,15 @@ export default class SpaceBoard extends View {
   // a terminal, so a repeat must never reach it (it could accept that terminal's prompt).
   key(e, cx) {
     const step = { up: -1, k: -1, down: 1, j: 1 }[e.key];
-    if (!step && !["enter", "escape"].includes(e.key)) return;
+    const fold = e.key === "space" || e.key === " ";
+    if (!step && !fold && !["enter", "escape"].includes(e.key)) return;
     cx.stop_propagation();
     if (e.is_held) return;
     if (step) return this.move(step, cx);
+    if (fold) return this.toggle("Workers", cx);
     // Enter acts on release, so the key is up before the terminal takes the keyboard.
-    if (e.key === "enter") { this.armed = this.current()?.address ?? null; return; }
+    // A folded Workers section hides its rows, so Enter must not open one unseen.
+    if (e.key === "enter") { this.armed = this.isFolded("Workers") ? null : this.current()?.address ?? null; return; }
     this.hide();
   }
 
@@ -957,10 +991,14 @@ export default class SpaceBoard extends View {
     run("layout.hide", { id: "board" });
   }
 
-  label(t, text, detail) {
-    return h_flex().gap(8).items_center().justify_between().px(14).pt(9).pb(5)
-      .child(div().text_size(10.5).font_semibold().text_color(t.dim).min_w(0).truncate().child(text.toUpperCase()))
-      .when(detail, (el) => el.child(this.note(t, detail).flex_none()));
+  // The header toggles its section. The title shrinks and truncates first; the detail keeps up to 60%.
+  label(t, text, detail, folded = false) {
+    return h_flex().id(`fold-${text}`).role("button").accessibility_label(`${text}, ${folded ? "folded" : "open"}`)
+      .gap(8).items_center().justify_between().w_full().min_w(0).px(14).pt(9).pb(5)
+      .on_click((_event, cx) => this.toggle(text, cx))
+      .child(div().w(8).flex_none().text_size(9).text_color(t.dim).child(folded ? "▸" : "▾"))
+      .child(div().flex_1().min_w(0).truncate().text_size(10.5).font_semibold().text_color(t.dim).child(text.toUpperCase()))
+      .when(detail, (el) => el.child(this.note(t, detail).max_w("60%").min_w(0).truncate().text_right()));
   }
 
   divider(t) {
@@ -985,11 +1023,12 @@ export default class SpaceBoard extends View {
 
   // Keep worker rows as direct scroll children so keyboard selection can reveal one.
   section(t, name, body, { first = false, detail = null } = {}) {
+    const folded = this.isFolded(name);
     return [
       ...(first ? [] : [this.divider(t)]),
-      this.label(t, name, detail),
-      ...body.map((row) => v_flex().px(14).child(row)),
-      div().h(10).flex_none(),
+      this.label(t, name, detail, folded),
+      ...(folded ? [] : body.map((row) => v_flex().w_full().min_w(0).px(14).child(row))),
+      div().h(folded ? 4 : 10).flex_none(),
     ];
   }
 
@@ -1030,7 +1069,7 @@ export default class SpaceBoard extends View {
         .child(this.note(t, state, color).flex_none())
         .child(this.note(t, statusAge(w.statusMs)).w(30).flex_none().text_right()))
       .when(needsYou(w), (el) => el.child(h_flex().gap(6).pl(15).items_start().justify_between()
-        .when(w.msg, (row) => row.child(this.note(t, w.msg, t.muted).min_w(0)))
+        .when(w.msg, (row) => row.child(this.note(t, w.msg, t.muted).min_w(0).truncate()))
         .child(this.note(t, "↵ open", t.foreground).px(4).rounded(3).bg(t.raised).flex_none())));
   }
 
@@ -1042,7 +1081,7 @@ export default class SpaceBoard extends View {
       .child(h_flex().w(14).flex_none().items_center()
         .child(q.merged ? div().text_color(color).child("✓") : div().size(7).rounded(4).bg(color)))
       .child(this.mono(div()).flex_1().min_w(0).truncate().child(q.task))
-      .child(this.note(t, state, t.muted).flex_none());
+      .child(this.note(t, state, t.muted).flex_none().max_w("45%").truncate());
   }
 
   bar(t, pct, tone, elapsed) {
@@ -1084,7 +1123,7 @@ export default class SpaceBoard extends View {
       this.barRow(t, "Load", loadPerCpu, load),
       h_flex().gap(10).items_start().justify_between().py(2)
         .child(div().child("Queue"))
-        .child(this.note(t, backlog?.join(", ") || (backlog ? "none" : "–"), t.muted).min_w(0).text_right()),
+        .child(this.note(t, backlog?.join(", ") || (backlog ? "none" : "–"), t.muted).flex_1().min_w(0).text_right()),
     ];
   }
 
@@ -1108,7 +1147,9 @@ export default class SpaceBoard extends View {
     const workerRows = this.workers.rows.map((w) => this.workerRow(t, w, w.address === selected));
     if (workerNote) workerRows.push(workerNote);
     kids.push(...this.section(t, "Workers", workerRows, { detail: workerSummary(this.workerCounts) }));
-    this.rowIndex = Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
+    // A folded section has no rows to scroll to; the rows shift up when sections above are folded.
+    this.rowIndex = this.isFolded("Workers") ? {}
+      : Object.fromEntries(this.workers.rows.map((w, i) => [w.address, head + i]));
 
     const queueNote = this.stateNote(t, this.queue, "Nothing waiting to merge", "Could not load the full merge queue");
     const merged = this.queue.rows.filter((row) => row.merged);
@@ -1133,7 +1174,7 @@ export default class SpaceBoard extends View {
     if (quotaNote) quotaRows.push(quotaNote);
     kids.push(...this.section(t, "Quota used", quotaRows, { detail: "ai-usage · 5 min" }));
 
-    return v_flex().id("space-board").size_full().min_h(0).bg(t.background).text_size(12).text_color(t.foreground)
+    return v_flex().id("space-board").size_full().min_h(0).min_w(0).bg(t.background).text_size(12).text_color(t.foreground)
       .track_focus(this.handle)
       .on_key_down((e, cx) => this.key(e, cx))
       .on_key_up((e, cx) => this.keyUp(e, cx))
@@ -1142,6 +1183,6 @@ export default class SpaceBoard extends View {
         .child(div().font_semibold().child("Board"))
         .child(this.mono(this.note(t, "⌃⇧A", t.muted))))
       .child(this.divider(t))
-      .child(v_flex().id("space-board-scroll").flex_1().min_h(0).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
+      .child(v_flex().id("space-board-scroll").flex_1().min_h(0).min_w(0).overflow_y_scrollbar().track_scroll(this.scroll).children(kids));
   }
 }

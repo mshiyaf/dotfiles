@@ -16,7 +16,7 @@ const data = await import("../herdr-app/.config/herdr-app/mods/space-board/main.
 
 async function renderSections(board: InstanceType<typeof data.default>) {
   const box = {
-    id() { return this; }, size_full() { return this; }, min_h() { return this; },
+    id() { return this; }, size_full() { return this; }, min_h() { return this; }, min_w() { return this; },
     bg() { return this; }, text_size() { return this; }, text_color() { return this; },
     track_focus() { return this; }, on_key_down() { return this; }, on_key_up() { return this; },
     child() { return this; }, h() { return this; }, px() { return this; },
@@ -160,6 +160,104 @@ test("opens a blocked worker from its row click", async () => {
   } finally {
     for (const spy of spies) spy.mockRestore();
   }
+});
+
+// A box that accepts every builder call, so the real section and label code can run.
+async function withBoxes<T>(run: (box: object) => T) {
+  const box: object = new Proxy({}, {
+    get: (_target, name) => name === "when"
+      ? (condition: unknown, build: (el: object) => void) => { if (condition) build(box); return box; }
+      : () => box,
+  });
+  const base = await import("gpui-base");
+  const spies = [
+    spyOn(base, "h_flex").mockReturnValue(box),
+    spyOn(base, "v_flex").mockReturnValue(box),
+    spyOn(await import("gpui-kit"), "div").mockReturnValue(box),
+  ];
+  try {
+    return run(box);
+  } finally {
+    for (const spy of spies) spy.mockRestore();
+  }
+}
+
+describe("collapsible board sections", () => {
+  const rows = ["one", "two"];
+
+  test("a folded section keeps only its header and a small gap", async () => {
+    await withBoxes(() => {
+      const board = new data.default();
+      board.folded = new Set(["Machine"]);
+      expect(board.section({}, "Workers", rows)).toHaveLength(2 + rows.length + 1);
+      expect(board.section({}, "Machine", rows)).toHaveLength(3);
+      expect(board.section({}, "Machine", rows, { first: true })).toHaveLength(2);
+    });
+  });
+
+  test("toggling folds and unfolds, notifies, and keeps the choice", async () => {
+    const board = new data.default();
+    const notify = mock(() => {});
+    board.folded = new Set();
+    board.toggle("Machine", { notify });
+    expect(board.isFolded("Machine")).toBe(true);
+    expect(notify).toHaveBeenCalledTimes(1);
+    expect(board.isFolded("Workers")).toBe(false);
+    board.toggle("Machine", { notify });
+    expect(board.isFolded("Machine")).toBe(false);
+  });
+
+  test("a refresh does not unfold sections", async () => {
+    await withBoxes(() => {
+      const board = new data.default();
+      board.folded = new Set(["Quota used"]);
+      board.toggle("Workers", { notify() {} });
+      Object.assign(board, { workers: { rows: [], loaded: true }, briefs: { rows: [] }, queue: { rows: [] }, quota: { rows: [], loaded: true } });
+      board.workers = { rows: [{ address: "t2" }], loaded: true }; // new data after a refresh
+      expect(board.isFolded("Quota used")).toBe(true);
+      expect(board.isFolded("Workers")).toBe(true);
+    });
+  });
+
+  test("space folds Workers, and arrows and Enter ignore the hidden rows", () => {
+    const board = new data.default();
+    const cx = { stop_propagation() {}, notify() {} };
+    Object.assign(board, { workers: { rows: [{ address: "t2" }, { address: "t3" }] }, selected: "t2", folded: new Set(), rowIndex: {}, scroll: { scroll_to_item() {} } });
+    board.key({ key: "space" }, cx);
+    expect(board.isFolded("Workers")).toBe(true);
+    board.key({ key: "down" }, cx);
+    expect(board.selected).toBe("t2");
+    board.key({ key: "enter" }, cx);
+    expect(board.armed).toBeNull();
+    board.key({ key: "space" }, cx);
+    expect(board.isFolded("Workers")).toBe(false);
+    board.key({ key: "down" }, cx);
+    expect(board.selected).toBe("t3");
+  });
+
+  test("worker rows are found at the right index when sections above are folded", async () => {
+    await withBoxes(() => {
+      const make = (folded: string[]) => {
+        const board = new data.default();
+        Object.assign(board, {
+          tasks: [], folded: new Set(folded), selected: "t3", allWorkers: [], machine: { loaded: true, rows: null },
+          workers: { loaded: true, rows: [{ address: "t2", status: "working" }, { address: "t3", status: "working" }] },
+          briefs: { loaded: true, rows: [{ name: "a", items: [{ text: "x", done: false }, { text: "y", done: false }] }] },
+          queue: { loaded: true, rows: [] }, quota: { loaded: true, rows: [] },
+          machineRows: () => [], stateNote: () => null, scroll: { scroll_to_item: mock(() => {}) },
+        });
+        board.render({});
+        return board;
+      };
+      const open = make([]);
+      const folded = make(["Brief · a"]);
+      // The folded brief drops its two item rows, so the worker rows move up by two.
+      expect(open.rowIndex.t3 - folded.rowIndex.t3).toBe(2);
+      folded.move(-1, { notify() {} });
+      expect(folded.scroll.scroll_to_item).toHaveBeenCalledWith(folded.rowIndex.t2);
+      expect(make(["Workers"]).rowIndex).toEqual({});
+    });
+  });
 });
 
 test("opens the selected worker only when Enter is released", () => {
