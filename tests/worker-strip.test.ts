@@ -157,12 +157,16 @@ test("makes the strip draggable against the terminals", () => {
   expect(terminalArea?.children?.find(({ id }) => id === "strip")).toMatchObject({ min: 32, max: 480 });
 });
 
-test("fits preview lines to the strip height", async () => {
-  expect(strip.previewCapacity(150)).toBe(6);
-  expect(strip.previewCapacity(32)).toBe(1);
-  expect(strip.previewCapacity(310)).toBe(16);
+test("fits only whole rows in the measured preview area", () => {
+  expect(strip.previewCapacity(15.9)).toBe(0);
+  expect(strip.previewCapacity(16)).toBe(1);
+  expect(strip.previewCapacity(95.9)).toBe(5);
+  expect(strip.previewCapacity(96)).toBe(6);
+  expect(strip.previewCapacity(256)).toBe(16);
   expect(strip.previewCapacity(undefined)).toBe(6);
+});
 
+test("reads enough terminal output for the requested preview lines", async () => {
   const screen = Array.from({ length: 30 }, (_, i) => `line ${i + 1}`).join("\n");
   expect(strip.previewLines(screen, undefined, 3).map(({ text }) => text)).toEqual(["line 28", "line 29", "line 30"]);
   const exec = mock(async () => ok(screen));
@@ -174,8 +178,8 @@ test("fits preview lines to the strip height", async () => {
 });
 
 describe("preview rows", () => {
-  // 120 px leaves 72 px for ten characters after padding and the line number.
-  const width = 120;
+  // The measured rows area leaves 78 px for text after the line number.
+  const width = 98;
 
   test("keeps a short line in one numbered row", () => {
     const lines = [{ number: 3, text: "short" }];
@@ -206,30 +210,56 @@ describe("preview rows", () => {
       { number: 2, text: "alpha go beta gamma" },
       { number: 3, text: "newest" },
     ];
-    expect(strip.previewRows(lines, width, 83)).toEqual([
+    expect(strip.previewRows(lines, width, 47.9)).toEqual([
       { number: null, text: "beta gamma" },
       { number: 3, text: "newest" },
     ]);
   });
+
+  test("hides the rows when even the newest cannot fit completely", () => {
+    expect(strip.previewRows([{ number: 1, text: "newest" }], width, 15.9)).toEqual([]);
+  });
+
+  test("uses a conservative text width for wrapping", () => {
+    expect(strip.previewRows([{ number: 1, text: "abcdefghij" }], width - 1, 32)).toEqual([
+      { number: 1, text: "abcdefghi" },
+      { number: null, text: "j" },
+    ]);
+  });
 });
 
-test("rewraps when the strip widens and reads more lines when it grows taller", () => {
+test("rewraps when the preview area widens and reads more when another row fits", () => {
   const view = new strip.default();
   const refreshPreview = mock(() => {});
   const notify = mock(() => {});
-  Object.assign(view, { refreshPreview, lineLimit: 6, width: 120 });
-  view.sized({ width: 120, height: 150 }, { notify });
+  Object.assign(view, { refreshPreview, lineLimit: 6, previewWidth: 120, previewHeight: 96 });
+  view.previewSized({ width: 120, height: 96 }, { notify });
   expect(notify).not.toHaveBeenCalled();
-  view.sized({ width: 200, height: 150 }, { notify });
-  expect(view.width).toBe(200);
+  view.previewSized({ width: 200, height: 96 }, { notify });
+  expect(view.previewWidth).toBe(200);
   expect(notify).toHaveBeenCalledTimes(1);
   expect(refreshPreview).not.toHaveBeenCalled();
-  view.sized({ width: 200, height: 310 }, { notify });
+  view.previewSized({ width: 200, height: 256 }, { notify });
   expect(view.lineLimit).toBe(16);
   expect(refreshPreview).toHaveBeenCalledTimes(1);
-  view.sized({ width: 200, height: 315 }, { notify });
+  view.previewSized({ width: 200, height: 261 }, { notify });
   expect(refreshPreview).toHaveBeenCalledTimes(1);
   expect(notify).toHaveBeenCalledTimes(2);
+});
+
+test("converts the preview area's measured size to layout units at non-default zoom", async () => {
+  const herdr = await import("herdr");
+  const settings = spyOn(herdr, "settings").mockReturnValue({ zoom: 1.5 });
+  try {
+    const view = new strip.default();
+    Object.assign(view, { refreshPreview() {}, lineLimit: 6, previewHeight: 0 });
+    view.previewSized({ width: 147, height: 72 }, { notify() {} });
+    expect(view.previewWidth).toBe(98);
+    expect(view.previewHeight).toBe(48);
+    expect(view.lineLimit).toBe(3);
+  } finally {
+    settings.mockRestore();
+  }
 });
 
 test("restores the height the user dragged to when workers reappear", async () => {
@@ -248,11 +278,11 @@ test("restores the height the user dragged to when workers reappear", async () =
     view.stripHasWorkers = null;
     view.resizeStrip(true);
     expect(run).not.toHaveBeenCalled();
-    view.sized({ width: 120, height: 260 }, { notify() {} }); // The user drags the strip taller.
+    view.rememberHeight(260); // The user drags the strip taller.
     expect(view.userHeight).toBe(260);
     view.resizeStrip(false);
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 32 });
-    view.sized({ width: 120, height: 32 }, { notify() {} }); // The compact size is not remembered.
+    view.rememberHeight(32); // The compact size is not remembered.
     expect(view.userHeight).toBe(260);
     view.resizeStrip(true);
     expect(run).toHaveBeenLastCalledWith("layout.resize", { id: "strip", px: 260 });

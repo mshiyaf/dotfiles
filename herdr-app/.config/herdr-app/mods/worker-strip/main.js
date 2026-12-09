@@ -1,6 +1,6 @@
 import { div, View } from "gpui-kit";
 import { h_flex, ScrollHandle, v_flex } from "gpui-base";
-import { checking, exec, focused, layout, nextCommand, panes, run, theme, window } from "herdr";
+import { checking, exec, focused, layout, nextCommand, panes, run, settings, theme, window } from "herdr";
 
 const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
@@ -9,18 +9,16 @@ const PREVIEW_LINES = 6;
 const LINE_HEIGHT = 16;
 const PREVIEW_PADDING = 14;
 const LINE_NUMBER_WIDTH = 20;
-const MONO_CHAR_WIDTH = 7.2; // Approximate the advance at the strip's 12 px font size.
-// Height the strip spends on the top rule, the tab row and the header row.
-const CHROME_HEIGHT = 51;
+const MONO_CHAR_WIDTH = 7.8; // Budget 0.65 em per character at the strip's 12 px font size.
 const HEIGHT_KEY = "height";
 // Keep the compact size in step with the initial strip size in the Workspace layout.
 const COMPACT_HEIGHT = 32;
 const PREVIEW_HEIGHT = 150;
 
-// How many preview rows fit in a strip of this height; unknown height shows the default count.
+// Count complete rows in the measured area below the header.
 export function previewCapacity(height) {
   if (!Number.isFinite(height)) return PREVIEW_LINES;
-  return Math.max(1, Math.floor((height - CHROME_HEIGHT) / LINE_HEIGHT));
+  return Math.max(0, Math.floor(height / LINE_HEIGHT));
 }
 
 function readStoredHeight() {
@@ -276,8 +274,10 @@ export function previewLines(text, agent, limit = PREVIEW_LINES) {
 }
 
 export function previewRows(lines, width, height) {
+  const capacity = previewCapacity(height);
+  if (capacity === 0) return [];
   const columns = Number.isFinite(width)
-    ? Math.max(1, Math.floor((width - 2 * PREVIEW_PADDING - LINE_NUMBER_WIDTH) / MONO_CHAR_WIDTH))
+    ? Math.max(1, Math.floor((width - LINE_NUMBER_WIDTH) / MONO_CHAR_WIDTH))
     : 80;
   const rows = [];
   for (const { number, text } of lines) {
@@ -296,7 +296,7 @@ export function previewRows(lines, width, height) {
       while (characters[start] === " ") start++;
     }
   }
-  return rows.slice(-previewCapacity(height));
+  return rows.slice(-capacity);
 }
 
 export async function loadPreview(exec, address, agent, limit = PREVIEW_LINES) {
@@ -330,8 +330,8 @@ export default class WorkerStrip extends View {
     this.workerError = false;
     this.workerRequest = null;
     this.stripHasWorkers = null;
-    this.height = null;
-    this.width = null;
+    this.previewHeight = 0;
+    this.previewWidth = null;
     this.lineLimit = PREVIEW_LINES;
     this.userHeight = readStoredHeight();
     this.timer = null;
@@ -398,19 +398,23 @@ export default class WorkerStrip extends View {
     storeHeight(height);
   }
 
-  sized({ width, height }, cx) {
-    const widthChanged = width !== this.width;
-    this.width = width;
-    this.height = height;
-    this.rememberHeight(height);
-    const limit = previewCapacity(height);
-    const limitChanged = limit !== this.lineLimit;
-    if (limitChanged) {
+  previewSized(size, cx) {
+    // The size callback reports window pixels. Row styles use units before app zoom.
+    const zoom = settings()?.zoom ?? 1;
+    const width = size.width / zoom;
+    const height = size.height / zoom;
+    const capacity = previewCapacity(height);
+    const rowsChanged = width !== this.previewWidth || capacity !== previewCapacity(this.previewHeight);
+    this.previewWidth = width;
+    this.previewHeight = height;
+
+    const limit = Math.max(1, capacity);
+    if (limit !== this.lineLimit) {
       this.lineLimit = limit;
       this.previewRequest = null;
       this.refreshPreview(cx);
     }
-    if (widthChanged || limitChanged) cx.notify();
+    if (rowsChanged) cx.notify();
   }
 
   refreshWorkers(cx) {
@@ -549,7 +553,7 @@ export default class WorkerStrip extends View {
     const previewNote = !this.preview ? "Loading…"
       : this.preview.error ? "Could not read worker preview"
       : this.preview.lines.length === 0 ? "No preview yet" : null;
-    const rows = previewRows(this.preview?.lines ?? [], this.width, this.height);
+    const rows = previewRows(this.preview?.lines ?? [], this.previewWidth, this.previewHeight);
     return v_flex().flex_1().px(PREVIEW_PADDING).pt(4).min_h(0).overflow_hidden()
       .child(h_flex().h(17).flex_none().gap(8).justify_between().text_size(11.5)
         .child(div().min_w(0).truncate().text_color(t.dim).child(header))
@@ -557,10 +561,14 @@ export default class WorkerStrip extends View {
           .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
-        .font_family(monoFont).whitespace_nowrap().line_height(LINE_HEIGHT)
-        .child(div().w(LINE_NUMBER_WIDTH).flex_none().text_color(t.dim).child(number === null ? "" : String(number)))
-        .child(div().flex_1().min_w(0).overflow_hidden().text_color(t.muted).child(text))));
+      .child(v_flex().id("preview-rows").flex_1().min_h(0).overflow_hidden().justify_start()
+        .on_size_change((size, cx) => this.previewSized(size, cx))
+        .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
+          .font_family(monoFont).line_height(LINE_HEIGHT)
+          .child(div().w(LINE_NUMBER_WIDTH).flex_none().whitespace_nowrap().overflow_hidden()
+            .text_color(t.dim).child(number === null ? "" : String(number)))
+          .child(div().flex_1().min_w(0).whitespace_nowrap().overflow_hidden()
+            .text_color(t.muted).child(text)))));
   }
 
   render(cx) {
@@ -583,7 +591,7 @@ export default class WorkerStrip extends View {
     const t = theme();
     const root = v_flex().id("worker-strip").size_full().min_h(0).min_w(0).bg(t.background).text_size(12)
       .track_focus(this.handle)
-      .on_size_change((size, cx) => this.sized(size, cx))
+      .on_size_change(({ height }) => this.rememberHeight(height))
       .on_mouse_down("left", (_event, cx) => {
         this.handle.focus();
         cx.notify();
