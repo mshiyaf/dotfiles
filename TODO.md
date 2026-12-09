@@ -1,5 +1,23 @@
 # TODO
 
+## Requirements capture
+
+- [ ] Build `transcribe` and the `req-doc` skill (parked 2026-12-09).
+  Goal: drop audio, notes, PDFs and screenshots into `~/reqs/<space>/<topic>/sources/` (space: `sprdh`, `texol`, `personal`) and ask the Claude coordinator to "process" the folder.
+  `transcribe` (in `scripts/`): ElevenLabs Scribe batch by default (about 4.5 free API hours a month, speaker labels, word timestamps), Soniox async with `--engine soniox` (no free API hours for new signups).
+  It writes a speaker-turn transcript with timestamps next to each file and skips files already done.
+  API keys live in files only the user creates; agents run the command but never read or print the key; tests use a fake server.
+  `req-doc` skill: decides new requirement vs change to something existing (or the user says), then writes `requirement.md` in the topic folder.
+  New: problem, goals, users, scope in and out, functional requirements, acceptance criteria, open questions.
+  Change: current behaviour, what changes, what stays, impact, acceptance criteria, open questions.
+  Both: sources list, each source's claims with timestamps, conflicts flagged, nothing approved until the user says so.
+  The user decides per recording what may go to a cloud vendor.
+- [ ] Finish the change-capture research (parked 2026-12-09), repo `~/dev/github.com/mshiyaf/change-capture`, its own Herdr space and coordinator.
+  Briefs in its `.agents/briefs/`: A transcription and E pilot tools are written and reviewed, with fix rounds running (A: 7 minor, E: 9 blocking, then an Opus re-review); nothing merged to main yet.
+  Not started: B Android capture (planned on Codex Work), C Drive and safety, D final MVP spec (after A, B, C and E merge).
+  Findings so far: Galaxy AI transcription does not support Malayalam; Soniox API has no free hours for new signups; n8n is a poor fit (Docker, own OAuth client, stops when the laptop sleeps); Samsung Notes lost OneNote sync and has no Linux client.
+  Resume: tell its coordinator to merge A and E after review, then launch B, C, then D.
+
 ## Herdr Core (`hc`) as the agent runtime
 
 Agents work through Herdr Core by default (see `agents/AGENTS.md` and the `herdr-core` skill).
