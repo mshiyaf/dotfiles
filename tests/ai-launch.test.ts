@@ -499,6 +499,46 @@ describe("ai-launch", () => {
     expect(fs.readFileSync(path.join(target, "keep"), "utf8")).toBe("keep this");
   });
 
+  test("preserves a replacement Codex arg0 directory after the inode check", () => {
+    const { aliases, home, spawn } = staleArg0Fixture();
+    const moved = path.join(home, "displaced-arg0");
+    const retained = path.join(aliases, "apply_patch");
+    const preload = path.join(home, "swap-arg0.ts");
+    // Swap the name after reading its inode to exercise the race without relying on timing.
+    fs.writeFileSync(preload, `import fs from "node:fs";
+const lstat = fs.lstatSync;
+fs.lstatSync = ((file, options) => {
+  const stat = lstat(file, options);
+  if (options?.bigint && stat?.isDirectory() && String(file).startsWith("/proc/self/fd/") &&
+      String(file).endsWith(${JSON.stringify("/" + path.basename(aliases))})) {
+    fs.lstatSync = lstat;
+    fs.renameSync(${JSON.stringify(aliases)}, ${JSON.stringify(moved)});
+    fs.mkdirSync(${JSON.stringify(aliases)});
+    fs.writeFileSync(${JSON.stringify(retained)}, "keep this");
+  }
+  return stat;
+}) as typeof fs.lstatSync;
+`);
+    const result = spawn([process.execPath, "--preload", preload, script, "codex", "work"]);
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(fs.readFileSync(retained, "utf8")).toBe("keep this");
+    expect(fs.readdirSync(moved)).toEqual([]);
+  });
+
+  test("preserves a Codex arg0 directory before helpers are published", () => {
+    const { aliases, previousCodex, run } = staleArg0Fixture();
+    for (const name of helpers) fs.unlinkSync(path.join(aliases, name));
+
+    const beforePublication = run();
+    expect(beforePublication.exitCode, beforePublication.stderr.toString()).toBe(0);
+    expect(fs.readdirSync(aliases)).toEqual([".lock"]);
+
+    fs.symlinkSync(previousCodex, path.join(aliases, "apply_patch"));
+    const afterPublication = run();
+    expect(afterPublication.exitCode, afterPublication.stderr.toString()).toBe(0);
+    expect(fs.existsSync(aliases)).toBe(false);
+  });
+
   test("preserves Codex arg0 helpers while their lock is held", () => {
     const { aliases, lock, run } = staleArg0Fixture();
     const fd = fs.openSync(lock, "r+");
