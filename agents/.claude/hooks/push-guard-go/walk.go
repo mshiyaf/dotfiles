@@ -137,6 +137,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
 	}
+	if depth == 0 && len(file.Stmts) == 1 {
+		w.initEval = shellInitEval(file.Stmts[0])
+	}
 	if f := w.stmts(file.Stmts); f != nil {
 		return f
 	}
@@ -159,6 +162,7 @@ type walker struct {
 	aliasArgsAt   int
 	aliasArgs     []value
 	stdin         value
+	initEval      *syntax.CallExpr
 }
 
 func unsupported(n any) *finding {
@@ -443,6 +447,9 @@ func first(fs ...*finding) *finding {
 func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect, stdin value) *finding {
 	if f := first(w.assigns(c.Assigns), w.words(c.Args)); f != nil {
 		return f
+	}
+	if c == w.initEval {
+		return nil
 	}
 	ctx := w.base.withAssignments(c.Assigns)
 	ctx.shellChanged = ctx.shellChanged || w.aliasContextChanged(ctx.env[len(w.base.env):])

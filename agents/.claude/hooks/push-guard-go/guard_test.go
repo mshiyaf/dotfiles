@@ -400,6 +400,31 @@ func TestEvalOfUnknownCodeDenies(t *testing.T) {
 	expectRule(t, `git -c 'alias.p=!eval git status' p`, "both", "")
 }
 
+func TestShellInitEval(t *testing.T) {
+	for _, cmd := range []string{
+		`eval "$(ssh-agent -s)"`,
+		`eval "$(direnv hook zsh)"`,
+		`eval "$(mise activate bash)"`,
+		`eval "$(pyenv init - zsh)"`,
+		`eval "$(rbenv init -)"`,
+		`eval "$(starship init bash)"`,
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+	for _, cmd := range []string{
+		`eval "$(unknown -s)"`,
+		`eval "$(ssh-agent "$option")"`,
+		`eval "$(ssh-agent -s)" "$suffix"`,
+		`eval "$(other; ssh-agent -s)"`,
+		`eval "$(ssh-agent -s <input)"`,
+		`ssh-agent() { printf '%s' 'shell code'; }; eval "$(ssh-agent -s)"`,
+		`PATH=./bin eval "$(ssh-agent -s)"`,
+	} {
+		expectRule(t, cmd, "both", "eval-unknown")
+	}
+	expectRule(t, `eval "$(ssh-agent -s; git push)"`, "both", "push")
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`
