@@ -274,6 +274,21 @@ func TestArrayExpansionInCommandPosition(t *testing.T) {
 	expectRule(t, `x=(git push); printf '%s' "${x[@]}"`, "both", "")
 }
 
+func TestImplicitArrayAndPositionalCommands(t *testing.T) {
+	for _, cmd := range []string{
+		`x=(git); $x push`,
+		`x=(git push); $x`,
+		`x[0]=git; "$x" push`,
+		`set -- git push; "$@"`,
+		`set -- git push; $*`,
+		`set -- git; "$1" push`,
+		`run() { "$@"; }; run git push`,
+	} {
+		expectRule(t, cmd, "both", "array-command")
+	}
+	expectRule(t, `set -- git push; printf '%s' "$@"`, "both", "")
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

@@ -16,9 +16,10 @@ type constants map[string][]string
 
 // collectConstants reads literal assignments throughout this parse. A nil
 // entry means that some write to the name could not be resolved.
-func collectConstants(file *syntax.File) (constants, bool) {
+func collectConstants(file *syntax.File) (constants, map[string]bool, bool) {
 	cwdChanged := false
 	values := constants{}
+	arrays := map[string]bool{}
 	add := func(name string, v value) {
 		old, seen := values[name]
 		if !v.known || seen && old == nil || len(old) >= maxFieldChoices {
@@ -36,6 +37,9 @@ func collectConstants(file *syntax.File) (constants, bool) {
 		switch n := node.(type) {
 		case *syntax.Assign:
 			if n.Name != nil && !n.Naked {
+				if n.Array != nil || n.Index != nil {
+					arrays[n.Name.Value] = true
+				}
 				v := literalAssignment(n)
 				add(n.Name.Value, v)
 			}
@@ -52,9 +56,16 @@ func collectConstants(file *syntax.File) (constants, bool) {
 				add(name.Value, value{})
 			}
 		case *syntax.DeclClause:
+			declaresArray := false
 			for _, a := range n.Args {
+				if a.Name != nil && declaresArray {
+					arrays[a.Name.Value] = true
+				}
 				if a.Naked {
 					v := evalWord(a.Value)
+					if v.known && strings.HasPrefix(v.text, "-") && strings.ContainsAny(v.text, "aA") {
+						declaresArray = true
+					}
 					if v.known && (strings.Contains(v.text, "n") && strings.HasPrefix(v.text, "-") || n.Variant.Value == "nameref") {
 						// A reference can assign through any other name.
 						add("", value{})
@@ -87,7 +98,7 @@ func collectConstants(file *syntax.File) (constants, bool) {
 		}
 		return true
 	})
-	return values, cwdChanged
+	return values, arrays, cwdChanged
 }
 
 // shellBuiltin finds commands that can mutate the current shell, peeling
@@ -184,7 +195,7 @@ func joinFields(left, right [][]value) [][]value {
 func (w *walker) wordFields(word *syntax.Word) [][]value {
 	if len(w.aliasArgs) > 0 && int(word.Pos().Offset()) == w.aliasArgsAt {
 		if _, changed := w.constants["@"]; changed {
-			return [][]value{{{multi: true}}}
+			return [][]value{{{multi: true, array: true}}}
 		}
 		return [][]value{w.aliasArgs}
 	}
@@ -415,6 +426,9 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 		if _, isDoubleQuote := p.(*syntax.DblQuoted); !isDoubleQuote {
 			v := knownValue("")
 			evalPart(&v, p, quoted)
+			if param, ok := p.(*syntax.ParamExp); ok && param.Param != nil {
+				v.array = v.array || w.arrays[param.Param.Value]
+			}
 			if v.known {
 				v.prefix = v.text
 			} else if lit, ok := p.(*syntax.Lit); ok && v.multi {

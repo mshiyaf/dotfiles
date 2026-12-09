@@ -34,7 +34,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 			return &finding{Rule: "word-limit", Detail: "too many expansions in command position"}
 		}
 		if a.array {
-			return &finding{Rule: "array-command", Detail: "an array expansion can supply the executable and its arguments"}
+			return &finding{Rule: "array-command", Detail: "an array or positional expansion can supply the executable"}
 		}
 		if a.couldName("git-push") {
 			return pushFound("git-push")

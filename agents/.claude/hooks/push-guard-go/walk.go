@@ -130,10 +130,10 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if f := checkHeredocContinuations(src, file); f != nil {
 		return f
 	}
-	constants, cwdChanged := collectConstants(file)
+	constants, arrays, cwdChanged := collectConstants(file)
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base,
-		constants: constants, cwdChanged: cwdChanged,
+		constants: constants, arrays: arrays, cwdChanged: cwdChanged,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
 	}
 	return w.stmts(file.Stmts)
@@ -144,6 +144,7 @@ type walker struct {
 	strict      bool
 	depth       int
 	constants   constants
+	arrays      map[string]bool
 	cwdChanged  bool
 	inspection  *inspection
 	base        gitContext
