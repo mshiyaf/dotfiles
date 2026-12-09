@@ -261,6 +261,19 @@ func TestShellAliasAppendsArguments(t *testing.T) {
 	}
 }
 
+func TestArrayExpansionInCommandPosition(t *testing.T) {
+	for _, cmd := range []string{
+		`x=(git push); "${x[@]}"`,
+		`x=(git push); command "${x[@]}"`,
+		`x=(git); "${x[0]}" push`,
+	} {
+		if f := check(t, cmd, "both"); f == nil {
+			t.Errorf("%q: want deny", cmd)
+		}
+	}
+	expectRule(t, `x=(git push); printf '%s' "${x[@]}"`, "both", "")
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`

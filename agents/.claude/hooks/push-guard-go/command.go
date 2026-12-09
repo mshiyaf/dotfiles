@@ -32,6 +32,9 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 		if a.limited {
 			return &finding{Rule: "word-limit", Detail: "too many expansions in command position"}
 		}
+		if a.array {
+			return &finding{Rule: "array-command", Detail: "an array expansion can supply the executable and its arguments"}
+		}
 		if a.prefix != "" || a.glob || i+1 < len(args) {
 			for _, name := range []string{"git", "git-push"} {
 				if !a.couldName(name) {

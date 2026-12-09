@@ -18,6 +18,7 @@ type value struct {
 	known   bool
 	multi   bool
 	glob    bool
+	array   bool   // an unknown value from an array subscript
 	pattern string // simple glob pattern, when known
 	brace   bool   // a field from a word that expands into several fields
 	limited bool   // expansion exceeded a bound
@@ -66,6 +67,7 @@ func evalPart(v *value, part syntax.WordPart, quoted bool) {
 			evalPart(v, q, true)
 		}
 	case *syntax.ParamExp:
+		v.array = v.array || p.Index != nil
 		v.known = false
 		if !quoted || paramIsList(p) {
 			v.multi = true

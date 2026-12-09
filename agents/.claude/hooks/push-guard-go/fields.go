@@ -334,6 +334,7 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 			field.multi = field.multi || v.multi
 			field.limited = field.limited || v.limited
 			field.glob = field.glob || v.glob
+			field.array = field.array || v.array
 			field.pattern = ""
 		}
 		flush := func() {
