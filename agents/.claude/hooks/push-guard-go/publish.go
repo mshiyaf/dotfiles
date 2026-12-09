@@ -2,7 +2,11 @@ package main
 
 import "strings"
 
-var gitPublishActions = map[string]string{"subtree": "push", "lfs": "push", "svn": "dcommit"}
+var gitPublishActions = map[string]map[string]bool{
+	"subtree": set("push"),
+	"lfs":     set("push"),
+	"svn":     set("dcommit", "set-tree", "branch"),
+}
 
 var publishOptions = wrapper{
 	short: "RP",
@@ -10,13 +14,92 @@ var publishOptions = wrapper{
 }
 
 func gitFamilyPush(family string, args []value) *finding {
-	if action := gitPublishActions[family]; action != "" {
-		i, uncertain := actionPosition(args)
-		if uncertain || i < len(args) && args[i].text == action {
-			return pushFound("git " + family + " " + action)
-		}
+	if family == "flow" {
+		return gitFlowPush(args)
+	}
+	actions := gitPublishActions[family]
+	if actions == nil {
+		return nil
+	}
+	i, uncertain := actionPosition(args)
+	if uncertain {
+		return &finding{Rule: "push", Detail: "an unknown git " + family + " action can publish"}
+	}
+	if i < len(args) && actions[args[i].text] {
+		return pushFound("git " + family + " " + args[i].text)
 	}
 	return nil
+}
+
+var gitFlowBranches = set("feature", "bugfix", "release", "hotfix")
+
+func gitFlowPush(args []value) *finding {
+	i, uncertain := actionPosition(args)
+	if uncertain {
+		return &finding{Rule: "push", Detail: "an unknown git flow action can publish"}
+	}
+	if i == len(args) {
+		return nil
+	}
+	command := "git flow"
+	branch := ""
+	if gitFlowBranches[args[i].text] {
+		branch = args[i].text
+		command += " " + branch
+		args = args[i+1:]
+		i, uncertain = actionPosition(args)
+		if uncertain {
+			return &finding{Rule: "push", Detail: "an unknown " + command + " action can publish"}
+		}
+		if i == len(args) {
+			return nil
+		}
+	}
+	action := args[i].text
+	if action == "publish" || action == "finish" && gitFlowFinishPush(branch, args[i+1:]) {
+		return pushFound(command + " " + action)
+	}
+	return nil
+}
+
+var gitFlowFinishValues = wrapper{
+	short: "umfT",
+	long:  set("signingkey", "message", "messagefile", "tagname"),
+}
+
+var gitFlowPushFlags = set("--push", "--pushproduction", "--pushdevelop", "--pushtag")
+
+func gitFlowFinishPush(branch string, args []value) bool {
+	// In feature and bugfix finish, -p means preserve merges.
+	shortPush := branch != "feature" && branch != "bugfix"
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if !a.known {
+			if a.multi || a.prefix == "" || strings.HasPrefix(a.prefix, "-") {
+				return true
+			}
+			continue
+		}
+		t := a.text
+		if t == "--" {
+			return false
+		}
+		if !strings.HasPrefix(t, "-") || t == "-" {
+			continue
+		}
+		flag, _, _ := strings.Cut(t, "=")
+		name, _, attached := wrapperValueOption(t, gitFlowFinishValues)
+		if gitFlowPushFlags[flag] || shortPush && strings.ContainsRune(shortFlags(t, name), 'p') {
+			return true
+		}
+		if name != "" && !attached {
+			i++
+			if i < len(args) && (args[i].multi || args[i].brace) {
+				return true
+			}
+		}
+	}
+	return false
 }
 
 func ghPush(args []value) *finding {

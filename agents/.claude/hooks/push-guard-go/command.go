@@ -39,7 +39,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 		if a.array {
 			return &finding{Rule: "array-command", Detail: "an array or positional expansion can supply the executable"}
 		}
-		for _, prog := range [...]string{"git-push", "git-send-pack", "git-http-push", "git-lfs", "git-subtree", "git-svn", "gh"} {
+		for _, prog := range [...]string{"git-push", "git-send-pack", "git-http-push", "git-lfs", "git-subtree", "git-svn", "git-flow", "gh"} {
 			if a.couldName(prog) {
 				if f := w.namedCall(prog, args[i+1:], redirs, ctx, depth); f != nil {
 					return f
@@ -136,7 +136,7 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return w.git(args, ctx, ctx.aliasDepth)
 	case "git-push", "git-send-pack", "git-http-push":
 		return pushFound(prog)
-	case "git-subtree", "git-lfs", "git-svn":
+	case "git-subtree", "git-lfs", "git-svn", "git-flow":
 		return gitFamilyPush(strings.TrimPrefix(prog, "git-"), args)
 	case "gh":
 		return ghPush(args)

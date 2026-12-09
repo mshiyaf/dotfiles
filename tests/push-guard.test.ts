@@ -108,6 +108,10 @@ export const additionalPushCommands = [
   "git subtree push",
   "git lfs push",
   "git svn dcommit",
+  "git svn set-tree HEAD",
+  "git svn branch release",
+  "git flow feature publish f",
+  "git flow release finish -p",
   "gh repo sync",
 ];
 

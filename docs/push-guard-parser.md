@@ -114,7 +114,9 @@ The walker is an exhaustive switch over `syntax.Node` types; **an unknown node t
 What is visited, everywhere in the tree, whether or not it would run:
 
 - Every command substitution, process substitution (`<(...)`, `>(...)`), backtick, arithmetic expansion and `[[ ]]` / `(( ))` operand, including inside assignment values, redirection targets, array subscripts, `case` words and patterns, `[[ ]]`, parameter expansion defaults (`${x:-$(cmd)}`), and unquoted heredoc bodies.
-- Every function body (zsh anonymous functions too), as if called.
+- Every function body, including zsh anonymous functions.
+  Named functions are walked with literal arguments at resolved calls.
+  An uncalled body or a body that an indirect command could invoke is also walked with unknown arguments.
 - Every branch of `if`, `case`, `&&`, `||`, loops, `always`, coprocesses and subshells.
 
 Simple commands (`syntax.CallExpr`):
@@ -133,8 +135,9 @@ Simple commands (`syntax.CallExpr`):
    A string with unknown parts is walked with each unknown as a placeholder field; if the literal parts mention `push` the string denies.
 5. Command name:
    - `git` or `git-push` (by basename, or "could be" with a literal part): run the git analysis below.
-   - A bare unknown (`$EDITOR file`): not read as git itself, as today, unless constant propagation gives it values; each later suffix is scanned as a possible command (the adjacency rule).
-   - A function or alias name defined in the text: its body was already walked.
+   - A bare unknown (`$EDITOR file`), including a path whose basename is all expansion (`"$dir/$cmd" --version`), supplies no literal evidence of Git.
+     Constant propagation can supply the executable, and later suffixes are still scanned as possible commands (the adjacency rule).
+   - A function defined in the text is analyzed at each resolved call with that call's argument list when known.
    - Anything else: allowed; its arguments are only walked for substitutions.
 
 Git analysis:
@@ -147,7 +150,7 @@ Git analysis:
 - A subcommand that is unknown, a glob or an extglob (D2: `git @(push)`) denies, as today.
 - Aliases: `-c alias.x=...`, `--config-env`, `GIT_CONFIG_*` (literal), resolved up to 5 levels; `!` aliases are parsed as bash.
   `-c include.path=...`, a non-literal `GIT_CONFIG_*`, or `GIT_CONFIG_GLOBAL`/`GIT_CONFIG_SYSTEM`/`HOME`/`XDG_CONFIG_HOME` set in the text make aliases unknown: then any subcommand that is not a built-in git command denies.
-- Push spellings include `push`, `git-push`, `git send-pack`, `git http-push`, `git subtree push`, `git lfs push`, `git svn dcommit`, and `gh repo sync` (Q6).
+- The Go reading denies `git push` and `git-push`, plus the additional publishing spellings under Q6.
 
 Pipelines and the "data becomes code" rule:
 
@@ -222,6 +225,12 @@ Acceptance: D1, D2, D3, A1 to A5, C1 to C5 and the adjacency "found, not fixed" 
 Shells, `eval`, `trap`, `emulate -c`, `source /dev/stdin`, `ssh`, `xargs`, `find -exec`, `watch`, `env -S`, `PS4`/`PROMPT_COMMAND`, the pipe-into-shell mention rule, zsh precommand modifiers, `=cmd`, `repeat`, glob qualifiers, `(e)` flags, `functions[...]`, comments-off re-parse.
 Acceptance: every F, R, B case and the NIT from push-guard-valueerror has its expected decision.
 `echo 'git push' | sh` denies, and `echo 'git push' | grep x` allows.
+Phase 3 also covers these review cases.
+
+- `parallel` without a command template, where each input line can supply the command.
+- `sh -c` with unknown code.
+- Redefined `echo` or `printf` feeding a pipeline.
+- zsh arrays supplied by `$argv`, `read -A`, `mapfile` or `set -A`.
 
 **Phase 4: gates.**
 The fuzz generator, the `bwrap` execution oracle and the corpus replay as scripts under `tests/` (the oracle is opt-in, not part of `bun test`), plus a `bun test` case that runs the Go binary over every test and review case and asserts it never allows what the Python guard denies, apart from a reviewed allowlist of cases the oracle shows do not push.
@@ -248,6 +257,10 @@ Acceptance: the four ValueError cases are allowed end to end through `push-guard
    Claude Code and Codex use zsh on this setup.
    Use `both` when the dialect is unknown.
 6. **Q6 decided.** Also deny `git send-pack`, `git http-push`, `git subtree push`, `git lfs push`, `git svn dcommit`, and `gh repo sync`.
+   Phase 2 review added `git svn set-tree`, `git svn branch`, and Git Flow's publishing forms.
+   Git Flow's `publish` shortcut and the `publish` action under `feature`, `bugfix`, `release` and `hotfix` deny.
+   The `finish` forms deny with explicit push flags, including `-p` for release or hotfix and `--push` for feature or bugfix.
+   [Git SVN command reference](https://git-scm.com/docs/git-svn), [Git Flow AVH command history](https://github.com/petervanderdoes/gitflow-avh/blob/develop/CHANGELOG.md), [Git Flow release flags](https://github.com/nvie/gitflow/blob/develop/git-flow-release).
 7. **Q7 decided.** Read real aliases with `git config --get-regexp '^alias\.'` when resolving a subcommand outside the built-in command table.
    Honor explicit `-C` and `--git-dir`.
    A failed or timed-out lookup leaves the alias unknown and denies the invocation.
@@ -437,8 +450,10 @@ Implemented on `feat/push-guard-go-p2`.
 - The Go walker builds candidate argv lists from the AST, including ordered brace fields and whitespace splitting of known unquoted values.
   It tracks simple literal assignments, declarations and literal loop values across the command text.
   The unknown reading remains alongside inferred values because shell assignments can be conditional.
+  Named function calls with literal arguments and simple array literals can supply known argv fields.
   An unresolved array or positional expansion can supply an executable.
-  Literal parameter alternatives and pathname fragments also supply evidence of a Git executable.
+  Literal parameter alternatives and pathname fragments can identify a Git executable, while an expansion-only basename follows the Go reading's bare expansion rule.
+  In the combined hook, Python can still deny an expansion-only basename such as `"$dir/$cmd" --version`.
   Globs in bash and literal zsh glob syntax produce unknown fields, with simple glob patterns checked against possible executable names.
   The analysis bounds a brace expansion at 256 fields and explores up to 64 combinations of variable values.
 - Git global options come from an arity table.
@@ -451,12 +466,22 @@ Implemented on `feat/push-guard-go-p2`.
   The read-only lookup uses the system Git with `--no-pager` and NUL-delimited output.
   The guard passes literal repository selectors in order and caches each lookup for the current hook invocation.
   Each lookup has a 120 ms deadline and a 64 KiB output cap, with a shared 350 ms lookup budget.
-  The lookup uses the command's `tool_input.workdir` when supplied, then the payload `cwd` when absent.
+  The lookup uses the command's `tool_input.workdir` when supplied and resolves relative workdirs against the payload `cwd`.
+  Without a workdir override, the lookup uses the payload `cwd`.
   An indirect executable or a trap that runs code can invalidate the repository context, so unresolved aliases deny after such a command.
   For the recognized external Git commands `lfs`, `subtree`, `svn` and `flow`, alias inspection covers explicit configuration and the Q6 publishing forms still deny.
   An `eval` argument that remains unknown can supply shell code and denies.
-- The Go reading denies all six Q6 spellings, the Phase 2 regression cases, and every `deepPushCommands` entry.
-  The Python-only test allows all six Q6 spellings, and the combined hook asks for all six.
+  A standalone `eval` accepts one double-quoted command substitution from these literal shell-init commands.
+
+  - `ssh-agent -s`
+  - `direnv hook bash` or `direnv hook zsh`
+  - `mise activate bash` or `mise activate zsh`
+  - `pyenv init -` or `rbenv init -`, optionally followed by `bash` or `zsh`
+  - `starship init bash` or `starship init zsh`
+
+  This check recognizes command text and assumes the inherited shell environment resolves the named program to its normal implementation.
+- The Go reading denies the Q6 fixtures, the Phase 2 regression cases, and every `deepPushCommands` entry.
+  Python alone allows the Q6 fixtures and the combined hook asks for them.
   The alias tests substitute a Git fixture on PATH and isolate HOME and global config.
 - The union still applies both readings.
   The pipeline mention rule and the remaining dynamic-code and zsh handling are Phase 3 work.

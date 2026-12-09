@@ -425,6 +425,45 @@ func TestShellInitEval(t *testing.T) {
 	expectRule(t, `eval "$(ssh-agent -s; git push)"`, "both", "push")
 }
 
+func TestGitExtensionPublishingActions(t *testing.T) {
+	for _, cmd := range []string{
+		"git flow feature publish f",
+		"git flow bugfix publish b",
+		"git flow release publish v",
+		"git flow hotfix publish h",
+		"git flow publish",
+		"git flow release finish -p",
+		"git flow hotfix finish -kp h",
+		"git flow feature finish --push f",
+		"git flow bugfix finish --push b",
+		"git flow release finish --pushtag v",
+		"git flow finish --push",
+		"git flow finish -p",
+		"git-flow release finish -p",
+		`"$prefix/git-flow" feature publish f`,
+		`git -c 'alias.deliver=flow release finish -p' deliver`,
+		`git flow release finish "$options"`,
+		"git svn set-tree HEAD",
+		"git svn branch release",
+		"git-svn --username name branch release",
+	} {
+		expectRule(t, cmd, "both", "push")
+	}
+	for _, cmd := range []string{
+		"git flow feature",
+		"git flow feature start f",
+		"git flow feature finish -p f",
+		"git flow release finish --no-push v",
+		"git flow release finish -m '-p' v",
+		"git flow release finish -mp v",
+		"git flow release finish -- -p",
+		"git svn info",
+		"git svn fetch",
+	} {
+		expectRule(t, cmd, "both", "")
+	}
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`
