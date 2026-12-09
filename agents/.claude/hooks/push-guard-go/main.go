@@ -17,6 +17,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"os"
+	"path/filepath"
 	"regexp"
 	"strings"
 	"unicode/utf8"
@@ -61,8 +62,14 @@ func payloadCommands(raw []byte) ([]any, string, error) {
 		}
 		if len(found) > 0 {
 			if workdir, present := in["workdir"]; present {
+				dir, _ := workdir.(string)
+				if dir != "" && !filepath.IsAbs(dir) && filepath.IsAbs(cwd) {
+					// Preserve path components so the OS resolves symlinks
+					// and parent directories just as it does for the shell.
+					dir = cwd + string(filepath.Separator) + dir
+				}
 				// An invalid override must not fall back to the session directory.
-				cwd, _ = workdir.(string)
+				cwd = dir
 			}
 			return found, cwd, nil
 		}

@@ -1,7 +1,7 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { resolve } from "node:path";
+import { relative, resolve } from "node:path";
 
 import { blockedCommandReason } from "../amp/.config/amp/plugins/workflow-guardrails";
 
@@ -1273,14 +1273,23 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     const publishing = mkdtempSync(resolve(scratch, "publishing-workdir-"));
     writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
     writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
+    const nested = resolve(publishing, "nested");
+    mkdirSync(nested);
+    symlinkSync(nested, resolve(safe, "linked"));
     for (const command of ["git deploy", ["git", "deploy"]]) {
       expect(run({ command }, env, safe)).toBeNull();
       expect(run({ command, workdir: publishing }, env, safe)).toBe("deny");
       expect(run({ command, workdir: safe }, env, publishing)).toBeNull();
+      expect(run({ command, workdir: "." }, env, safe)).toBeNull();
+      expect(run({ command, workdir: "linked/.." }, env, safe)).toBe("deny");
+      expect(run({ command, workdir: relative(safe, publishing) }, env, safe)).toBe("deny");
+      expect(run({ command, workdir: relative(publishing, safe) }, env, publishing)).toBeNull();
+      expect(run({ command, workdir: "." }, env, "")).toBe("deny");
+      expect(run({ command, workdir: "." }, env, "relative-session")).toBe("deny");
     }
     const unreadable = mkdtempSync(resolve(scratch, "unreadable-workdir-"));
     chmodSync(unreadable, 0o111);
-    const invalid: unknown[] = [null, 3, "", ".", resolve(scratch, "missing-workdir"), f.config];
+    const invalid: unknown[] = [null, 3, "", "missing-workdir", "missing-workdir/..", resolve(scratch, "missing-workdir"), f.config];
     if (process.getuid?.() !== 0) invalid.push(unreadable);
     for (const workdir of invalid) {
       expect(run({ command: "git deploy", workdir }, env, safe)).toBe("deny");
