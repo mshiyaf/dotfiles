@@ -92,8 +92,12 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 	switch prog {
 	case "git":
 		return w.git(args, ctx, 0)
-	case "git-push":
+	case "git-push", "git-send-pack", "git-http-push":
 		return pushFound(prog)
+	case "git-subtree", "git-lfs", "git-svn":
+		return gitFamilyPush(strings.TrimPrefix(prog, "git-"), args)
+	case "gh":
+		return ghPush(args)
 	case "eval":
 		return w.eval(args, ctx)
 	case "env":

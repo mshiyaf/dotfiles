@@ -224,11 +224,14 @@ func configAffectsAliases(key string) bool {
 	return strings.HasPrefix(key, "alias.") || strings.HasPrefix(key, "include.") || strings.HasPrefix(key, "includeif.") || strings.HasPrefix(key, "remote.") && strings.HasSuffix(key, ".url")
 }
 
-var gitPushNames = set("push", "git-push")
+var gitPushNames = set("push", "git-push", "send-pack", "http-push")
 
 func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDepth int) *finding {
 	if gitPushNames[sub] {
 		return pushFound("git " + sub)
+	}
+	if f := gitFamilyPush(sub, rest); f != nil {
+		return f
 	}
 	if knownGitCommands[sub] {
 		return nil

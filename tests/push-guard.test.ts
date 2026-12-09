@@ -101,6 +101,16 @@ export const pushCommands = [
   "sudo git push",
 ];
 
+// Q6 spellings are shared by the Go and Python-reading checks below.
+export const additionalPushCommands = [
+  "git send-pack",
+  "git http-push",
+  "git subtree push",
+  "git lfs push",
+  "git svn dcommit",
+  "gh repo sync",
+];
+
 // Spellings the tokenizer-based hooks (Claude, Codex, Command Code) must also catch.
 export const deepPushCommands = [
   "git push>/dev/null",
@@ -482,6 +492,11 @@ describe("Go reading alone", () => {
     expect(deepPushCommands.filter((command) => run(command)?.permissionDecision !== "deny")).toEqual([]);
   });
 
+  test.skipIf(!hasGo).each(additionalPushCommands)("denies the Q6 spelling %p in the union", (command) => {
+    expect(run(command)?.permissionDecision).toBe("deny");
+    expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
+  });
+
   test.skipIf(!hasGo)("reads aliases only for unknown commands and caches the lookup across dialects", () => {
     const f = aliasFixture(`[ "$#" -eq 5 ] && [ "$1" = --no-pager ] &&
       [ "$2" = config ] && [ "$3" = --null ] &&
@@ -547,6 +562,11 @@ describe("Go reading alone", () => {
     const f = aliasFixture("exit 1");
     expect(run(command, "both", f.env)?.permissionDecisionReason).toContain("git-alias-unknown");
     expect(existsSync(f.calls)).toBe(false);
+  });
+
+  const pythonOnly = hooksLayout("q6-python-only");
+  test.each(additionalPushCommands)("records the Python reading for Q6 spelling %p", (command) => {
+    expect(runHook(pythonOnly, command)).toBeNull();
   });
 
   test.skipIf(!hasGo).each([
