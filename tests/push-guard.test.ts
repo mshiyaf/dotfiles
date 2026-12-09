@@ -564,6 +564,32 @@ describe("Go reading alone", () => {
     expect(existsSync(f.calls)).toBe(false);
   });
 
+  test.skipIf(!hasGo).each([
+    "builtin cd other; git deploy",
+    "command cd other; git deploy",
+    "chdir other; git deploy",
+    'eval "cd other"; git deploy',
+    'eval "cd other; git deploy"',
+    "read GIT_DIR; git deploy",
+    "printf -v GIT_DIR %s other; git deploy",
+    "printf -v GIT_WORK_TREE %s other; git deploy",
+    "source repo-env; git deploy",
+    ". repo-env; git deploy",
+    "builtin cd other; bash -c 'git deploy'",
+  ])("skips a disk alias lookup after a possible shell context change in %p", (command) => {
+    const f = aliasFixture('/bin/cat "$GIT_CONFIG_GLOBAL"');
+    writeFileSync(f.config, "alias.deploy\nstatus\0");
+    expect(run(command, "zsh", f.env)?.permissionDecisionReason).toContain("git-alias-unknown");
+    expect(existsSync(f.calls)).toBe(false);
+  });
+
+  test.skipIf(!hasGo)("allows explicit aliases and known commands after a directory change", () => {
+    const f = aliasFixture("exit 93");
+    expect(run("builtin cd other; git status", "both", f.env)).toBeNull();
+    expect(run("cd other; git -c alias.info=status info", "both", f.env)).toBeNull();
+    expect(existsSync(f.calls)).toBe(false);
+  });
+
   const pythonOnly = hooksLayout("q6-python-only");
   test.each(additionalPushCommands)("records the Python reading for Q6 spelling %p", (command) => {
     expect(runHook(pythonOnly, command)).toBeNull();

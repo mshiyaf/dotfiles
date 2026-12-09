@@ -62,20 +62,25 @@ func collectConstants(file *syntax.File) (constants, bool) {
 				}
 			}
 		case *syntax.CallExpr:
-			if len(n.Args) > 0 {
-				switch evalWord(n.Args[0]).text {
-				case "cd", "pushd", "popd":
-					cwdChanged = true
-				case "set", "shift":
-					add("@", value{})
-				case "eval", "source", ".":
-					add("@", value{})
-					add("", value{})
-				case "read", "printf", "mapfile", "readarray", "getopts", "unset":
-					// Operands can be dynamic, and several of these have
-					// implicit destinations or can run arbitrary shell code.
-					add("", value{})
+			name, args := shellBuiltin(n.Args)
+			switch name {
+			case "cd", "chdir", "pushd", "popd":
+				cwdChanged = true
+			case "set", "shift":
+				add("@", value{})
+			case "eval", "source", ".":
+				add("@", value{})
+				add("", value{})
+			case "printf":
+				if len(args) > 0 {
+					option := evalWord(args[0])
+					if !option.known || strings.HasPrefix(option.text, "-v") {
+						add("", value{})
+					}
 				}
+			case "read", "mapfile", "readarray", "getopts", "unset":
+				// Operands can be dynamic, and some have implicit destinations.
+				add("", value{})
 			}
 		case *syntax.ArithmCmd, *syntax.ArithmExp, *syntax.CStyleLoop, *syntax.LetClause:
 			add("", value{})
@@ -83,6 +88,33 @@ func collectConstants(file *syntax.File) (constants, bool) {
 		return true
 	})
 	return values, cwdChanged
+}
+
+// shellBuiltin finds commands that can mutate the current shell, peeling
+// modifiers that still run the builtin in that shell.
+func shellBuiltin(words []*syntax.Word) (string, []*syntax.Word) {
+	for len(words) > 0 {
+		name := evalWord(words[0])
+		words = words[1:]
+		if !name.known {
+			return "", nil
+		}
+		switch name.text {
+		case "builtin", "command", "noglob", "nocorrect", "-":
+			args := make([]value, len(words))
+			for i, word := range words {
+				args[i] = evalWord(word)
+			}
+			i, f := wrapperCommand(name.text, wrappers[name.text], args)
+			if f != nil {
+				return "", nil
+			}
+			words = words[i:]
+		default:
+			return name.text, words
+		}
+	}
+	return "", nil
 }
 
 func literalAssignment(a *syntax.Assign) value {

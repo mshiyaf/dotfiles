@@ -8,11 +8,12 @@ import (
 
 type gitContext struct {
 	// Only known repository selectors are passed to the trusted git reader.
-	selectors  []string
-	config     []string
-	env        []gitEnvVar
-	aliasDepth int
-	uncertain  bool
+	selectors    []string
+	config       []string
+	env          []gitEnvVar
+	aliasDepth   int
+	uncertain    bool
+	shellChanged bool
 }
 
 type gitEnvVar struct {

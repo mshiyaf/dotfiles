@@ -35,15 +35,19 @@ type aliasEntry struct {
 }
 
 func (w *walker) resolveAlias(ctx gitContext, sub string) (string, bool, bool) {
-	if ctx.uncertain || w.aliasContextChanged(ctx) {
+	if ctx.uncertain {
 		return "", false, false
 	}
 
 	// Git applies environment config first, then command-line -c values.
-	// If an explicit definition matches, it overrides everything on disk.
-	params, ok := configFromEnv(ctx.env)
-	if !ok {
-		return "", false, false
+	// When the shell may have changed, only explicit -c values are usable.
+	var params []string
+	if !ctx.shellChanged {
+		var ok bool
+		params, ok = configFromEnv(ctx.env)
+		if !ok {
+			return "", false, false
+		}
 	}
 	entries := make([]aliasEntry, 0, len(params)+len(ctx.config))
 	for _, param := range append(params, ctx.config...) {
@@ -58,6 +62,9 @@ func (w *walker) resolveAlias(ctx gitContext, sub string) (string, bool, bool) {
 	if entry, found := lastAlias(entries, sub); found {
 		return entry.command, true, entry.hasValue
 	}
+	if ctx.shellChanged {
+		return "", false, false
+	}
 	read := w.inspection.readAliases(ctx.selectors)
 	entry, found := lastAlias(read.entries, sub)
 	return entry.command, found, read.ok && (!found || entry.hasValue)
@@ -66,14 +73,17 @@ func (w *walker) resolveAlias(ctx gitContext, sub string) (string, bool, bool) {
 // A separate shell assignment or directory change can affect the repository
 // and exported configuration. A per-call environment can be interpreted
 // directly, but the flow-insensitive pass cannot establish other changes.
-func (w *walker) aliasContextChanged(ctx gitContext) bool {
+func (w *walker) aliasContextChanged(localEnv []gitEnvVar) bool {
+	if _, unknownWrites := w.constants[""]; unknownWrites || w.cwdChanged {
+		return true
+	}
 	for name := range w.constants {
 		if name == "HOME" || name == "PATH" || name == "XDG_CONFIG_HOME" || name == "GIT_DIR" || name == "GIT_COMMON_DIR" ||
 			name == "GIT_WORK_TREE" || name == "GIT_NAMESPACE" || name == "GIT_EXEC_PATH" ||
 			name == "GIT_CEILING_DIRECTORIES" || name == "GIT_DISCOVERY_ACROSS_FILESYSTEM" ||
 			name == "GIT_CONFIG" || strings.HasPrefix(name, "GIT_CONFIG_") {
 			found := false
-			for _, e := range ctx.env {
+			for _, e := range localEnv {
 				if e.name == name {
 					found = true
 					break
@@ -84,7 +94,7 @@ func (w *walker) aliasContextChanged(ctx gitContext) bool {
 			}
 		}
 	}
-	return w.cwdChanged
+	return false
 }
 
 func configFromEnv(overrides []gitEnvVar) ([]string, bool) {

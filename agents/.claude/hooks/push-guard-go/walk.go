@@ -420,8 +420,10 @@ func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect) *findin
 	if f := first(w.assigns(c.Assigns), w.words(c.Args)); f != nil {
 		return f
 	}
+	ctx := w.base.withAssignments(c.Assigns)
+	ctx.shellChanged = ctx.shellChanged || w.aliasContextChanged(ctx.env[len(w.base.env):])
 	for _, args := range w.expandWords(c.Args) {
-		if f := w.callWithContext(args, redirs, w.base.withAssignments(c.Assigns), 0); f != nil {
+		if f := w.callWithContext(args, redirs, ctx, 0); f != nil {
 			return f
 		}
 	}
