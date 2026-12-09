@@ -316,6 +316,84 @@ function codexExecutableAlias(entry: string, folder: string, link: string, resol
   return resolved === executable;
 }
 
+const codexArg0Directory = /^codex-arg0[A-Za-z0-9]+$/;
+const codexArg0Helpers = new Set(["apply_patch", "applypatch", "codex-linux-sandbox"]);
+
+function openCleanupEntry(entry: string, flags: number): number | undefined {
+  try {
+    return fs.openSync(entry, flags | fs.constants.O_NOFOLLOW);
+  } catch (error) {
+    if (["ENOENT", "ENOTDIR", "ELOOP", "EACCES", "EPERM"].includes((error as NodeJS.ErrnoException).code ?? "")) return;
+    throw error;
+  }
+}
+
+function hasPublishedCodexArg0Helpers(directory: string): boolean {
+  const children = fs.readdirSync(directory, { withFileTypes: true });
+  return children.length > 1 && children.every((child) =>
+    child.name === ".lock" ? child.isFile() : codexArg0Helpers.has(child.name) && child.isSymbolicLink(),
+  );
+}
+
+function removeStaleCodexArg0(entry: string) {
+  const directory = openCleanupEntry(entry, fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+  if (directory === undefined) return;
+  try {
+    const contents = `/proc/self/fd/${directory}`;
+    // Codex acquires the lock before publishing helpers. Avoid racing a session
+    // that has created .lock but has not locked it yet.
+    if (!hasPublishedCodexArg0Helpers(contents)) return;
+    const lockPath = path.join(contents, ".lock");
+    if (!fs.lstatSync(lockPath, { throwIfNoEntry: false })?.isFile()) return;
+    const lock = openCleanupEntry(lockPath, fs.constants.O_RDWR | fs.constants.O_NONBLOCK);
+    if (lock === undefined) return;
+    try {
+      const lockStat = fs.fstatSync(lock, { bigint: true });
+      if (!lockStat.isFile() || lockStat.nlink !== 1n) return;
+      // Codex holds an exclusive flock while its helpers are live. Our descriptor keeps
+      // the same lock held after flock exits and until the recursive removal finishes.
+      const result = Bun.spawnSync(["/usr/bin/flock", "-xn", "3"], {
+        env: {},
+        stdio: ["ignore", "ignore", "ignore", lock],
+      });
+      if (result.exitCode !== 0) return;
+      if (!hasPublishedCodexArg0Helpers(contents)) return;
+      const currentLock = fs.lstatSync(lockPath, { bigint: true, throwIfNoEntry: false });
+      if (currentLock?.dev !== lockStat.dev || currentLock.ino !== lockStat.ino) return;
+      const directoryStat = fs.fstatSync(directory, { bigint: true });
+      const currentDirectory = fs.lstatSync(entry, { bigint: true, throwIfNoEntry: false });
+      if (currentDirectory?.dev !== directoryStat.dev || currentDirectory.ino !== directoryStat.ino) return;
+      fs.rmSync(entry, { recursive: true, force: true });
+    } finally {
+      fs.closeSync(lock);
+    }
+  } finally {
+    fs.closeSync(directory);
+  }
+}
+
+function cleanStaleCodexArg0(folder: string) {
+  if (process.platform !== "linux" || !fs.existsSync("/proc/self/fd") || !fs.existsSync("/usr/bin/flock")) return;
+  const descriptors: number[] = [];
+  let directory = "";
+  try {
+    // Pin each parent by descriptor so cleanup cannot traverse a replaced path component.
+    for (const component of [folder, "tmp", "arg0-linux"]) {
+      const fd = openCleanupEntry(path.join(directory, component), fs.constants.O_RDONLY | fs.constants.O_DIRECTORY);
+      if (fd === undefined) return;
+      descriptors.push(fd);
+      directory = `/proc/self/fd/${fd}`;
+    }
+    for (const child of fs.readdirSync(directory, { withFileTypes: true })) {
+      if (child.isDirectory() && codexArg0Directory.test(child.name)) {
+        removeStaleCodexArg0(path.join(directory, child.name));
+      }
+    }
+  } finally {
+    for (const fd of descriptors) fs.closeSync(fd);
+  }
+}
+
 function checkPrivateLinks(directory: string, folder: string, codexExecutable?: string) {
   let children: fs.Dirent[];
   try {
@@ -514,6 +592,7 @@ async function main() {
   ensureDirectory(root, true);
   ensureDirectory(folder, true);
   const codexExecutable = tool === "codex" && executable ? fs.realpathSync(executable) : undefined;
+  if (tool === "codex") cleanStaleCodexArg0(folder);
   const loginFilePresent = configureFolder(tool, folder, defaultHome, sources, codexExecutable);
 
   const launchArgs = claudeWorker ? claudeWorkerArgs(folder, account, args) : args;

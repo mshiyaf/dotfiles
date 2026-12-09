@@ -462,6 +462,125 @@ describe("ai-launch", () => {
   });
 
   const helpers = ["apply_patch", "applypatch", "codex-linux-sandbox"];
+
+  function staleArg0Fixture() {
+    const codex = fixture("codex");
+    expect(codex.run().exitCode).toBe(1);
+    codex.login();
+    const previousCodex = path.join(codex.bin, "old-codex");
+    fs.copyFileSync(path.join(codex.bin, "codex"), previousCodex);
+    const aliases = path.join(codex.profile, "tmp/arg0-linux/codex-arg0abc");
+    const lock = path.join(aliases, ".lock");
+    fs.mkdirSync(aliases, { recursive: true });
+    fs.writeFileSync(lock, "");
+    for (const name of helpers) fs.symlinkSync(previousCodex, path.join(aliases, name));
+    return { ...codex, aliases, lock, previousCodex };
+  }
+
+  test("removes unlocked Codex arg0 helpers for an older executable before launch", () => {
+    const { aliases, previousCodex, run } = staleArg0Fixture();
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(fs.existsSync(aliases)).toBe(false);
+    expect(fs.existsSync(previousCodex)).toBe(true);
+  });
+
+  test("unlinks a stale Codex arg0 helper without traversing its target directory", () => {
+    const { aliases, home, run } = staleArg0Fixture();
+    const target = path.join(home, "outside");
+    const helper = path.join(aliases, "apply_patch");
+    fs.mkdirSync(target);
+    fs.writeFileSync(path.join(target, "keep"), "keep this");
+    fs.unlinkSync(helper);
+    fs.symlinkSync(target, helper);
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(fs.existsSync(aliases)).toBe(false);
+    expect(fs.readFileSync(path.join(target, "keep"), "utf8")).toBe("keep this");
+  });
+
+  test("preserves Codex arg0 helpers while their lock is held", () => {
+    const { aliases, lock, run } = staleArg0Fixture();
+    const fd = fs.openSync(lock, "r+");
+    try {
+      const locker = Bun.spawnSync(["/usr/bin/flock", "-xn", "3"], { stdio: ["ignore", "ignore", "pipe", fd] });
+      expect(locker.exitCode, locker.stderr.toString()).toBe(0);
+      expectRefused(run, aliases + path.sep);
+      expect(fs.readdirSync(aliases).sort()).toEqual([".lock", ...helpers]);
+    } finally {
+      fs.closeSync(fd);
+    }
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(fs.existsSync(aliases)).toBe(false);
+  });
+
+  test("preserves an unlocked Codex arg0 directory with an extra file", () => {
+    const { aliases, run } = staleArg0Fixture();
+    const extra = path.join(aliases, "extra");
+    fs.writeFileSync(extra, "keep this");
+    expectRefused(run, aliases + path.sep);
+    expect(fs.readFileSync(extra, "utf8")).toBe("keep this");
+    fs.unlinkSync(extra);
+    const result = run();
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(fs.existsSync(aliases)).toBe(false);
+  });
+
+  test("preserves a directory named like a Codex arg0 helper", () => {
+    const { aliases, run } = staleArg0Fixture();
+    const helper = path.join(aliases, "apply_patch");
+    fs.unlinkSync(helper);
+    fs.mkdirSync(helper);
+    const extra = path.join(helper, "extra");
+    fs.writeFileSync(extra, "keep this");
+    expectRefused(run, aliases + path.sep);
+    expect(fs.readFileSync(extra, "utf8")).toBe("keep this");
+  });
+
+  test.each(["tmp", "tmp/arg0-linux", "tmp/arg0-linux/codex-arg0abc"])(
+    "does not clean stale Codex arg0 helpers through a symlink at %s",
+    (name) => {
+      const { aliases, home, profile, run } = staleArg0Fixture();
+      const link = path.join(profile, name);
+      const moved = path.join(home, "moved");
+      fs.renameSync(link, moved);
+      fs.symlinkSync(moved, link);
+      if (name === "tmp") {
+        const result = run();
+        expect(result.exitCode).toBe(1);
+        expect(result.stderr.toString()).toContain(`Unexpected link at ${link}`);
+      } else {
+        expectRefused(run, link);
+      }
+      expect(fs.lstatSync(link).isSymbolicLink()).toBe(true);
+      expect(fs.readdirSync(path.join(moved, path.relative(link, aliases))).sort()).toEqual([".lock", ...helpers]);
+    },
+  );
+
+  test("does not use a symlink as a Codex arg0 lock", () => {
+    const { aliases, lock, home, run } = staleArg0Fixture();
+    const target = path.join(home, "outside-lock");
+    fs.renameSync(lock, target);
+    fs.symlinkSync(target, lock);
+    expectRefused(run, aliases + path.sep);
+    expect(fs.lstatSync(lock).isSymbolicLink()).toBe(true);
+    expect(fs.existsSync(target)).toBe(true);
+  });
+
+  test.each([
+    "tmp/elsewhere/codex-arg0abc",
+    "tmp/arg0-linux/nested/codex-arg0abc",
+    "tmp/arg0-linux/codex-arg0abc-other",
+  ])("refuses stale helper links in %s", (name) => {
+    const { aliases, profile, run } = staleArg0Fixture();
+    const moved = path.join(profile, name);
+    fs.mkdirSync(path.dirname(moved), { recursive: true });
+    fs.renameSync(aliases, moved);
+    expectRefused(run, moved + path.sep);
+    expect(fs.readdirSync(moved).sort()).toEqual([".lock", ...helpers]);
+  });
+
   const bundledCodex = "/usr/lib/chatgpt/resources/codex";
   // Tests cannot create root-owned files, so system files stand in for the packaged binary.
   const rootExecutable = fs.realpathSync("/usr/bin/true");
