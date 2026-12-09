@@ -333,6 +333,13 @@ func TestExpandedGitExecutableLiteralParts(t *testing.T) {
 		`"$A"/git"$B" push`,
 		`"prefix$A/git$B" push`,
 		`"${A}g${B}t${C}" push`,
+		`"$A/bin/git-push$B"`,
+		`"$A/bin/git-send-pack"`,
+		`"$A/bin/git-http-push"`,
+		`"$A/bin/git-lfs" push`,
+		`"$A/bin/git-subtree" push`,
+		`"$A/bin/git-svn" dcommit`,
+		`"$A/bin/gh" repo sync`,
 	} {
 		expectRule(t, cmd, "both", "push")
 	}
@@ -341,6 +348,10 @@ func TestExpandedGitExecutableLiteralParts(t *testing.T) {
 		`"$HOME/bin/tool" push`,
 		`"$A/docker$B" push`,
 		`${G:-docker} push`,
+		`"$dir/$cmd" --version`,
+		`"$VENV/bin/$tool" x`,
+		`"/usr/bin/$tool" --version`,
+		`"$VENV/bin/$tool" push`,
 	} {
 		expectRule(t, cmd, "both", "")
 	}

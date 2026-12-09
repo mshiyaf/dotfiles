@@ -36,8 +36,12 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 		if a.array {
 			return &finding{Rule: "array-command", Detail: "an array or positional expansion can supply the executable"}
 		}
-		if a.couldName("git-push") {
-			return pushFound("git-push")
+		for _, prog := range [...]string{"git-push", "git-send-pack", "git-http-push", "git-lfs", "git-subtree", "git-svn", "gh"} {
+			if a.couldName(prog) {
+				if f := w.namedCall(prog, args[i+1:], redirs, ctx, depth); f != nil {
+					return f
+				}
+			}
 		}
 		if a.couldName("git") {
 			if a.multi && path.Base(a.prefix) == "git" {
@@ -71,16 +75,21 @@ func (a value) couldName(name string) bool {
 	}
 	// A fixed basename can identify the executable even if its directory
 	// is unknown. A bare expansion gives us no such evidence.
+	tail := a.text[strings.LastIndexByte(a.text, '/')+1:]
+	if !a.glob && tail == "" {
+		// Unquoted splitting can still expose a fixed executable before
+		// an expansion that is followed by a slash.
+		return a.multi && strings.HasPrefix(programName(a.prefix), name)
+	}
 	if i := strings.LastIndexByte(a.suffix, '/'); i >= 0 && !a.multi {
 		return a.suffix[i+1:] == name
 	}
 	if !a.glob && (a.prefix == "" || strings.LastIndexByte(a.text, '/') >= len(a.prefix)) {
-		if a.text == "" || !a.multi && !strings.HasSuffix(name, a.suffix) {
+		if !a.multi && !strings.HasSuffix(name, a.suffix) {
 			return false
 		}
 		// The literal text after the last slash must fit inside the
 		// basename, with unknown parts able to fill the gaps.
-		tail := a.text[strings.LastIndexByte(a.text, '/')+1:]
 		for i := 0; i < len(tail); i++ {
 			at := strings.IndexByte(name, tail[i])
 			if at < 0 {
