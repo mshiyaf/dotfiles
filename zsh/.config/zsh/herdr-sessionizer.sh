@@ -28,7 +28,6 @@ script_path="${BASH_SOURCE[0]}"
 base_dir="$HOME/dev/github.com"
 gh_search_repo_jq='.[] | [.fullName, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
 gh_list_repo_jq='.[] | [.nameWithOwner, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
-force_github_flag="/tmp/herdr-sessionizer-force-github-$$"
 search_dirs=(
     "$base_dir"/*/*
     "$base_dir/mshiyaf/dotfiles"
@@ -40,12 +39,6 @@ c_yellow=$'\033[33m'
 c_red=$'\033[31m'
 c_cyan=$'\033[36m'
 c_dim=$'\033[2m'
-
-cleanup() {
-    rm -f "$force_github_flag"
-}
-
-trap cleanup EXIT
 
 if [[ "${1:-}" == "--github-source" ]]; then
     query="${2:-}"
@@ -129,12 +122,14 @@ find_workspace_id() {
     local label="$1" dir="$2"
     local id ws_label ws_cwd
 
-    while IFS=$'\t' read -r id ws_label _; do
-        if [[ "$ws_label" == "$label" ]]; then
-            printf '%s\n' "$id"
-            return 0
-        fi
-    done < <(herdr_workspaces_tsv)
+    if [[ -n "$label" ]]; then
+        while IFS=$'\t' read -r id ws_label _; do
+            if [[ "$ws_label" == "$label" ]]; then
+                printf '%s\n' "$id"
+                return 0
+            fi
+        done < <(herdr_workspaces_tsv)
+    fi
 
     while IFS=$'\t' read -r id ws_cwd; do
         if [[ "$ws_cwd" == "$dir" ]]; then
@@ -296,12 +291,72 @@ ensure_repo_local() {
     printf '%s\n' "$target"
 }
 
+select_project_owner() {
+    local login orgs header="enter select owner · esc cancel"
+
+    if ! login=$(gh api user --jq .login 2>/dev/null) || [[ -z "$login" ]] \
+        || ! orgs=$(gh api user/orgs --paginate --jq '.[].login' 2>/dev/null); then
+        login=$(git config --get github.user 2>/dev/null) || login=""
+        login="${login:-mshiyaf}"
+        orgs=""
+        header+=$'\n'"${c_dim}GitHub owner list unavailable (offline or signed out). Using $login.${c_reset}"
+    fi
+
+    fzf --height=100% --reverse --border --ansi --no-sort --no-multi --no-select-1 \
+        --prompt="owner > " --header="$header" <<< "$login${orgs:+$'\n'$orgs}"
+}
+
+validate_project_part() {
+    local part="$1" value="$2" LC_ALL=C
+    if [[ "$value" =~ ^[A-Za-z0-9_][A-Za-z0-9._-]*$ ]]; then
+        return 0
+    fi
+    printf 'Invalid project %s %q. Start with a letter, number, or underscore and use only letters, numbers, underscores, dots, and hyphens.\n' \
+        "$part" "$value" >&2
+    return 1
+}
+
+prepare_new_project() {
+    local query="$1" owner name target status
+
+    if [[ "$query" == */* ]]; then
+        owner="${query%%/*}"
+        name="${query#*/}"
+        validate_project_part owner "$owner" || return 1
+        validate_project_part name "$name" || return 1
+    else
+        name="$query"
+        validate_project_part name "$name" || return 1
+        owner=$(select_project_owner) || {
+            status=$?
+            [[ "$status" == 1 || "$status" == 130 ]] && return 0
+            return "$status"
+        }
+        validate_project_part owner "$owner" || return 1
+    fi
+
+    target="$base_dir/$owner/$name"
+    mkdir -p "$base_dir/$owner" || return 1
+    # Only the caller that creates the project directory initializes Git.
+    if mkdir "$target" 2>/dev/null; then
+        if ! git -C "$target" init >&2; then
+            rmdir "$target" 2>/dev/null || true
+            return 1
+        fi
+    elif [[ -d "$target" ]]; then
+        printf 'Project folder already exists: %s\n' "$target" >&2
+    else
+        printf 'Could not create project folder: %s\n' "$target" >&2
+        return 1
+    fi
+
+    printf '%s\n' "$target"
+}
+
 pick_target() {
-    local result status
+    local result
+    local -a lines
 
-    rm -f "$force_github_flag"
-
-    set +e
     result=$(build_entries | fzf \
         --height=100% \
         --reverse \
@@ -310,43 +365,36 @@ pick_target() {
         --delimiter=$'\t' \
         --with-nth=1,2,3 \
         --accept-nth=4 \
-        --bind="ctrl-g:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept,alt-g:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept,f3:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept" \
+        --bind='ctrl-g:print(force-github)+accept,alt-g:print(force-github)+accept,f3:print(force-github)+accept' \
+        --bind="ctrl-n:transform[test -z {q} || printf '%s\n' 'print(ctrl-n)+accept']" \
         --print-query \
         --prompt="jump > " \
-        --header="enter jump · owner/repo clones · ctrl-g github" \
+        --header="enter jump · owner/repo clones · ctrl-g github · ctrl-n new" \
         --preview="$(printf '%q' "$script_path") --preview {4}" \
         --preview-window=right:40% \
-    )
-    status=$?
-    set -e
+    ) || [[ -n "$result" ]] || return 1
 
-    if [[ $status -ne 0 && -z "$result" ]]; then
-        return 1
-    fi
-
-    mapfile -t PICK_LINES <<< "$result"
-
-    if [[ -f "$force_github_flag" ]]; then
-        PICK_KEY="force-github"
-        if [[ ${#PICK_LINES[@]} -ge 3 ]]; then
-            PICK_QUERY="${PICK_LINES[1]:-}"
-            PICK_SELECTION="${PICK_LINES[2]:-}"
-        else
-            PICK_QUERY="${PICK_LINES[0]:-}"
-            PICK_SELECTION="${PICK_LINES[1]:-}"
-        fi
-    elif [[ ${#PICK_LINES[@]} -ge 3 ]]; then
-        PICK_KEY="${PICK_LINES[0]:-}"
-        PICK_QUERY="${PICK_LINES[1]:-}"
-        PICK_SELECTION="${PICK_LINES[2]:-}"
-    else
-        PICK_KEY=""
-        PICK_QUERY="${PICK_LINES[0]:-}"
-        PICK_SELECTION="${PICK_LINES[1]:-}"
-    fi
+    mapfile -t lines <<< "$result"
+    PICK_QUERY="${lines[0]:-}"
+    PICK_SELECTION="${lines[1]:-}"
+    PICK_KEY=""
+    case "$PICK_SELECTION" in
+        ctrl-n|force-github)
+            PICK_KEY="$PICK_SELECTION"
+            PICK_SELECTION="${lines[2]:-}"
+            ;;
+    esac
 }
 
-if [[ $# -eq 1 ]]; then
+new_project=0
+if [[ "${1:-}" == "--new" ]]; then
+    if [[ $# -ne 2 ]]; then
+        echo "Usage: hs --new [owner/]name" >&2
+        exit 1
+    fi
+    new_project=1
+    project_query="$2"
+elif [[ $# -eq 1 ]]; then
     if [[ -d "$1" ]]; then
         selected="$1"
     elif is_repo_ref "$1"; then
@@ -357,7 +405,11 @@ if [[ $# -eq 1 ]]; then
 else
     pick_target || exit 0
 
-    if [[ "$PICK_KEY" == "force-github" ]]; then
+    if [[ "$PICK_KEY" == "ctrl-n" ]]; then
+        [[ -n "$PICK_QUERY" ]] || exit 0
+        new_project=1
+        project_query="$PICK_QUERY"
+    elif [[ "$PICK_KEY" == "force-github" ]]; then
         repo_ref=$(search_github_repo "$PICK_QUERY") || exit 0
         selected=$(ensure_repo_local "$repo_ref")
     elif [[ -n "$PICK_SELECTION" ]]; then
@@ -367,6 +419,10 @@ else
     else
         exit 0
     fi
+fi
+
+if [[ "$new_project" == 1 ]]; then
+    selected=$(prepare_new_project "$project_query")
 fi
 
 [[ -z "$selected" ]] && exit 0
@@ -394,7 +450,10 @@ selected="${selected%/}"
 label=$(workspace_label "$selected")
 
 if [[ "$gui" == 1 ]]; then
-    if ws_id=$(find_workspace_id "$label" "$selected"); then
+    lookup_label="$label"
+    # Different GitHub owners can have projects with the same GUI label.
+    [[ "$new_project" == 1 ]] && lookup_label=""
+    if ws_id=$(find_workspace_id "$lookup_label" "$selected"); then
         herdr-app do space.select --id "$ws_id" >/dev/null
     else
         herdr-app do space.new --name "$label" --folder "$selected" >/dev/null
