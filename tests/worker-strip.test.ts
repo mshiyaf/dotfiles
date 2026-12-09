@@ -204,15 +204,18 @@ describe("preview rows", () => {
     ]);
   });
 
-  test("keeps the newest rows after wrapping, including unnumbered continuations", () => {
+  test("keeps four extra older rows after wrapping to fill the clipped preview", () => {
+    const older = Array.from({ length: 6 }, (_, index) => ({ number: index + 1, text: "older" }));
     const lines = [
-      { number: 1, text: "older" },
-      { number: 2, text: "alpha go beta gamma" },
-      { number: 3, text: "newest" },
+      ...older,
+      { number: 7, text: "alpha go beta gamma" },
+      { number: 8, text: "newest" },
     ];
     expect(strip.previewRows(lines, width, 47.9)).toEqual([
+      ...older.slice(-3),
+      { number: 7, text: "alpha go" },
       { number: null, text: "beta gamma" },
-      { number: 3, text: "newest" },
+      { number: 8, text: "newest" },
     ]);
   });
 
@@ -232,7 +235,7 @@ test("rewraps when the preview area widens and reads more when another row fits"
   const view = new strip.default();
   const refreshPreview = mock(() => {});
   const notify = mock(() => {});
-  Object.assign(view, { refreshPreview, lineLimit: 6, previewWidth: 120, previewHeight: 96 });
+  Object.assign(view, { refreshPreview, lineLimit: 10, previewWidth: 120, previewHeight: 96 });
   view.previewSized({ width: 120, height: 96 }, { notify });
   expect(notify).not.toHaveBeenCalled();
   view.previewSized({ width: 200, height: 96 }, { notify });
@@ -240,7 +243,7 @@ test("rewraps when the preview area widens and reads more when another row fits"
   expect(notify).toHaveBeenCalledTimes(1);
   expect(refreshPreview).not.toHaveBeenCalled();
   view.previewSized({ width: 200, height: 256 }, { notify });
-  expect(view.lineLimit).toBe(16);
+  expect(view.lineLimit).toBe(20);
   expect(refreshPreview).toHaveBeenCalledTimes(1);
   view.previewSized({ width: 200, height: 261 }, { notify });
   expect(refreshPreview).toHaveBeenCalledTimes(1);
@@ -256,7 +259,7 @@ test("converts the preview area's measured size to layout units at non-default z
     view.previewSized({ width: 147, height: 72 }, { notify() {} });
     expect(view.previewWidth).toBe(98);
     expect(view.previewHeight).toBe(48);
-    expect(view.lineLimit).toBe(3);
+    expect(view.lineLimit).toBe(7);
   } finally {
     settings.mockRestore();
   }
@@ -607,6 +610,22 @@ describe("worker preview", () => {
     ]);
     expect(strip.previewLines("      deep   indent\nname     value  ").map(({ text }) => text))
       .toEqual(["    deep  indent", "name  value"]);
+  });
+
+  test("shortens box-drawing rules before they can wrap into extra rows", () => {
+    const piStatus = "── ⋮ Working " + "─".repeat(180);
+    const screen = [
+      piStatus,
+      "═".repeat(9) + " heading " + "━".repeat(8),
+      "┌" + "┄╍".repeat(9) + "┐",
+    ].join("\n");
+    const lines = strip.previewLines(screen);
+    expect(lines.map(({ text }) => text)).toEqual([
+      "── ⋮ Working " + "─".repeat(8),
+      "═".repeat(8) + " heading " + "━".repeat(8),
+      "┌" + "┄╍".repeat(4) + "┐",
+    ]);
+    expect(strip.previewRows(lines, 260, 64)).toEqual(lines);
   });
 
   test("recognizes the ASCII input prompt below a rule", () => {

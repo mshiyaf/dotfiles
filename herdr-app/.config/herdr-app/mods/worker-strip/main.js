@@ -6,6 +6,7 @@ const COMMAND_TIMEOUT = 2500;
 const POLL_INTERVAL = 3000;
 const WORKTREE_TTL = 10_000;
 const PREVIEW_LINES = 6;
+const EXTRA_PREVIEW_ROWS = 4;
 const LINE_HEIGHT = 16;
 const PREVIEW_PADDING = 14;
 const LINE_NUMBER_WIDTH = 20;
@@ -19,6 +20,11 @@ const PREVIEW_HEIGHT = 150;
 export function previewCapacity(height) {
   if (!Number.isFinite(height)) return PREVIEW_LINES;
   return Math.max(0, Math.floor(height / LINE_HEIGHT));
+}
+
+function previewRowLimit(height) {
+  const capacity = previewCapacity(height);
+  return capacity > 0 ? capacity + EXTRA_PREVIEW_ROWS : 0;
 }
 
 function readStoredHeight() {
@@ -258,24 +264,26 @@ function previewEnd(lines, agent) {
 const MAX_INDENT = 4;
 const RIGHT_ALIGNED_INDENT = 12;
 
-// Right-aligned screen lines carry long space runs that would wrap into blank rows.
-function squeezeSpaces(line) {
+// Space padding and long horizontal rules can wrap into extra preview rows.
+function compactPreviewLine(line) {
   const indent = /^ */.exec(line)[0].length;
   const lead = indent > RIGHT_ALIGNED_INDENT ? "" : " ".repeat(Math.min(indent, MAX_INDENT));
-  return lead + line.slice(indent).trimEnd().replace(/ {3,}/g, "  ");
+  return lead + line.slice(indent).trimEnd()
+    .replace(/ {3,}/g, "  ")
+    .replace(/[─━┄┅┈┉╌╍═╴╶╸╺╼╾]{9,}/g, (rule) => rule.slice(0, 8));
 }
 
 export function previewLines(text, agent, limit = PREVIEW_LINES) {
   const lines = stripAnsi(text).trimEnd().split("\n")
     .filter((line) => line.trim() && !/^\s*\[hc\] (?:incomplete|only its screen)\b/.test(line));
   return lines.slice(0, previewEnd(lines, agent)).slice(-limit)
-    .map(squeezeSpaces).filter(Boolean)
+    .map(compactPreviewLine).filter(Boolean)
     .map((line, index) => ({ number: index + 1, text: line }));
 }
 
 export function previewRows(lines, width, height) {
-  const capacity = previewCapacity(height);
-  if (capacity === 0) return [];
+  const limit = previewRowLimit(height);
+  if (limit === 0) return [];
   const columns = Number.isFinite(width)
     ? Math.max(1, Math.floor((width - LINE_NUMBER_WIDTH) / MONO_CHAR_WIDTH))
     : 80;
@@ -296,7 +304,7 @@ export function previewRows(lines, width, height) {
       while (characters[start] === " ") start++;
     }
   }
-  return rows.slice(-capacity);
+  return rows.slice(-limit);
 }
 
 export async function loadPreview(exec, address, agent, limit = PREVIEW_LINES) {
@@ -332,7 +340,7 @@ export default class WorkerStrip extends View {
     this.stripHasWorkers = null;
     this.previewHeight = 0;
     this.previewWidth = null;
-    this.lineLimit = PREVIEW_LINES;
+    this.lineLimit = PREVIEW_LINES + EXTRA_PREVIEW_ROWS;
     this.userHeight = readStoredHeight();
     this.timer = null;
     this.selected = null;
@@ -403,12 +411,12 @@ export default class WorkerStrip extends View {
     const zoom = settings()?.zoom ?? 1;
     const width = size.width / zoom;
     const height = size.height / zoom;
-    const capacity = previewCapacity(height);
-    const rowsChanged = width !== this.previewWidth || capacity !== previewCapacity(this.previewHeight);
+    const rowLimit = previewRowLimit(height);
+    const rowsChanged = width !== this.previewWidth || rowLimit !== previewRowLimit(this.previewHeight);
     this.previewWidth = width;
     this.previewHeight = height;
 
-    const limit = Math.max(1, capacity);
+    const limit = Math.max(1, rowLimit);
     if (limit !== this.lineLimit) {
       this.lineLimit = limit;
       this.previewRequest = null;
@@ -561,14 +569,16 @@ export default class WorkerStrip extends View {
           .child("Could not load all worker details"))))
       .when(previewNote, (el) => el.child(div().text_size(11)
         .text_color(this.preview?.error ? t.blocked : t.dim).child(previewNote)))
-      .child(v_flex().id("preview-rows").flex_1().min_h(0).overflow_hidden().justify_start()
+      .child(div().id("preview-rows").relative().flex_1().min_h(0).overflow_hidden()
         .on_size_change((size, cx) => this.previewSized(size, cx))
-        .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
-          .font_family(monoFont).line_height(LINE_HEIGHT)
-          .child(div().w(LINE_NUMBER_WIDTH).flex_none().whitespace_nowrap().overflow_hidden()
-            .text_color(t.dim).child(number === null ? "" : String(number)))
-          .child(div().flex_1().min_w(0).whitespace_nowrap().overflow_hidden()
-            .text_color(t.muted).child(text)))));
+        // Keep the newest row at the bottom and clip surplus older rows above the viewport.
+        .child(v_flex().absolute().bottom(0).left(0).right(0).h(rows.length * LINE_HEIGHT)
+          .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
+            .font_family(monoFont).line_height(LINE_HEIGHT)
+            .child(div().w(LINE_NUMBER_WIDTH).flex_none().whitespace_nowrap().overflow_hidden()
+              .text_color(t.dim).child(number === null ? "" : String(number)))
+            .child(div().flex_1().min_w(0).whitespace_nowrap().overflow_hidden()
+              .text_color(t.muted).child(text))))));
   }
 
   render(cx) {
