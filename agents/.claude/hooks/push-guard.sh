@@ -18,8 +18,9 @@
 # header), failing closed if python3 is missing or the helper crashes. A binary
 # that is there but cannot run (not an executable ELF file, or its exec fails),
 # or a path that cannot be looked up (any error but ENOENT), denies. Without
-# readlink the real path is unknown: Python alone, as the old wrapper, unless a
-# push-guard-go is beside the invoked script, which denies.
+# readlink the real path is unknown: Python alone, as the old wrapper, unless
+# push-guard-go/bin/push-guard is beside the invoked script (or cannot be looked
+# up), which denies.
 # The first argument must be exactly ask or deny (none means ask), the others
 # only --dialect bash|zsh|both; anything else denies, with or without the binary.
 # Known limit: the path lookups here run before the binary's time budget, so a
@@ -115,13 +116,14 @@ run_go() {
 
 # readlink comes from the system's default PATH. Without it (or if it fails) the
 # hook runs as the old wrapper did, with the Python guard beside the invoked
-# script, unless a Go tree is there: then the binary is known to exist but cannot
-# be reached through the real path, and that denies.
+# script, unless a Go binary is there: then it is known to exist but cannot be
+# reached through the real path, and that denies. Only the binary's path decides,
+# so a fresh checkout (Go source, nothing built) runs Python alone.
 args=("$@")
 if real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ]; then
 	run_go "${real%/*}"
 else
-	absent "${BASH_SOURCE[0]%/*}/push-guard-go" || fail "could not find the hook's real path"
+	absent "${BASH_SOURCE[0]%/*}/push-guard-go/bin/push-guard" || fail "could not find the hook's real path"
 fi
 
 # The Python guard alone, as before the Go reading.

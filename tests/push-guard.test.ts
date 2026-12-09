@@ -670,6 +670,22 @@ describe("push-guard.sh with both readings", () => {
     const helperGone = noReadlink("no-readlink-no-helper");
     fs.rmSync(resolve(helperGone, "../push-guard.py"));
     expect(run("ls", helperGone)?.permissionDecisionReason).toContain("helper missing");
+    // U3: a fresh checkout has the tracked Go source but no built binary; only
+    // the binary's path decides, so this is Python alone too.
+    const fresh = noReadlink("no-readlink-fresh");
+    fs.mkdirSync(resolve(fresh, "../push-guard-go"));
+    fs.writeFileSync(resolve(fresh, "../push-guard-go/main.go"), "package main\n");
+    expect(run("ls", fresh)).toBeNull();
+    expect(run("git push", fresh)?.permissionDecision).toBe("deny");
+    fs.mkdirSync(resolve(fresh, "../push-guard-go/bin"));
+    expect(run("ls", fresh)).toBeNull();
+    // A Go directory that cannot be searched denies.
+    fs.chmodSync(resolve(fresh, "../push-guard-go"), 0o600);
+    try {
+      expect(run("ls", fresh)?.permissionDecision).toBe("deny");
+    } finally {
+      fs.chmodSync(resolve(fresh, "../push-guard-go"), 0o755);
+    }
     // Anything at the binary's place beside the invoked script denies.
     for (const [name, bin] of [["no-readlink-bin", "echo allow"], ["no-readlink-empty-bin", ""]]) {
       const decision = run("ls", noReadlink(name, bin));
