@@ -459,8 +459,7 @@ func (w *walker) eval(args []value, ctx gitContext) *finding {
 			return &finding{Rule: "word-limit", Detail: "eval arguments exceeded the expansion limit"}
 		}
 		if !a.known {
-			// Code with unknown parts is Phase 3 (the mention rule).
-			return nil
+			return &finding{Rule: "eval-unknown", Detail: "an eval argument can supply a publishing command"}
 		}
 		parts = append(parts, a.text)
 	}

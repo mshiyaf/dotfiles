@@ -346,6 +346,18 @@ func TestExpandedGitExecutableLiteralParts(t *testing.T) {
 	}
 }
 
+func TestEvalOfUnknownCodeDenies(t *testing.T) {
+	for _, cmd := range []string{
+		`git -c alias.p="!eval git" p push`,
+		`eval "$command"`,
+		`eval true "$suffix"`,
+	} {
+		expectRule(t, cmd, "both", "eval-unknown")
+	}
+	expectRule(t, `eval 'git status'`, "both", "")
+	expectRule(t, `git -c 'alias.p=!eval git status' p`, "both", "")
+}
+
 func TestDialects(t *testing.T) {
 	zshOnly := "for f in ${=P}; do ls $f; done"
 	bashOnly := `for k in "${!m[@]}"; do echo $k; done`
