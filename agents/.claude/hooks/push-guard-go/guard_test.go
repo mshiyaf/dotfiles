@@ -851,3 +851,32 @@ func TestParsePythonOutput(t *testing.T) {
 		}
 	}
 }
+
+// taskset -p (pid mode) changes an existing process's affinity and runs no
+// command, so its operands (mask and pid) are not a wrapped command.
+func TestTasksetPidMode(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"taskset -p $$",
+			"taskset -pc $$",
+			"taskset -cp 0-3 $$",
+			"taskset -p 0x3 $pid",
+			"taskset --pid $$",
+			"taskset --pid --cpu-list 0 $$",
+			"taskset -a -p 3 $$",
+			"fc-list | head -1; taskset -pc $$",
+		} {
+			expectRule(t, c, d, "")
+		}
+		for _, c := range []string{
+			"taskset -c 1 git push",
+			"taskset 0x3 git push",
+			"taskset -- 1 git push",
+			"taskset -c 1 git -C d push",
+		} {
+			expectRule(t, c, d, "push")
+		}
+		// A command after an unknown operand is still unknown.
+		expectRule(t, "taskset -c $mask git push", d, "wrapper-option-fields")
+	}
+}

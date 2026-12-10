@@ -231,7 +231,8 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 			endOptions = true
 			i++
 			goto positional
-		case prog == "command" && (a.text == "-v" || a.text == "-V"):
+		case prog == "command" && (a.text == "-v" || a.text == "-V"),
+			prog == "taskset" && tasksetPidMode(a.text):
 			in.pos = len(args)
 			return in, nil
 		}
@@ -300,6 +301,19 @@ positional:
 		in.pos = len(args)
 	}
 	return in, nil
+}
+
+// tasksetPidMode reports whether a taskset option selects pid mode (-p,
+// --pid), in which taskset sets an existing process's affinity and runs no
+// command: its operands are a mask and a pid. util-linux parses options with
+// "+apchV" (none takes a value, option parsing stops at the first operand), so
+// a p anywhere in a short cluster (-pc, -cp) is the flag, and getopt_long takes
+// any unambiguous prefix of --pid.
+func tasksetPidMode(option string) bool {
+	if long, ok := strings.CutPrefix(option, "--"); ok {
+		return long != "" && strings.HasPrefix("pid", long)
+	}
+	return strings.ContainsRune(option[1:], 'p')
 }
 
 func wrapperValueOption(option string, wr wrapper) (name, arg string, attached bool) {
