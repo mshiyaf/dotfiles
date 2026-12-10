@@ -88,14 +88,14 @@ local function saveNotified()
   end
 end
 
--- Windows that are actually in use: the live account of each agent, plus Amp and Command Code.
+-- Windows that are actually in use: the live account of each agent, plus Amp, Command Code, and OpenCode Go.
 local function trackedWindows(data)
   local out = {}
   local function add(agent, entry, suffix)
     if type(entry) ~= "table" then
       return
     end
-    local name = shared.AGENTS[agent].name
+    local name = shared.quotaName(agent)
     if suffix and suffix ~= "" then
       name = `{name} ({suffix})`
     end
@@ -109,6 +109,7 @@ local function trackedWindows(data)
   add("codex", codex, codex and codex.label)
   add("amp", data.amp)
   add("commandcode", data.commandcode)
+  add("opencode", data.opencode)
   return out
 end
 

@@ -19,15 +19,21 @@ M.STATUS_TEXT = {
 }
 
 -- Agents with a brand mark; single-color marks ship light and dark variants.
+-- quotaName is the title of the quota section when it is a plan rather than the agent.
 M.AGENTS = {
   claude = { name = "Claude Code", icon = "assets/claude.svg" },
   codex = { name = "Codex", light = "assets/codex-light.svg", dark = "assets/codex-dark.svg" },
   amp = { name = "Amp", icon = "assets/amp.svg" },
   commandcode = { name = "Command Code", light = "assets/commandcode-light.svg", dark = "assets/commandcode-dark.svg" },
-  opencode = { name = "OpenCode", light = "assets/opencode-light.svg", dark = "assets/opencode-dark.svg" },
+  opencode = { name = "OpenCode", quotaName = "OpenCode Go", light = "assets/opencode-light.svg", dark = "assets/opencode-dark.svg" },
   pi = { name = "Pi", icon = "assets/pi.svg" },
   antigravity = { name = "Antigravity", icon = "assets/antigravity.svg" },
 }
+
+function M.quotaName(agent)
+  local a = M.AGENTS[agent]
+  return a.quotaName or a.name
+end
 
 function M.iconPath(agent)
   local a = M.AGENTS[agent]

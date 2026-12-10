@@ -13,7 +13,7 @@ plugin_api = 24
 author = "mshiyaf"
 license = "MIT"
 icon = "robot"
-description = "Claude Code, Codex, Amp, and Command Code limits, account switching, live sessions, and agent launchers."
+description = "Claude Code, Codex, Amp, Command Code, and OpenCode Go limits, account switching, live sessions, and agent launchers."
 tags = ["ai", "development", "indicator", "bar", "panel", "service"]
 dependencies = ["python3"]
 
@@ -88,6 +88,13 @@ key = "show_commandcode"
 type = "bool"
 label_key = "settings.show_commandcode.label"
 description_key = "settings.show_commandcode.description"
+default = true
+
+[[setting]]
+key = "show_opencode"
+type = "bool"
+label_key = "settings.show_opencode.label"
+description_key = "settings.show_opencode.description"
 default = true
 
 [[service]]

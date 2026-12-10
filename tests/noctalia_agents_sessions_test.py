@@ -203,6 +203,27 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 data = USAGE.quota_sections(pools, [], False)
                 self.assertEqual(data["claude"]["accounts"][0]["plan"], expected)
 
+    def test_opencode_go_quota_gets_its_own_section(self):
+        def row(limit, used):
+            return {"limit": limit, "used": used, "resetAt": 1796640000000, "windowMs": 18000000}
+
+        pools = [{"agent": "OpenCode Go", "account": "default", "pool": "default", "pace": "ahead", "binding": 1,
+                  "rows": [row("5h", 0.22), row("7d", 0.8), row("monthly", 0.6)]}]
+        section = USAGE.quota_sections(pools, [], False)["opencode"]
+        self.assertEqual((section["status"], section["pace"], section["binding"]), ("ok", "ahead", "weekly"))
+        self.assertEqual([(w["id"], w["label"], round(w["used"])) for w in section["windows"]], [
+            ("session", "Session", 22), ("weekly", "Weekly", 80), ("period", "Monthly", 60),
+        ])
+
+    def test_opencode_go_is_hidden_without_a_key_but_reports_other_failures(self):
+        def section(error):
+            pools = [{"agent": "OpenCode Go", "rows": [{"limit": "-", "note": error, "lastError": error}]}]
+            return USAGE.quota_sections(pools, [], False)["opencode"]
+
+        self.assertIsNone(section("not logged in"))
+        self.assertIsNone(USAGE.quota_sections([], [], False)["opencode"])
+        self.assertEqual(section("HTTP 401")["status"], "signin")
+
     def test_session_agents_resolve_to_one_branded_name_each(self):
         # What hc reports: the app an agent announces for itself, or the program that was started.
         reported = {

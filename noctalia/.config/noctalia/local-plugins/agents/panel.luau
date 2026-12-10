@@ -96,7 +96,7 @@ end
 local function sectionHeader(agent, right)
   local children = {
     shared.brandIcon(agent, 22),
-    ui.label({ text = shared.AGENTS[agent].name, fontWeight = "bold", fontSize = 15 }),
+    ui.label({ text = shared.quotaName(agent), fontWeight = "bold", fontSize = 15 }),
     ui.spacer({ flexGrow = 1 }),
   }
   if right then
@@ -223,7 +223,7 @@ local function accountSection(provider, section)
   return ui.column({ key = provider, gap = 10, align = "stretch" }, rows)
 end
 
--- ── Amp / Command Code ───────────────────────────────────────────────────────
+-- ── Amp / Command Code / OpenCode Go ───────────────────────────────────────────────────────
 
 local function simpleSection(agent, entry, note)
   local rows = { sectionHeader(agent, planOrStatus(entry)) }
@@ -478,6 +478,9 @@ render = function()
     end
     if type(data.commandcode) == "table" and noctalia.getConfig("show_commandcode") ~= false then
       section("commandcode", simpleSection("commandcode", data.commandcode, commandCodeNote(data.commandcode)))
+    end
+    if type(data.opencode) == "table" and noctalia.getConfig("show_opencode") ~= false then
+      section("opencode", simpleSection("opencode", data.opencode))
     end
     if #(data.sessions or {}) > 0 and noctalia.getConfig("show_sessions") ~= false then
       section("sessions", sessionsSection(data.sessions))

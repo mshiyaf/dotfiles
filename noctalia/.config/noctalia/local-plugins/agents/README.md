@@ -1,7 +1,7 @@
 # Agents
 
 Noctalia v5 plugin modelled on the Omarchy Quattro agents menu.
-It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches saved accounts, and lists live agent sessions.
+It shows quota usage for Claude Code, Codex, Amp, Command Code, and OpenCode Go, switches saved accounts, and lists live agent sessions.
 
 ## Features
 
@@ -11,7 +11,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 - When a provider refresh fails, its status identifies the failure and the panel labels any retained quota with the time of its last successful fetch.
 - Notifications when a live window crosses 75%, 90%, or its limit, and when a window you pushed past 75% resets.
 - Accounts from the `ai-account` store: the live one is marked ACTIVE, others offer Use (click twice to confirm) or Sign in.
-- Amp plan budget and credits, and Command Code windows and monthly credits.
+- Amp plan budget and credits, Command Code windows and monthly credits, and OpenCode Go 5-hour, weekly, and monthly windows.
 - Amp model routing: each linked ChatGPT subscription with its Codex usage, and buttons to hand GPT models to Amp's own plan or back.
   With auto-failover on, a used-up link is deactivated and restored when its window resets; a manual choice pauses that until then.
 - Live Herdr Core agent sessions with their status and brief label when set.
@@ -30,7 +30,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
 
 `usage.py collect` (stdlib only, run with the system `python3`) prints the full JSON snapshot on the configured refresh interval.
 
-- Claude, Codex, Amp, and Command Code quota from `ai-usage --json`.
+- Claude, Codex, Amp, Command Code, and OpenCode Go quota from `ai-usage --json`.
   The shared command caches provider results and handles retries.
   Manual refresh uses `ai-usage --json --refresh`, which honors provider backoff.
 - Amp routing configuration from `amp config model-providers list --json`.
@@ -54,6 +54,10 @@ Claude and Codex manage login renewal in their own CLIs.
 Switching runs `ai-account switch <provider> <profile>`.
 For Codex it stops the shared app-server daemon before swapping `auth.json` and starts it again afterwards; the daemon otherwise keeps the old login in memory and can write it back.
 That restart interrupts running Codex CLI sessions, which is why the panel asks for confirmation.
+
+Sign in runs `ai-account login <provider> <profile>`.
+`codex login` revokes whatever login its home already holds, so for Codex this signs in inside a private temporary home and then swaps the result in the same way, daemon restart included.
+Running `codex login` by hand still revokes the active account's saved login.
 
 ## Install
 

@@ -31,7 +31,7 @@ local function shortValue(view)
   return text
 end
 
-local SHORT_NAME = { claude = "Claude", codex = "Codex", amp = "Amp", commandcode = "Command Code" }
+local SHORT_NAME = { claude = "Claude", codex = "Codex", amp = "Amp", commandcode = "Command Code", opencode = "OpenCode Go" }
 
 local function tooltipRows(data)
   local rows = {}
@@ -63,6 +63,7 @@ local function tooltipRows(data)
   -- Pay-as-you-go style plans only earn a line once they are being used.
   add("amp", data.amp, true)
   add("commandcode", data.commandcode, true)
+  add("opencode", data.opencode, true)
 
   local working = 0
   for _, s in ipairs(data.sessions or {}) do

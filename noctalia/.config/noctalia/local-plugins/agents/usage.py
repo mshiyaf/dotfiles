@@ -541,6 +541,7 @@ def quota_sections(pools: list, providers: list, codex_installed: bool) -> dict:
     accounts = {"Claude": {}, "Codex": {}}
     amp = None
     commandcode = None
+    opencode = None
     for raw in pools:
         pool = {"pool": "default", **raw}
         agent, name = pool["agent"], pool["pool"]
@@ -563,6 +564,12 @@ def quota_sections(pools: list, providers: list, codex_installed: bool) -> dict:
             if commandcode is None:
                 commandcode = quota_entry()
             entry = commandcode
+        elif agent == "OpenCode Go":
+            if pool["rows"] and pool["rows"][0].get("lastError") == "not logged in":
+                continue
+            if opencode is None:
+                opencode = quota_entry()
+            entry = opencode
         else:
             continue
         apply_quota(entry, pool)
@@ -581,6 +588,7 @@ def quota_sections(pools: list, providers: list, codex_installed: bool) -> dict:
         "codex": {**section("Codex"), "installed": codex_installed or bool(accounts["Codex"])},
         "amp": amp,
         "commandcode": commandcode,
+        "opencode": opencode,
     }
 
 

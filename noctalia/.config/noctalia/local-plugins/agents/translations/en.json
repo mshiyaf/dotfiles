@@ -40,6 +40,10 @@
       "label": "Show Command Code",
       "description": "Show Command Code limits and credits when logged in."
     },
+    "show_opencode": {
+      "label": "Show OpenCode Go",
+      "description": "Show OpenCode Go limits when its usage key is configured."
+    },
     "bar_style": {
       "label": "Bar style",
       "description": "Tiny session meters per agent, or a single robot icon.",
