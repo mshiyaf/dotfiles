@@ -18,8 +18,12 @@ function workspace() {
 }
 
 function run(home: string, accounts: string, ...arguments_: string[]) {
+  return runWith({}, home, accounts, ...arguments_);
+}
+
+function runWith(env: Record<string, string>, home: string, accounts: string, ...arguments_: string[]) {
   return Bun.spawnSync([script, ...arguments_], {
-    env: { ...process.env, HOME: home, AI_ACCOUNT_HOME: accounts },
+    env: { ...process.env, HOME: home, AI_ACCOUNT_HOME: accounts, ...env },
     stdout: "pipe",
     stderr: "pipe",
   });
@@ -37,6 +41,26 @@ function writeJson(file: string, value: unknown) {
   fs.mkdirSync(path.dirname(file), { recursive: true });
   fs.writeFileSync(file, JSON.stringify(value));
 }
+
+// Mirrors Codex 0.175.0: `login` revokes whatever login its home already holds.
+function fakeCodex(root: string, home: string) {
+  const bin = path.join(root, "bin");
+  fs.mkdirSync(bin, { recursive: true });
+  fs.writeFileSync(path.join(bin, "codex"), `#!/bin/sh
+case "$*" in
+  "app-server daemon version") echo '{"status":"running"}' ;;
+  "app-server daemon "*) echo "$3" >> "$HOME/daemon.log" ;;
+  *login)
+    folder="\${CODEX_HOME:-$HOME/.codex}"
+    if [ -f "$folder/auth.json" ]; then cat "$folder/auth.json" >> "$HOME/revoked.log"; rm "$folder/auth.json"; fi
+    [ -f "$HOME/next-login.json" ] || exit 1
+    cp "$HOME/next-login.json" "$folder/auth.json" ;;
+esac
+`, { mode: 0o755 });
+  return { PATH: `${bin}:${process.env.PATH}`, CODEX_HOME: path.join(home, ".codex") };
+}
+
+const readJsonFile = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
@@ -64,6 +88,44 @@ describe("ai-account", () => {
       credential("personal-refreshed"),
     );
     expect(fs.statSync(live).mode & 0o777).toBe(0o600);
+  });
+
+  test("signing in to another Codex account does not revoke the saved one", () => {
+    const { root, home, accounts } = workspace();
+    const env = fakeCodex(root, home);
+    const live = path.join(home, ".codex/auth.json");
+    writeJson(live, codexCredential("personal"));
+    expect(runWith(env, home, accounts, "save", "codex", "personal").exitCode).toBe(0);
+    writeJson(path.join(home, "next-login.json"), codexCredential("work"));
+
+    const result = runWith(env, home, accounts, "login", "codex", "work");
+    expect(result.stderr.toString()).toBe("");
+    expect(result.exitCode).toBe(0);
+    expect(fs.existsSync(path.join(home, "revoked.log"))).toBe(false);
+    expect(readJsonFile(live)).toEqual(codexCredential("work"));
+    expect(readJsonFile(path.join(accounts, "codex/personal.json"))).toEqual(codexCredential("personal"));
+    expect(readJsonFile(path.join(accounts, "codex/work.json"))).toEqual(codexCredential("work"));
+    expect(runWith(env, home, accounts, "current", "codex").stdout.toString()).toBe("work\n");
+    expect(fs.readFileSync(path.join(home, "daemon.log"), "utf8")).toBe("stop\nstart\n");
+    expect(fs.statSync(live).mode & 0o777).toBe(0o600);
+    expect(fs.readdirSync(accounts)).toEqual(["codex"]);
+  });
+
+  test("a cancelled Codex sign-in leaves the current login untouched", () => {
+    const { root, home, accounts } = workspace();
+    const env = fakeCodex(root, home);
+    const live = path.join(home, ".codex/auth.json");
+    writeJson(live, codexCredential("personal"));
+    expect(runWith(env, home, accounts, "save", "codex", "personal").exitCode).toBe(0);
+
+    const result = runWith(env, home, accounts, "login", "codex", "work");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("failed or was cancelled");
+    expect(fs.existsSync(path.join(home, "revoked.log"))).toBe(false);
+    expect(readJsonFile(live)).toEqual(codexCredential("personal"));
+    expect(fs.existsSync(path.join(accounts, "codex/work.json"))).toBe(false);
+    expect(fs.existsSync(path.join(home, "daemon.log"))).toBe(false);
+    expect(fs.readdirSync(accounts)).toEqual(["codex"]);
   });
 
   test("rejects a malformed profile without replacing live credentials", () => {

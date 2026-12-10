@@ -179,6 +179,23 @@ function chooseProfile(provider: ProviderName): string {
   return selected;
 }
 
+// Replace the live login, keeping the outgoing one saved under its profile.
+// Returns whether the Codex daemon had to be restarted.
+function activate(providerName: ProviderName, provider: Provider, profile: string, load: () => Buffer): boolean {
+  const restartDaemon = providerName === "codex" && codexDaemon("status");
+  if (restartDaemon && !codexDaemon("stop")) throw new Error("Could not stop the Codex app-server daemon.");
+  try {
+    withLock(() => {
+      persistActive(providerName, provider);
+      writePrivate(provider.credentialFile, load());
+      writePrivate(activeFile(providerName), `${profile}\n`);
+    });
+  } finally {
+    if (restartDaemon) codexDaemon("start");
+  }
+  return restartDaemon;
+}
+
 function switchProfile(providerName: ProviderName, provider: Provider, requested: string | undefined) {
   const profile = requested ? profileNamed(requested) : chooseProfile(providerName);
   const source = profileFile(providerName, profile);
@@ -188,19 +205,39 @@ function switchProfile(providerName: ProviderName, provider: Provider, requested
     return;
   }
 
-  const restartDaemon = providerName === "codex" && codexDaemon("status");
-  if (restartDaemon && !codexDaemon("stop")) throw new Error("Could not stop the Codex app-server daemon.");
-  try {
-    withLock(() => {
-      persistActive(providerName, provider);
-      writePrivate(provider.credentialFile, readCredential(source, provider));
-      writePrivate(activeFile(providerName), `${profile}\n`);
-    });
-  } finally {
-    if (restartDaemon) codexDaemon("start");
-  }
-  const note = restartDaemon ? " The Codex daemon was restarted." : "";
+  const restarted = activate(providerName, provider, profile, () => readCredential(source, provider));
+  const note = restarted ? " The Codex daemon was restarted." : "";
   console.log(`Switched ${providerName} to "${profile}". Start a new ${providerName} session to use it.${note}`);
+}
+
+function runLogin(command: string[], env = process.env) {
+  const result = Bun.spawnSync(command, { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+  if (result.exitCode !== 0) throw new Error(`${command.join(" ")} failed or was cancelled.`);
+}
+
+// `codex login` first revokes whatever login its home already holds, which would kill the saved
+// copy of that account. Sign in inside an empty private home, then install the result.
+function loginCodex(provider: Provider, profile: string) {
+  fs.mkdirSync(accountHome, { recursive: true, mode: 0o700 });
+  const folder = fs.mkdtempSync(path.join(accountHome, ".login-"));
+  // Stay alive through Ctrl-C so the temporary login is always removed.
+  const ignore = () => {};
+  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+  for (const signal of signals) process.on(signal, ignore);
+  try {
+    const [codex, ...args] = provider.loginCommand;
+    runLogin([codex!, "-c", 'cli_auth_credentials_store="file"', ...args], { ...process.env, CODEX_HOME: folder });
+    const credential = readCredential(path.join(folder, "auth.json"), provider);
+    const restarted = activate("codex", provider, profile, () => {
+      writePrivate(profileFile("codex", profile), credential);
+      return credential;
+    });
+    const note = restarted ? " The Codex daemon was restarted." : "";
+    console.log(`Saved the new codex login as "${profile}".${note}`);
+  } finally {
+    fs.rmSync(folder, { recursive: true, force: true });
+    for (const signal of signals) process.off(signal, ignore);
+  }
 }
 
 async function main() {
@@ -235,10 +272,13 @@ async function main() {
   }
   if (command === "login") {
     const profile = profileNamed(profileArgument);
-    withLock(() => persistActive(providerName, provider));
     console.log(`Opening the ${providerName} login flow for "${profile}"...`);
-    const result = Bun.spawnSync(provider.loginCommand, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-    if (result.exitCode !== 0) throw new Error(`${provider.loginCommand.join(" ")} failed or was cancelled.`);
+    if (providerName === "codex") {
+      loginCodex(provider, profile);
+      return;
+    }
+    withLock(() => persistActive(providerName, provider));
+    runLogin(provider.loginCommand);
     save(providerName, provider, profile);
     return;
   }
