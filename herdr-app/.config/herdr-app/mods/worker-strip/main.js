@@ -547,7 +547,7 @@ export default class WorkerStrip extends View {
         // Keep the newest row at the bottom and clip surplus older rows above the viewport.
         .child(v_flex().absolute().bottom(0).left(0).right(0).h(rows.length * LINE_HEIGHT)
           .children(rows.map(({ number, text }) => h_flex().h(LINE_HEIGHT).flex_none().items_center()
-            .font_family(monoFont).line_height(LINE_HEIGHT)
+            .font_family(monoFont)
             .child(div().w(LINE_NUMBER_WIDTH).flex_none().whitespace_nowrap().overflow_hidden()
               .text_color(t.dim).child(number === null ? "" : String(number)))
             .child(div().flex_1().min_w(0).whitespace_nowrap().overflow_hidden()
