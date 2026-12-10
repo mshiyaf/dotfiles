@@ -4,6 +4,7 @@ import importlib.util
 import io
 import json
 import os
+import re
 import sys
 import tempfile
 import threading
@@ -69,7 +70,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
             terminal("t2", "codex", "blocked"),
             terminal("t3", "amp", "done"),
             terminal("t4", "cmd"),
-            terminal("remote/t5", "agy", "error"),
+            terminal("remote/t5", "antigravity", "error"),
             terminal("t6", "pi", "idle"),
             terminal("t7", "zsh"),
             terminal("t11", "bash", "done"),
@@ -94,7 +95,7 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
 
         self.assertEqual([(s["address"], s["agent"], s["status"]) for s in sessions], [
             ("t2", "codex", "blocked"),
-            ("remote/t5", "agy", "error"),
+            ("remote/t5", "antigravity", "error"),
             ("t1", "claude", "working"),
             ("t4", "commandcode", "idle"),
             ("t6", "pi", "idle"),
@@ -201,6 +202,27 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 ]}]
                 data = USAGE.quota_sections(pools, [], False)
                 self.assertEqual(data["claude"]["accounts"][0]["plan"], expected)
+
+    def test_session_agents_resolve_to_one_branded_name_each(self):
+        # What hc reports: the app an agent announces for itself, or the program that was started.
+        reported = {
+            "claude": "claude", "claude-code": "claude", "codex": "codex", "amp": "amp",
+            "cmd": "commandcode", "command-code": "commandcode", "commandcode": "commandcode",
+            "pi": "pi", "agy": "antigravity", "antigravity": "antigravity", "opencode": "opencode",
+        }
+        self.stub({"hc ls --json": {"terminals": [
+            {"address": name, "agent": name, "state": "live"} for name in reported
+        ]}})
+        self.assertEqual({s["address"]: s["agent"] for s in USAGE.hc_sessions()}, reported)
+
+        plugin = HELPER.parent
+        table = re.search(r"^M\.AGENTS = \{\n(.*?)^\}", (plugin / "shared.luau").read_text(), re.M | re.S).group(1)
+        branded = {line.split("=", 1)[0].strip(): re.findall(r'"(assets/[^"]+)"', line) for line in table.splitlines()}
+        for agent in sorted(set(reported.values())):
+            with self.subTest(agent=agent):
+                self.assertTrue(branded.get(agent), "no brand mark")
+                for asset in branded[agent]:
+                    self.assertTrue((plugin / asset).is_file(), asset)
 
     def test_sessions_command_distinguishes_failed_listing_from_no_sessions(self):
         for responses, exit_code in [({}, 1), ({"hc ls --json": {"terminals": []}}, 0)]:

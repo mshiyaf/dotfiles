@@ -24,6 +24,9 @@ M.AGENTS = {
   codex = { name = "Codex", light = "assets/codex-light.svg", dark = "assets/codex-dark.svg" },
   amp = { name = "Amp", icon = "assets/amp.svg" },
   commandcode = { name = "Command Code", light = "assets/commandcode-light.svg", dark = "assets/commandcode-dark.svg" },
+  opencode = { name = "OpenCode", light = "assets/opencode-light.svg", dark = "assets/opencode-dark.svg" },
+  pi = { name = "Pi", icon = "assets/pi.svg" },
+  antigravity = { name = "Antigravity", icon = "assets/antigravity.svg" },
 }
 
 function M.iconPath(agent)

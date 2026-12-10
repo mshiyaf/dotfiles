@@ -197,12 +197,12 @@ def amp_providers() -> list:
 # ── Live sessions (Herdr Core) ────────────────────────────────────────────────
 
 
-HC_AGENT_ALIASES = {"claude-code": "claude", "cmd": "commandcode", "command-code": "commandcode"}
-# hc reports the current foreground program as the agent and keeps the last status after
+HC_AGENT_ALIASES = {"claude-code": "claude", "cmd": "commandcode", "command-code": "commandcode", "agy": "antigravity"}
+# hc reports the app an agent announces for itself (else the started program) and keeps the last status after
 # a nested agent exits back to a shell, so only known agent programs are listed, whatever
 # their status. An unknown program (any shell included) is never an agent.
 HC_AGENTS = {
-    "claude", "codex", "amp", "commandcode", "agy", "antigravity", "pi",
+    "claude", "codex", "amp", "commandcode", "antigravity", "pi", "opencode",
     "gemini", "gemini-cli", "kimi", "kimi-code",
 }
 # Extra guard on the `hc get` foreground program.

@@ -19,7 +19,7 @@ It shows quota usage for Claude Code, Codex, Amp, and Command Code, switches sav
   Clicking a session brings its terminal into view in Herdr and raises the app window in niri.
   If the Herdr app has no window, clicking starts it first (a bare `herdr-app`) and waits up to ten seconds for it to answer.
 - Desktop alerts when an agent session becomes blocked or reports an error.
-  The alert title shows the agent and, when known, its space (`agy needs you · dotfiles`).
+  The alert title shows the agent and, when known, its space (`Antigravity needs you · dotfiles`).
   Its body shows the brief or session title and any status message, followed by “Open it from the board (Ctrl+Shift+A) or the Agents panel.”
   Each stretch of blocked or error status alerts once, even across Noctalia restarts.
   The `notify_sessions` setting (Agent session alerts) is on by default.
@@ -68,4 +68,15 @@ noctalia msg plugins enable mshiyaf/agents
 
 Panels do not hot-reload; after editing `panel.luau` or `plugin.toml`, disable and re-enable the plugin.
 
-Brand marks in `assets/` come from [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT).
+## Brand marks
+
+The Claude, Codex, Amp, and Command Code marks in `assets/` come from [lobehub/lobe-icons](https://github.com/lobehub/lobe-icons) (MIT).
+The others come from each project directly.
+All marks remain trademarks of their owners and are used only to identify the product.
+
+| Asset | Source | Licence |
+| --- | --- | --- |
+| `pi.svg` | [earendil-works/pi, `pi-logo-on-dark.svg`](https://github.com/earendil-works/pi/blob/619d4fd302e0062166052d0f199d24c2777ced4e/apps/p4-mac/App/AppIcon.icon/Assets/pi-logo-on-dark.svg) (identical to the on-light file) | MIT |
+| `opencode-light.svg` | [anomalyco/opencode, `packages/identity/mark.svg`](https://github.com/anomalyco/opencode/blob/3e3c22bd3a82545c5c2bc0479721a379bd9273d9/packages/identity/mark.svg), outer wrapper removed | MIT |
+| `opencode-dark.svg` | [anomalyco/opencode, `packages/identity/mark-light.svg`](https://github.com/anomalyco/opencode/blob/3e3c22bd3a82545c5c2bc0479721a379bd9273d9/packages/identity/mark-light.svg) | MIT |
+| `antigravity.svg` | [antigravity.google/favicon.svg](https://antigravity.google/favicon.svg), backdrop disc removed and viewBox cropped | Google; no open licence published for the mark |
