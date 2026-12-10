@@ -1,5 +1,12 @@
 # TODO
 
+## Push guard
+
+- [ ] Fix the Python reading's crashes (ValueError) on comments with apostrophes (`echo a # don't`) and heredocs (`python3 - <<'PY'`, heredocs inside `hc run '...'`): 5 real false blocks in the shadow log 2026-12-09/10.
+  Fail closed on a crash stays (decided 2026-12-10); the "trust Go when Python crashes" rule was dropped after two reviews found Go cannot see code in rc files, scripts run by path, variable `find -exec`, or git `include.path`.
+  That work is kept on branch `park/push-guard-go-trust`; brief in `.agents/briefs/done/push-guard-false-blocks.md`.
+- [ ] Close four older gaps both readings allow on main: `git for-each-repo --config=<key> push`, `ssh host 'git push'`, zsh glob qualifier `ls *(e:'git push':)`, `x="git push"; echo ${(e)x}`.
+
 ## Requirements capture
 
 - [ ] Build `transcribe` and the `req-doc` skill (parked 2026-12-09).
