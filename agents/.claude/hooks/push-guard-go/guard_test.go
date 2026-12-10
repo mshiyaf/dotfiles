@@ -880,3 +880,35 @@ func TestTasksetPidMode(t *testing.T) {
 		expectRule(t, "taskset -c $mask git push", d, "wrapper-option-fields")
 	}
 }
+
+// applyPatchPayload is a Codex PreToolUse payload for its file-edit tool: Codex
+// runs the hook for every tool when no matcher is set, with tool_name
+// "apply_patch" and the patch text in tool_input.command. The patch edits a
+// script that mentions a push and has an unbalanced quote.
+func applyPatchPayload(name string) []byte {
+	patch := "*** Begin Patch\n*** Update File: scripts/release.sh\n@@ release() {\n   git tag \"v$1\"\n   git push origin main\n-  echo done\n+  echo \"released v$1, don't forget\n }\n*** End Patch\n"
+	b, _ := json.Marshal(map[string]any{
+		"session_id": "s", "turn_id": "t", "transcript_path": nil, "cwd": "/tmp",
+		"hook_event_name": "PreToolUse", "model": "gpt-5.5", "permission_mode": "bypassPermissions",
+		"tool_name": name, "tool_use_id": "call_1", "tool_input": map[string]any{"command": patch},
+	})
+	return b
+}
+
+func TestApplyPatchPayloadIsNotAShellCommand(t *testing.T) {
+	r, _ := readingsFor("zsh")
+	if _, f := decide(applyPatchPayload("apply_patch"), r); f != nil {
+		t.Errorf("apply_patch: want allow, got %s", f)
+	}
+	// Only the exact name: anything else is read as today.
+	for _, name := range []string{"Apply_patch", "apply_patch ", " apply_patch", "apply_patchx", "functions.apply_patch", "Bash", "exec_command"} {
+		if _, f := decide(applyPatchPayload(name), r); f == nil {
+			t.Errorf("%q: want deny, got allow", name)
+		}
+	}
+	// A tool_name that is not a string stays as today.
+	raw := strings.Replace(string(applyPatchPayload("apply_patch")), `"tool_name":"apply_patch"`, `"tool_name":["apply_patch"]`, 1)
+	if _, f := decide([]byte(raw), r); f == nil {
+		t.Errorf("array tool_name: want deny, got allow")
+	}
+}

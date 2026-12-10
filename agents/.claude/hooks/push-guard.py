@@ -40,6 +40,11 @@ MAX_VANISHING = 6
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SHELL_TOOL_NAME = re.compile(r"bash|shell|exec|command|terminal", re.I)
 COMMAND_FIELDS = ("command", "cmd", "argv", "script", "shell_command")
+# Codex's file-edit tool: Codex runs PreToolUse hooks for it too (no matcher in
+# agents/.codex/hooks.json), with the patch text, not a shell command, in
+# tool_input.command. Only a tool_name exactly equal to this string is skipped;
+# a shell command that runs apply_patch is still checked through its own payload.
+FILE_EDIT_TOOL = "apply_patch"
 ASSIGN = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*\+?=")
 KEYWORDS = {"if", "then", "else", "elif", "do", "while", "until", "!", "{", "}", "coproc"}
 PUNCT = ";()<>|&\n"
@@ -929,6 +934,8 @@ def payload_commands(payload):
     """Return the command values to scan, [] to pass, or raise if unrecognised."""
     if not isinstance(payload, dict):
         raise GuardError("payload is not an object")
+    if payload.get("tool_name") == FILE_EDIT_TOOL:
+        return []
     tool_input = payload.get("tool_input")
     name = str(payload.get("tool_name") or "")
     if isinstance(tool_input, str):

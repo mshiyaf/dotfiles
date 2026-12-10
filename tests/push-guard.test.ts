@@ -1379,3 +1379,57 @@ describe("worker git-level push backstop", () => {
     }
   });
 });
+
+// Codex runs the PreToolUse hook for its file-edit tool too (no matcher in
+// agents/.codex/hooks.json): tool_name "apply_patch", the patch text in
+// tool_input.command. This patch edits a script that mentions a push and has an
+// unbalanced quote, so reading it as shell would deny.
+const applyPatchPayload = (toolName: unknown) =>
+  JSON.stringify({
+    session_id: "s",
+    turn_id: "t",
+    transcript_path: null,
+    cwd: "/tmp",
+    hook_event_name: "PreToolUse",
+    model: "gpt-5.5",
+    permission_mode: "bypassPermissions",
+    tool_name: toolName,
+    tool_use_id: "call_1",
+    tool_input: {
+      command:
+        '*** Begin Patch\n*** Update File: scripts/release.sh\n@@ release() {\n   git tag "v$1"\n   git push origin main\n-  echo done\n+  echo "released v$1, don\'t forget\n }\n*** End Patch\n',
+    },
+  });
+const notApplyPatch = ["Apply_patch", "apply_patch ", "apply_patchx", "functions.apply_patch", "Bash", ["apply_patch"]];
+
+describe("Codex apply_patch payload", () => {
+  const python = (payload: string) => {
+    const proc = Bun.spawnSync(["/usr/bin/python3", "-I", resolve(hooksSrc, "push-guard.py"), "deny"], {
+      stdin: new TextEncoder().encode(payload),
+      env: withTestGit(),
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString();
+    return out === "" ? null : JSON.parse(out).hookSpecificOutput;
+  };
+
+  test("the Python reading skips exactly apply_patch", () => {
+    expect(python(applyPatchPayload("apply_patch"))).toBeNull();
+  });
+
+  test.each(notApplyPatch.map((n) => [n]))("the Python reading still reads tool_name %p", (name) => {
+    expect(python(applyPatchPayload(name))?.permissionDecision).toBe("deny");
+  });
+
+  test("the hook allows apply_patch, with both readings or Python alone", () => {
+    for (const hook of [liveHook, hooksLayout("apply-patch-no-go")]) {
+      const r = hookRun(hook, ["deny", "--dialect", "zsh"], applyPatchPayload("apply_patch"));
+      expect(r.exitCode).toBe(0);
+      expect(r.decision).toBeNull();
+    }
+  });
+
+  test.each(notApplyPatch.map((n) => [n]))("the hook still denies the patch under tool_name %p", (name) => {
+    expect(hookRun(liveHook, ["deny", "--dialect", "zsh"], applyPatchPayload(name)).decision?.permissionDecision).toBe("deny");
+  });
+});

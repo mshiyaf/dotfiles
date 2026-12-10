@@ -26,6 +26,14 @@ import (
 var shellToolName = regexp.MustCompile(`(?i)bash|shell|exec|command|terminal`)
 var commandFields = []string{"command", "cmd", "argv", "script", "shell_command"}
 
+// fileEditTool is Codex's file-edit tool. Codex runs PreToolUse hooks for it
+// too (agents/.codex/hooks.json sets no matcher), with tool_name "apply_patch"
+// and the patch text, not a shell command, in tool_input.command. A payload
+// whose tool_name is exactly this string has nothing to check; any other name
+// is read as before. A shell command that runs apply_patch is still checked by
+// its own (shell tool) payload.
+const fileEditTool = "apply_patch"
+
 // payloadCommands returns the command values to check and their working
 // directory. A shell tool payload without a recognised command is an error.
 func payloadCommands(raw []byte) ([]any, string, error) {
@@ -47,6 +55,9 @@ func payloadCommands(raw []byte) ([]any, string, error) {
 	}
 	cwd, _ := obj["cwd"].(string)
 	name, _ := obj["tool_name"].(string)
+	if name == fileEditTool {
+		return nil, cwd, nil
+	}
 	if obj["tool_name"] != nil && name == "" {
 		name = fmt.Sprint(obj["tool_name"])
 	}
