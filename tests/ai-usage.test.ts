@@ -196,6 +196,23 @@ test.each([
   expect(env.requests()).toHaveLength(2);
 });
 
+test.each([
+  [["personal", "work"], "run ai-account login codex work"],
+  [[], "run codex login"],
+] as const)("suggests the Codex sign-in that keeps saved logins (profiles %p)", (profiles, hint) => {
+  const env = fixture();
+  const { profile } = env.writeExpiredCodex();
+  if (profiles.length) {
+    const dir = path.join(env.root, "home/.local/share/ai-accounts/codex");
+    fs.mkdirSync(dir, { recursive: true });
+    for (const name of profiles) fs.writeFileSync(path.join(dir, `${name}.json`), name === "work" ? profile : "{}");
+    fs.writeFileSync(path.join(dir, ".active"), "work\n");
+  }
+  const { stdout } = env.run({ status: 401, json: false });
+  expect(stdout).toContain(hint);
+  expect(stdout.includes("run codex login")).toBe(profiles.length === 0);
+});
+
 test("retries an unexpected local exception instead of caching it", () => {
   const env = fixture();
   env.writeKey();

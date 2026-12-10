@@ -675,6 +675,12 @@ const resetColor = (resetAt: number | null) => {
 };
 const isErrorNote = (note?: string) => /(?:HTTP \d+|not logged in|no .* returned|open .* rerun)/i.test(note ?? "");
 
+// Plain `codex login` revokes the login it replaces, including ai-account's saved copy of it.
+function codexLoginHint(account: string): string {
+  const saved = path.join(home, ".local/share/ai-accounts/codex", `${account}.json`);
+  return fs.existsSync(saved) ? `run ai-account login codex ${account}` : "run codex login";
+}
+
 function fetchStatus(row: Row): string {
   if (!row.lastError) return "";
   if (row.lastError.endsWith("HTTP 429") && row.retryAt !== undefined) {
@@ -683,7 +689,7 @@ function fetchStatus(row: Row): string {
   const detail = row.stale ? `cached ${Math.max(0, Math.floor((Date.now() - row.fetchedAt!) / 60_000))} min ago` : row.lastError;
   if (!/HTTP 40[13]$/.test(row.lastError)) return detail;
   const hint = row.agent === "Claude" ? "run claude /login"
-    : row.agent === "Codex" ? "run codex login"
+    : row.agent === "Codex" ? codexLoginHint(row.account)
     : row.agent === "OpenCode Go" ? "check the configured key" : "check your login";
   const refresh = row.fromCache ? "; ai-usage --refresh rechecks now" : "";
   return `${detail}, ${hint}${refresh}`;
