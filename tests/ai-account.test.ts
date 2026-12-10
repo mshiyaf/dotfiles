@@ -49,10 +49,18 @@ function fakeCodex(root: string, home: string) {
   fs.writeFileSync(path.join(bin, "codex"), `#!/bin/sh
 case "$*" in
   "app-server daemon version") echo '{"status":"running"}' ;;
-  "app-server daemon "*) echo "$3" >> "$HOME/daemon.log" ;;
+  "app-server daemon "*)
+    lock=unlocked; [ -d "$AI_ACCOUNT_HOME/.lock" ] && lock=locked
+    echo "$3 $lock" >> "$HOME/daemon.log"
+    if [ "$3" = start ] && [ -f "$HOME/start-fails" ]; then exit 1; fi ;;
   *login)
     folder="\${CODEX_HOME:-$HOME/.codex}"
     if [ -f "$folder/auth.json" ]; then cat "$folder/auth.json" >> "$HOME/revoked.log"; rm "$folder/auth.json"; fi
+    if [ -f "$HOME/login-waits" ]; then
+      [ "$(cat "$HOME/login-waits")" = ignore-term ] && trap '' TERM
+      echo "$$" > "$HOME/login.pid"
+      exec sleep 30
+    fi
     [ -f "$HOME/next-login.json" ] || exit 1
     cp "$HOME/next-login.json" "$folder/auth.json" ;;
 esac
@@ -61,6 +69,44 @@ esac
 }
 
 const readJsonFile = (file: string) => JSON.parse(fs.readFileSync(file, "utf8"));
+
+// A Codex home with "personal" saved and active, and a "work" login ready to be signed in to.
+function codexWorkspace() {
+  const { root, home, accounts } = workspace();
+  const env = { ...fakeCodex(root, home), AI_ACCOUNT_HOME: accounts };
+  const live = path.join(home, ".codex/auth.json");
+  writeJson(live, codexCredential("personal"));
+  expect(runWith(env, home, accounts, "save", "codex", "personal").exitCode).toBe(0);
+  writeJson(path.join(home, "next-login.json"), codexCredential("work"));
+  const saved = (name: string) => path.join(accounts, "codex", `${name}.json`);
+  const run = (...arguments_: string[]) => runWith(env, home, accounts, ...arguments_);
+  return { root, home, accounts, env, live, saved, run };
+}
+
+// Run ai-account with one filesystem call failing for the active-profile marker, as a full disk would.
+function runFailing(operation: "writeFileSync" | "renameSync", space: ReturnType<typeof codexWorkspace>, ...arguments_: string[]) {
+  const preload = path.join(space.root, "disk-full.ts");
+  fs.writeFileSync(preload, `
+import fs from "node:fs";
+const real = fs.${operation};
+let failed = false;
+fs.${operation} = (...args) => {
+  const target = String(args[${operation === "renameSync" ? 1 : 0}]);
+  if (!failed && target.includes("/.active")) {
+    failed = true;
+    throw new Error("ENOSPC: no space left on device");
+  }
+  return real(...args);
+};
+`);
+  return Bun.spawnSync([process.execPath, "--preload", preload, script, ...arguments_], {
+    env: { ...process.env, HOME: space.home, ...space.env },
+    stdout: "pipe",
+    stderr: "pipe",
+  });
+}
+
+const filesUnder = (directory: string) => (fs.readdirSync(directory, { recursive: true }) as string[]).sort();
 
 afterEach(() => {
   for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
@@ -106,7 +152,7 @@ describe("ai-account", () => {
     expect(readJsonFile(path.join(accounts, "codex/personal.json"))).toEqual(codexCredential("personal"));
     expect(readJsonFile(path.join(accounts, "codex/work.json"))).toEqual(codexCredential("work"));
     expect(runWith(env, home, accounts, "current", "codex").stdout.toString()).toBe("work\n");
-    expect(fs.readFileSync(path.join(home, "daemon.log"), "utf8")).toBe("stop\nstart\n");
+    expect(fs.readFileSync(path.join(home, "daemon.log"), "utf8")).toBe("stop locked\nstart locked\n");
     expect(fs.statSync(live).mode & 0o777).toBe(0o600);
     expect(fs.readdirSync(accounts)).toEqual(["codex"]);
   });
@@ -126,6 +172,87 @@ describe("ai-account", () => {
     expect(fs.existsSync(path.join(accounts, "codex/work.json"))).toBe(false);
     expect(fs.existsSync(path.join(home, "daemon.log"))).toBe(false);
     expect(fs.readdirSync(accounts)).toEqual(["codex"]);
+  });
+
+  test.each(["writeFileSync", "renameSync"] as const)("a Codex sign-in that cannot be installed changes nothing (%s)", (operation) => {
+    const space = codexWorkspace();
+    const before = filesUnder(space.accounts);
+
+    const result = runFailing(operation, space, "login", "codex", "work");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain("ENOSPC");
+    expect(readJsonFile(space.live)).toEqual(codexCredential("personal"));
+    expect(space.run("current", "codex").stdout.toString()).toBe("personal\n");
+    expect(readJsonFile(space.saved("personal"))).toEqual(codexCredential("personal"));
+    expect(filesUnder(space.accounts)).toEqual(before);
+    expect(fs.readdirSync(path.dirname(space.live))).toEqual(["auth.json"]);
+    expect(fs.readFileSync(path.join(space.home, "daemon.log"), "utf8")).toBe("stop locked\nstart locked\n");
+  });
+
+  test.each(["writeFileSync", "renameSync"] as const)("a failed switch keeps the live login and active profile together (%s)", (operation) => {
+    const space = codexWorkspace();
+    writeJson(space.saved("work"), codexCredential("work"));
+
+    expect(runFailing(operation, space, "switch", "codex", "work").exitCode).toBe(1);
+    expect(readJsonFile(space.live)).toEqual(codexCredential("personal"));
+    expect(space.run("current", "codex").stdout.toString()).toBe("personal\n");
+
+    expect(space.run("switch", "codex", "work").exitCode).toBe(0);
+    expect(readJsonFile(space.saved("personal"))).toEqual(codexCredential("personal"));
+    expect(readJsonFile(space.saved("work"))).toEqual(codexCredential("work"));
+  });
+
+  test.each([
+    ["SIGTERM", "wait"],
+    ["SIGINT", "wait"],
+    ["SIGHUP", "wait"],
+    ["SIGTERM", "ignore-term"],
+  ] as const)("%s during a Codex sign-in stops it and installs nothing (%s)", async (signal, mode) => {
+    const space = codexWorkspace();
+    fs.writeFileSync(path.join(space.home, "login-waits"), mode);
+    const wrapper = Bun.spawn([script, "login", "codex", "work"], {
+      env: { ...process.env, HOME: space.home, ...space.env },
+      stdout: "ignore",
+      stderr: "pipe",
+    });
+    const pidFile = path.join(space.home, "login.pid");
+    let child = 0;
+    try {
+      for (let i = 0; i < 200 && !child; i++) {
+        await Bun.sleep(20);
+        child = fs.existsSync(pidFile) ? Number(fs.readFileSync(pidFile, "utf8")) : 0;
+      }
+      expect(child).toBeGreaterThan(0);
+      wrapper.kill(signal);
+
+      const exitCode = await Promise.race([wrapper.exited, Bun.sleep(6_000).then(() => "still running")]);
+      expect(exitCode).toBe(1);
+      expect(await new Response(wrapper.stderr).text()).toContain(`stopped by ${signal}`);
+      expect(() => process.kill(child, 0)).toThrow();
+      expect(readJsonFile(space.live)).toEqual(codexCredential("personal"));
+      expect(fs.readdirSync(space.accounts)).toEqual(["codex"]);
+      expect(fs.existsSync(space.saved("work"))).toBe(false);
+      expect(fs.existsSync(path.join(space.home, "daemon.log"))).toBe(false);
+    } finally {
+      wrapper.kill("SIGKILL");
+      try {
+        if (child) process.kill(child, "SIGKILL");
+      } catch {}
+    }
+  }, 15_000);
+
+  test.each(["switch", "login"] as const)("reports a Codex daemon that does not start again after %s", (command) => {
+    const space = codexWorkspace();
+    if (command === "switch") writeJson(space.saved("work"), codexCredential("work"));
+    fs.writeFileSync(path.join(space.home, "start-fails"), "");
+
+    const result = space.run(command, "codex", "work");
+    expect(result.exitCode).toBe(1);
+    expect(result.stderr.toString()).toContain('now using "work"');
+    expect(result.stderr.toString()).toContain("codex app-server daemon start");
+    expect(result.stdout.toString()).not.toContain("restarted");
+    expect(readJsonFile(space.live)).toEqual(codexCredential("work"));
+    expect(space.run("current", "codex").stdout.toString()).toBe("work\n");
   });
 
   test("rejects a malformed profile without replacing live credentials", () => {

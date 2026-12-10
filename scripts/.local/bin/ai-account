@@ -13,6 +13,7 @@ type Provider = {
 };
 
 const home = os.homedir();
+const terminationSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
 const accountHome = process.env.AI_ACCOUNT_HOME ?? path.join(home, ".local", "share", "ai-accounts");
 const providers: Record<ProviderName, Provider> = {
   claude: {
@@ -69,10 +70,11 @@ function activeFile(provider: ProviderName): string {
 
 // Shared with the Noctalia agents plugin, which refreshes inactive profiles in the background.
 // A directory is created atomically, so it doubles as a cross-language lock.
-function withLock<T>(fn: () => T): T {
+function withLock<T>(fn: (stillHeld: () => void) => T): T {
   const lock = path.join(accountHome, ".lock");
   fs.mkdirSync(accountHome, { recursive: true, mode: 0o700 });
-  const deadline = Date.now() + 15_000;
+  // Longer than the stale age, so a waiter outlasts a daemon restart.
+  const deadline = Date.now() + 45_000;
   for (;;) {
     try {
       fs.mkdirSync(lock);
@@ -89,7 +91,7 @@ function withLock<T>(fn: () => T): T {
     }
   }
   try {
-    return fn();
+    return fn(() => fs.utimesSync(lock, new Date(), new Date()));
   } finally {
     fs.rmSync(lock, { recursive: true, force: true });
   }
@@ -101,7 +103,8 @@ function withLock<T>(fn: () => T): T {
 function codexDaemon(action: "status" | "stop" | "start"): boolean {
   if (!Bun.which("codex")) return false;
   const args = action === "status" ? ["version"] : [action];
-  const result = Bun.spawnSync(["codex", "app-server", "daemon", ...args], { stdout: "pipe", stderr: "pipe" });
+  // The timeout stays under the lock's stale age.
+  const result = Bun.spawnSync(["codex", "app-server", "daemon", ...args], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
   if (action !== "status") return result.exitCode === 0;
   try {
     return JSON.parse(result.stdout.toString()).status === "running";
@@ -123,12 +126,51 @@ function readCredential(file: string, provider: Provider): Buffer {
   return raw;
 }
 
-function writePrivate(file: string, contents: Buffer | string) {
-  fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
-  const temporary = `${file}.tmp-${process.pid}`;
-  fs.writeFileSync(temporary, contents, { mode: 0o600 });
-  fs.renameSync(temporary, file);
-  fs.chmodSync(file, 0o600);
+// Replace several private files together. New contents and copies of the old ones are all written
+// first, so a full disk changes nothing and undoing a half-finished replacement needs only renames.
+function replaceFiles(files: Map<string, Buffer | string>) {
+  const temporary: string[] = [];
+  const stage = (file: string, contents: Buffer | string, kind: string) => {
+    const staged = `${file}.${kind}-${process.pid}`;
+    temporary.push(staged);
+    fs.mkdirSync(path.dirname(file), { recursive: true, mode: 0o700 });
+    fs.writeFileSync(staged, contents, { mode: 0o600 });
+    fs.chmodSync(staged, 0o600);
+    return staged;
+  };
+  try {
+    const changes = [...files].map(([file, contents]) => ({
+      file,
+      next: stage(file, contents, "tmp"),
+      previous: fs.existsSync(file) ? stage(file, fs.readFileSync(file), "undo") : null,
+    }));
+    let replaced = 0;
+    try {
+      for (const { next, file } of changes) {
+        fs.renameSync(next, file);
+        replaced++;
+      }
+    } catch (error) {
+      for (const { previous, file } of changes.slice(0, replaced).reverse()) {
+        if (previous) fs.renameSync(previous, file);
+        else fs.rmSync(file);
+      }
+      throw error;
+    }
+  } finally {
+    for (const file of temporary) fs.rmSync(file, { force: true });
+  }
+}
+
+// Hold termination signals back so they cannot land between two related writes.
+function uninterrupted<T>(fn: () => T): T {
+  const ignore = () => {};
+  for (const signal of terminationSignals) process.on(signal, ignore);
+  try {
+    return fn();
+  } finally {
+    for (const signal of terminationSignals) process.off(signal, ignore);
+  }
 }
 
 function activeProfile(provider: ProviderName): string | null {
@@ -151,17 +193,20 @@ function profilesFor(provider: ProviderName): string[] {
   }
 }
 
-function persistActive(providerName: ProviderName, provider: Provider) {
+// The live login, filed under the profile it belongs to.
+function outgoingLogin(providerName: ProviderName, provider: Provider): Map<string, Buffer | string> {
   const active = activeProfile(providerName);
-  if (!active || !fs.existsSync(provider.credentialFile)) return;
-  writePrivate(profileFile(providerName, active), readCredential(provider.credentialFile, provider));
+  if (!active || !fs.existsSync(provider.credentialFile)) return new Map();
+  return new Map([[profileFile(providerName, active), readCredential(provider.credentialFile, provider)]]);
 }
 
 function save(providerName: ProviderName, provider: Provider, profile: string) {
-  withLock(() => {
-    writePrivate(profileFile(providerName, profile), readCredential(provider.credentialFile, provider));
-    writePrivate(activeFile(providerName), `${profile}\n`);
-  });
+  uninterrupted(() => withLock(() => {
+    replaceFiles(new Map<string, Buffer | string>([
+      [profileFile(providerName, profile), readCredential(provider.credentialFile, provider)],
+      [activeFile(providerName), `${profile}\n`],
+    ]));
+  }));
   console.log(`Saved current ${providerName} login as "${profile}".`);
 }
 
@@ -179,64 +224,88 @@ function chooseProfile(provider: ProviderName): string {
   return selected;
 }
 
-// Replace the live login, keeping the outgoing one saved under its profile.
-// Returns whether the Codex daemon had to be restarted.
-function activate(providerName: ProviderName, provider: Provider, profile: string, load: () => Buffer): boolean {
-  const restartDaemon = providerName === "codex" && codexDaemon("status");
-  if (restartDaemon && !codexDaemon("stop")) throw new Error("Could not stop the Codex app-server daemon.");
-  try {
-    withLock(() => {
-      persistActive(providerName, provider);
-      writePrivate(provider.credentialFile, load());
-      writePrivate(activeFile(providerName), `${profile}\n`);
-    });
-  } finally {
-    if (restartDaemon) codexDaemon("start");
-  }
-  return restartDaemon;
+// Make a profile live, keeping the outgoing login saved under its own. `fresh` is a new login to
+// store as that profile; without it the saved one is used. Returns whether the Codex daemon was
+// restarted, or null when a concurrent run had already made the switch.
+function activate(providerName: ProviderName, provider: Provider, profile: string, fresh?: Buffer): boolean | null {
+  // The daemon is stopped and started under the lock so two runs cannot interleave around it.
+  return uninterrupted(() => withLock((stillHeld) => {
+    if (!fresh && activeProfile(providerName) === profile) return null;
+    const restartDaemon = providerName === "codex" && codexDaemon("status");
+    stillHeld();
+    if (restartDaemon && !codexDaemon("stop")) throw new Error("Could not stop the Codex app-server daemon.");
+    stillHeld();
+
+    let failure: Error | undefined;
+    try {
+      // Read only now: a running daemon can still refresh the live login.
+      const files = outgoingLogin(providerName, provider);
+      const credential = fresh ?? readCredential(profileFile(providerName, profile), provider);
+      if (fresh) files.set(profileFile(providerName, profile), fresh);
+      files.set(provider.credentialFile, credential);
+      files.set(activeFile(providerName), `${profile}\n`);
+      replaceFiles(files);
+    } catch (error: any) {
+      failure = new Error(`Could not install the ${providerName} login, so the previous one was kept: ${error.message}`);
+    }
+    stillHeld();
+
+    if (restartDaemon && !codexDaemon("start")) {
+      const outcome = failure?.message ?? `${providerName} is now using "${profile}".`;
+      throw new Error(`${outcome}\nThe Codex app-server daemon did not start again. Run: codex app-server daemon start`);
+    }
+    if (failure) throw failure;
+    return restartDaemon;
+  }));
 }
 
 function switchProfile(providerName: ProviderName, provider: Provider, requested: string | undefined) {
   const profile = requested ? profileNamed(requested) : chooseProfile(providerName);
-  const source = profileFile(providerName, profile);
-  readCredential(source, provider);
-  if (activeProfile(providerName) === profile) {
+  readCredential(profileFile(providerName, profile), provider);
+  const restarted = activeProfile(providerName) === profile ? null : activate(providerName, provider, profile);
+  if (restarted === null) {
     console.log(`${providerName} is already using "${profile}".`);
     return;
   }
-
-  const restarted = activate(providerName, provider, profile, () => readCredential(source, provider));
   const note = restarted ? " The Codex daemon was restarted." : "";
   console.log(`Switched ${providerName} to "${profile}". Start a new ${providerName} session to use it.${note}`);
 }
 
-function runLogin(command: string[], env = process.env) {
-  const result = Bun.spawnSync(command, { env, stdin: "inherit", stdout: "inherit", stderr: "inherit" });
-  if (result.exitCode !== 0) throw new Error(`${command.join(" ")} failed or was cancelled.`);
+function loginFailed(command: string[]): Error {
+  return new Error(`${command.join(" ")} failed or was cancelled.`);
 }
 
 // `codex login` first revokes whatever login its home already holds, which would kill the saved
 // copy of that account. Sign in inside an empty private home, then install the result.
-function loginCodex(provider: Provider, profile: string) {
-  fs.mkdirSync(accountHome, { recursive: true, mode: 0o700 });
-  const folder = fs.mkdtempSync(path.join(accountHome, ".login-"));
-  // Stay alive through Ctrl-C so the temporary login is always removed.
-  const ignore = () => {};
-  const signals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
-  for (const signal of signals) process.on(signal, ignore);
+async function loginCodex(provider: Provider, profile: string) {
+  let child: ReturnType<typeof Bun.spawn> | undefined;
+  let stoppedBy: string | undefined;
+  let forceStop: ReturnType<typeof setTimeout> | undefined;
+  const stop = (signal: string) => {
+    stoppedBy ??= signal;
+    child?.kill("SIGTERM");
+    forceStop ??= setTimeout(() => child?.kill("SIGKILL"), 2_000);
+  };
+  for (const signal of terminationSignals) process.on(signal, stop);
+  let folder: string | undefined;
   try {
+    fs.mkdirSync(accountHome, { recursive: true, mode: 0o700 });
+    folder = fs.mkdtempSync(path.join(accountHome, ".login-"));
     const [codex, ...args] = provider.loginCommand;
-    runLogin([codex!, "-c", 'cli_auth_credentials_store="file"', ...args], { ...process.env, CODEX_HOME: folder });
-    const credential = readCredential(path.join(folder, "auth.json"), provider);
-    const restarted = activate("codex", provider, profile, () => {
-      writePrivate(profileFile("codex", profile), credential);
-      return credential;
+    const command = [codex!, "-c", 'cli_auth_credentials_store="file"', ...args];
+    child = Bun.spawn(command, {
+      env: { ...process.env, CODEX_HOME: folder }, stdin: "inherit", stdout: "inherit", stderr: "inherit",
     });
+    const exitCode = await child.exited;
+    if (stoppedBy) throw new Error(`Sign-in stopped by ${stoppedBy}; nothing was changed.`);
+    if (exitCode !== 0) throw loginFailed(provider.loginCommand);
+    const restarted = activate("codex", provider, profile, readCredential(path.join(folder, "auth.json"), provider));
     const note = restarted ? " The Codex daemon was restarted." : "";
     console.log(`Saved the new codex login as "${profile}".${note}`);
   } finally {
-    fs.rmSync(folder, { recursive: true, force: true });
-    for (const signal of signals) process.off(signal, ignore);
+    clearTimeout(forceStop);
+    if (folder) fs.rmSync(folder, { recursive: true, force: true });
+    for (const signal of terminationSignals) process.off(signal, stop);
   }
 }
 
@@ -274,11 +343,12 @@ async function main() {
     const profile = profileNamed(profileArgument);
     console.log(`Opening the ${providerName} login flow for "${profile}"...`);
     if (providerName === "codex") {
-      loginCodex(provider, profile);
+      await loginCodex(provider, profile);
       return;
     }
-    withLock(() => persistActive(providerName, provider));
-    runLogin(provider.loginCommand);
+    withLock(() => replaceFiles(outgoingLogin(providerName, provider)));
+    const result = Bun.spawnSync(provider.loginCommand, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
+    if (result.exitCode !== 0) throw loginFailed(provider.loginCommand);
     save(providerName, provider, profile);
     return;
   }

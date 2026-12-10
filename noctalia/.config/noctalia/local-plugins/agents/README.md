@@ -57,6 +57,8 @@ That restart interrupts running Codex CLI sessions, which is why the panel asks 
 
 Sign in runs `ai-account login <provider> <profile>`.
 `codex login` revokes whatever login its home already holds, so for Codex this signs in inside a private temporary home and then swaps the result in the same way, daemon restart included.
+Stopping the sign-in (closing the terminal, Ctrl-C, or SIGTERM) installs nothing, and a sign-in or switch that cannot be written keeps the previous login.
+A daemon that does not start again is reported as a failure.
 Running `codex login` by hand still revokes the active account's saved login.
 
 ## Install
