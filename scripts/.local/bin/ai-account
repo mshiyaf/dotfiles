@@ -14,6 +14,9 @@ type Provider = {
 
 const home = os.homedir();
 const terminationSignals = ["SIGINT", "SIGTERM", "SIGHUP"] as const;
+const LOCK_WAIT_SECONDS = 45;
+const DAEMON_TIMEOUT_MS = 20_000;
+const DAEMON_RESTART_FAILED = 2;
 const accountHome = process.env.AI_ACCOUNT_HOME ?? path.join(home, ".local", "share", "ai-accounts");
 const providers: Record<ProviderName, Provider> = {
   claude: {
@@ -40,7 +43,8 @@ function usage(): never {
   ai-account login <claude|codex> <profile>
   ai-account switch <claude|codex> [profile]
 
-Omit the profile from switch to choose one with fzf.`);
+Omit the profile from switch to choose one with fzf.
+Exit status ${DAEMON_RESTART_FAILED} means the account changed and the Codex daemon needs a manual restart.`);
   process.exit(1);
 }
 
@@ -68,50 +72,49 @@ function activeFile(provider: ProviderName): string {
   return path.join(providerDirectory(provider), ".active");
 }
 
-// Shared with the Noctalia agents plugin, which refreshes inactive profiles in the background.
-// A directory is created atomically, so it doubles as a cross-language lock.
-function withLock<T>(fn: (stillHeld: () => void) => T): T {
-  const lock = path.join(accountHome, ".lock");
+async function withLock<T>(fn: () => T | Promise<T>, signal?: AbortSignal): Promise<T> {
+  const lockFile = path.join(accountHome, ".account.lock");
+  const flock = Bun.which("flock");
+  if (!flock) throw new Error("flock is required to change accounts.");
+  signal?.throwIfAborted();
   fs.mkdirSync(accountHome, { recursive: true, mode: 0o700 });
-  // Longer than the stale age, so a waiter outlasts a daemon restart.
-  const deadline = Date.now() + 45_000;
-  for (;;) {
-    try {
-      fs.mkdirSync(lock);
-      break;
-    } catch (error: any) {
-      if (error?.code !== "EEXIST") throw error;
-      const age = Date.now() - fs.statSync(lock, { throwIfNoEntry: false })?.mtimeMs!;
-      if (age > 30_000) {
-        fs.rmSync(lock, { recursive: true, force: true });
-        continue;
-      }
-      if (Date.now() > deadline) throw new Error(`Timed out waiting for ${lock}.`);
-      Bun.sleepSync(100);
-    }
-  }
+  const { O_CREAT, O_RDWR, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  const fd = fs.openSync(lockFile, O_CREAT | O_RDWR | O_NOFOLLOW | O_NONBLOCK, 0o600);
   try {
-    return fn(() => fs.utimesSync(lock, new Date(), new Date()));
+    if (!fs.fstatSync(fd).isFile()) throw new Error(`Invalid lock file at ${lockFile}.`);
+    // flock locks the inherited open file description until we close it. Keep
+    // the inode in place so every waiter uses the same lock, even after a crash.
+    const locker = Bun.spawn([flock, "-x", "-w", String(LOCK_WAIT_SECONDS), "-E", "75", "3"], {
+      stdio: ["ignore", "ignore", "inherit", fd],
+      signal,
+    });
+    const exitCode = await locker.exited;
+    signal?.throwIfAborted();
+    if (exitCode === 75) throw new Error(`Timed out waiting for ${lockFile}.`);
+    if (exitCode !== 0) throw new Error(`Could not lock ${lockFile}.`);
+    return await fn();
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true });
+    fs.closeSync(fd);
   }
 }
 
 // Codex CLI sessions share an app-server daemon that keeps the login in memory and writes
 // refreshed tokens back to auth.json. Stop it before swapping so the old account can't be
 // written back, then start it again so new sessions pick up the new login.
-function codexDaemon(action: "status" | "stop" | "start"): boolean {
-  if (!Bun.which("codex")) return false;
-  const args = action === "status" ? ["version"] : [action];
-  // The timeout stays under the lock's stale age.
-  const result = Bun.spawnSync(["codex", "app-server", "daemon", ...args], { stdout: "pipe", stderr: "pipe", timeout: 20_000 });
-  if (action !== "status") return result.exitCode === 0;
+async function codexDaemon(action: "stop" | "start"): Promise<string | null> {
   try {
-    return JSON.parse(result.stdout.toString()).status === "running";
+    const child = Bun.spawn(["codex", "app-server", "daemon", action], {
+      stdout: "pipe", stderr: "ignore", timeout: DAEMON_TIMEOUT_MS, killSignal: "SIGKILL",
+    });
+    if (await child.exited === 0) return action === "stop" ? await new Response(child.stdout).text() : "";
+    await child.stdout.cancel();
   } catch {
-    return false;
+    // A failed spawn or unreadable response also leaves the daemon state unknown.
   }
+  return null;
 }
+
+class DaemonRestartFailed extends Error {}
 
 function readCredential(file: string, provider: Provider): Buffer {
   let raw: Buffer;
@@ -162,12 +165,11 @@ function replaceFiles(files: Map<string, Buffer | string>) {
   }
 }
 
-// Hold termination signals back so they cannot land between two related writes.
-function uninterrupted<T>(fn: () => T): T {
+async function uninterrupted<T>(fn: () => T | Promise<T>): Promise<T> {
   const ignore = () => {};
   for (const signal of terminationSignals) process.on(signal, ignore);
   try {
-    return fn();
+    return await fn();
   } finally {
     for (const signal of terminationSignals) process.off(signal, ignore);
   }
@@ -200,8 +202,8 @@ function outgoingLogin(providerName: ProviderName, provider: Provider): Map<stri
   return new Map([[profileFile(providerName, active), readCredential(provider.credentialFile, provider)]]);
 }
 
-function save(providerName: ProviderName, provider: Provider, profile: string) {
-  uninterrupted(() => withLock(() => {
+async function save(providerName: ProviderName, provider: Provider, profile: string) {
+  await withLock(() => uninterrupted(() => {
     replaceFiles(new Map<string, Buffer | string>([
       [profileFile(providerName, profile), readCredential(provider.credentialFile, provider)],
       [activeFile(providerName), `${profile}\n`],
@@ -227,42 +229,65 @@ function chooseProfile(provider: ProviderName): string {
 // Make a profile live, keeping the outgoing login saved under its own. `fresh` is a new login to
 // store as that profile; without it the saved one is used. Returns whether the Codex daemon was
 // restarted, or null when a concurrent run had already made the switch.
-function activate(providerName: ProviderName, provider: Provider, profile: string, fresh?: Buffer): boolean | null {
+function activate(providerName: ProviderName, provider: Provider, profile: string, fresh?: Buffer, signal?: AbortSignal) {
   // The daemon is stopped and started under the lock so two runs cannot interleave around it.
-  return uninterrupted(() => withLock((stillHeld) => {
+  return withLock(async () => {
     if (!fresh && activeProfile(providerName) === profile) return null;
-    const restartDaemon = providerName === "codex" && codexDaemon("status");
-    stillHeld();
-    if (restartDaemon && !codexDaemon("stop")) throw new Error("Could not stop the Codex app-server daemon.");
-    stillHeld();
+    let restartDaemon = false;
+    if (providerName === "codex") {
+      // A failed version probe cannot distinguish a stopped daemon from an
+      // unreachable one. Stop reports whether it stopped a daemon or found none.
+      const response = await codexDaemon("stop");
+      let status: unknown;
+      try {
+        status = JSON.parse(response ?? "").status;
+      } catch {}
+      if (status !== "stopped" && status !== "notRunning") {
+        signal?.throwIfAborted();
+        throw new Error("Could not confirm the Codex app-server daemon was stopped. The previous login was kept.");
+      }
+      restartDaemon = status === "stopped";
+    }
 
     let failure: Error | undefined;
     try {
+      signal?.throwIfAborted();
       // Read only now: a running daemon can still refresh the live login.
       const files = outgoingLogin(providerName, provider);
       const credential = fresh ?? readCredential(profileFile(providerName, profile), provider);
       if (fresh) files.set(profileFile(providerName, profile), fresh);
       files.set(provider.credentialFile, credential);
       files.set(activeFile(providerName), `${profile}\n`);
+      if (signal) {
+        // Give a signal received during preparation a chance to cancel before
+        // the synchronous transaction begins.
+        await new Promise<void>((resolve) => setImmediate(resolve));
+        signal.throwIfAborted();
+      }
       replaceFiles(files);
-    } catch (error: any) {
-      failure = new Error(`Could not install the ${providerName} login, so the previous one was kept: ${error.message}`);
+    } catch (error) {
+      const detail = error instanceof Error ? error.message : String(error);
+      failure = signal?.aborted && signal.reason instanceof Error ? signal.reason
+        : new Error(`Could not install the ${providerName} login, so the previous one was kept: ${detail}`);
     }
-    stillHeld();
 
-    if (restartDaemon && !codexDaemon("start")) {
-      const outcome = failure?.message ?? `${providerName} is now using "${profile}".`;
-      throw new Error(`${outcome}\nThe Codex app-server daemon did not start again. Run: codex app-server daemon start`);
+    if (restartDaemon && (await codexDaemon("start")) === null) {
+      const recovery = "Run: codex app-server daemon start";
+      if (failure) {
+        throw new Error(`${failure.message}\nThe Codex daemon restart failed. ${recovery}`);
+      }
+      const outcome = fresh ? "Signed in to Codex as" : "Switched Codex to";
+      throw new DaemonRestartFailed(`${outcome} "${profile}", but the daemon restart failed. ${recovery}`);
     }
     if (failure) throw failure;
     return restartDaemon;
-  }));
+  }, signal);
 }
 
-function switchProfile(providerName: ProviderName, provider: Provider, requested: string | undefined) {
+async function switchProfile(providerName: ProviderName, provider: Provider, requested: string | undefined) {
   const profile = requested ? profileNamed(requested) : chooseProfile(providerName);
   readCredential(profileFile(providerName, profile), provider);
-  const restarted = activeProfile(providerName) === profile ? null : activate(providerName, provider, profile);
+  const restarted = await uninterrupted(() => activate(providerName, provider, profile));
   if (restarted === null) {
     console.log(`${providerName} is already using "${profile}".`);
     return;
@@ -279,12 +304,14 @@ function loginFailed(command: string[]): Error {
 // copy of that account. Sign in inside an empty private home, then install the result.
 async function loginCodex(provider: Provider, profile: string) {
   let child: ReturnType<typeof Bun.spawn> | undefined;
-  let stoppedBy: string | undefined;
+  const cancellation = new AbortController();
   let forceStop: ReturnType<typeof setTimeout> | undefined;
   const stop = (signal: string) => {
-    stoppedBy ??= signal;
-    child?.kill("SIGTERM");
-    forceStop ??= setTimeout(() => child?.kill("SIGKILL"), 2_000);
+    cancellation.abort(new Error(`Sign-in stopped by ${signal}; the previous login was kept.`));
+    if (child) {
+      child.kill("SIGTERM");
+      forceStop ??= setTimeout(() => child?.kill("SIGKILL"), 2_000);
+    }
   };
   for (const signal of terminationSignals) process.on(signal, stop);
   let folder: string | undefined;
@@ -297,9 +324,12 @@ async function loginCodex(provider: Provider, profile: string) {
       env: { ...process.env, CODEX_HOME: folder }, stdin: "inherit", stdout: "inherit", stderr: "inherit",
     });
     const exitCode = await child.exited;
-    if (stoppedBy) throw new Error(`Sign-in stopped by ${stoppedBy}; nothing was changed.`);
+    child = undefined;
+    clearTimeout(forceStop);
+    cancellation.signal.throwIfAborted();
     if (exitCode !== 0) throw loginFailed(provider.loginCommand);
-    const restarted = activate("codex", provider, profile, readCredential(path.join(folder, "auth.json"), provider));
+    const fresh = readCredential(path.join(folder, "auth.json"), provider);
+    const restarted = await activate("codex", provider, profile, fresh, cancellation.signal);
     const note = restarted ? " The Codex daemon was restarted." : "";
     console.log(`Saved the new codex login as "${profile}".${note}`);
   } finally {
@@ -332,11 +362,11 @@ async function main() {
     return;
   }
   if (command === "save") {
-    save(providerName, provider, profileNamed(profileArgument));
+    await save(providerName, provider, profileNamed(profileArgument));
     return;
   }
   if (command === "switch") {
-    switchProfile(providerName, provider, profileArgument);
+    await switchProfile(providerName, provider, profileArgument);
     return;
   }
   if (command === "login") {
@@ -346,10 +376,10 @@ async function main() {
       await loginCodex(provider, profile);
       return;
     }
-    withLock(() => replaceFiles(outgoingLogin(providerName, provider)));
+    await withLock(() => uninterrupted(() => replaceFiles(outgoingLogin(providerName, provider))));
     const result = Bun.spawnSync(provider.loginCommand, { stdin: "inherit", stdout: "inherit", stderr: "inherit" });
     if (result.exitCode !== 0) throw loginFailed(provider.loginCommand);
-    save(providerName, provider, profile);
+    await save(providerName, provider, profile);
     return;
   }
   usage();
@@ -357,5 +387,5 @@ async function main() {
 
 main().catch((error) => {
   console.error(`ai-account: ${error instanceof Error ? error.message : error}`);
-  process.exit(1);
+  process.exit(error instanceof DaemonRestartFailed ? DAEMON_RESTART_FAILED : 1);
 });

@@ -323,20 +323,36 @@ local function switchAccount(provider, profile)
   switching = true
   snapshot.switching = `{provider}:{profile}`
   publish()
-  local cmd = shared.userCommand(`ai-account switch {provider} {profile}`)
-  noctalia.runAsync(cmd, function(result)
+  local function finish(exitCode, message)
     switching = false
     snapshot.switching = nil
     local name = shared.AGENTS[provider].name
-    if result and result.exitCode == 0 then
-      noctalia.notify(`{name} account switched`, noctalia.string.trim(result.stdout or ""))
+    if exitCode == 0 then
+      noctalia.notify(`{name} account switched`, message)
+    elseif exitCode == 2 then
+      noctalia.notifyError(`{name} account switched, daemon restart failed`, message)
     else
-      local err = result and noctalia.string.trim(result.stderr or "") or ""
-      noctalia.notifyError(`{name} account switch failed`, err ~= "" and err or "ai-account failed")
+      noctalia.notifyError(`{name} account switch failed`, message ~= "" and message or "ai-account failed")
     end
     publish()
     refresh(false)
-  end, 60000)
+  end
+
+  -- runAsync caps the timeout at 60 seconds, shorter than the CLI's lock
+  -- wait plus daemon operations. Stream until the shell reports the exit code.
+  local cmd = shared.userCommand(`ai-account switch {provider} {profile} 2>&1; printf '\\n__ai_account_exit__=%s\\n' "$?"`)
+  local output = {}
+  local started = noctalia.runStream(cmd, function(line)
+    local exitCode = line:match("^__ai_account_exit__=(%d+)$")
+    if exitCode then
+      finish(tonumber(exitCode), noctalia.string.trim(table.concat(output, "\n")))
+    else
+      table.insert(output, line)
+    end
+  end)
+  if not started then
+    finish(1, "could not start ai-account")
+  end
 end
 
 -- ── Amp model routing ────────────────────────────────────────────────────────
