@@ -113,9 +113,12 @@ def main():
             binary = Path(scratch) / "push-guard"
             build_go_guard(binary)
             summary, denials = replay(args.snapshot, binary, args.dialect)
-        with args.report.open("x", encoding="utf-8") as report:
+        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.report.parent) as report:
             json.dump({"summary": summary, "denials": denials}, report, indent=2)
             report.write("\n")
+            report.flush()
+            # Publish the completed report without overwriting a concurrent run.
+            os.link(report.name, args.report)
     except (OSError, UnicodeError, subprocess.SubprocessError):
         parser.exit(1, "could not build the guard, read the snapshot, or write the report\n")
     except ValueError as error:
