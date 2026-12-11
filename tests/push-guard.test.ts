@@ -466,9 +466,11 @@ describe("Claude Code push guard hook", () => {
   });
 });
 
-// The four commands the Python guard cannot tokenize (ValueError): the Go reading
-// parses and allows them; the union still denies them until Phase 6.
+// Valid shell syntax that used to raise a Python tokenizer error.
 const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "echo a # don't", "echo $'a\\'b'"];
+const pythonHeredoc = "python3 - <<'PY'\n# it's Python data\nprint(1)\nPY\n";
+const herdrHeredoc = (tail = "") =>
+  "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n" + tail + "'";
 
 describe("Go reading alone", () => {
   const run = (command: string | string[], dialect = "zsh", env = withTestGit(), cwd: string | null = scratch) => {
@@ -776,7 +778,41 @@ describe("push-guard.sh with both readings", () => {
   const denyLine = (reason: string) =>
     JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 
-  test.each(valueErrorCases)("still denies the ValueError case %p (the union keeps Python's denial)", (command) => {
+  const pythonOnly = hooksLayout("python-quote-recovery");
+
+  test.each([
+    ...valueErrorCases,
+    pythonHeredoc,
+    herdrHeredoc(),
+    "echo a#b # don't",
+    'echo "#x" # don\'t',
+    "echo ${#var} # don't",
+    "git log --format='#%h' # don't",
+  ])("allows valid quoting in %p with and without Go", (command) => {
+    expect(run(command, pythonOnly)).toBeNull();
+    expect(run(command)).toBeNull();
+  });
+
+  test.each([
+    "git push # don't",
+    "# it's fine\nls; git push",
+    'python3 -c "print(1)" # what\'s\ngit push',
+    "echo $'a\\'b'; git push",
+    pythonHeredoc + "git push",
+    herdrHeredoc("git push\n"),
+    herdrHeredoc() + "; git push",
+  ])("finds the push in %p with and without Go", (command) => {
+    expect(run(command, pythonOnly)?.permissionDecisionReason).toContain("publishes commits");
+    expect(run(command)?.permissionDecision).toBe("deny");
+  });
+
+  test.each([
+    "echo don't",
+    "echo a # don't; git push",
+    "hc run --bg 'node - <<'\\''NODE'\\''\nconsole.log(1)\n'",
+    'bash -i -c ": # don\'t; git push"',
+  ])("fails closed when quoting or comment interpretation is unresolved in %p", (command) => {
+    expect(run(command, pythonOnly)?.permissionDecision).toBe("deny");
     expect(run(command)?.permissionDecision).toBe("deny");
   });
 
@@ -789,9 +825,10 @@ describe("push-guard.sh with both readings", () => {
   });
 
   test.skipIf(!hasGo)("logs a Python-only denial after answering", () => {
-    expect(run("echo a # don't")?.permissionDecision).toBe("deny");
+    const helper = "import sys\nsys.stdin.read()\nprint(" + JSON.stringify(denyLine("push guard: could not check this command (ValueError)")) + ")";
+    expect(run("echo safe", withHelper("python-error", helper))?.permissionDecision).toBe("deny");
     expect(require("node:fs").readFileSync(shadowLogPath, "utf8")).toContain(
-      '{"command":"echo a # don\'t","python":"error","go":"allow","denied_by":"python","rule":"python-error"}',
+      '{"command":"echo safe","python":"error","go":"allow","denied_by":"python","rule":"python-error"}',
     );
   });
 

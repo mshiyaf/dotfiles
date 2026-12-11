@@ -3,8 +3,8 @@
 
 Reads a tool-call hook payload (JSON) on stdin and prints a PreToolUse decision
 (`ask` or `deny`, first argument, default `ask`) when the command contains a
-push. Prints nothing when it does not. Any failure (empty stdin, bad JSON, a
-shell tool payload without a recognised command field, a tokenizer error)
+push. Prints nothing when it does not. Any unresolved failure (empty stdin, bad
+JSON, a shell tool payload without a recognised command field, a tokenizer error)
 prints the chosen decision as well, so the guard fails closed.
 
 Shared by Claude Code (ask), Codex (deny, workers run --yolo) and the Command
@@ -665,8 +665,8 @@ def current_is_push(value):
 # Legacy reading: the checking logic of the guard before word adjacency was kept
 # (main at 2575aec), unchanged apart from the legacy_ prefix. It splits words at
 # characters such as $ and :, so it denies some commands the current reading
-# allows. Both readings run and either one denying (or failing) denies, so the
-# guard never allows what this older guard denied. Do not change this section;
+# allows. A push found by either reading denies. An unresolved error also denies.
+# Do not change this section;
 # it shares only helpers both readings use the same way (read_quoted,
 # decode_ansi_c, preprocess_sub, split_heredocs, unwrap, shell_command_strings).
 # ---------------------------------------------------------------------------
@@ -925,9 +925,121 @@ def legacy_is_push(value):
 # ---------------------------------------------------------------------------
 
 
+RECOVERY_PART = re.compile(
+    r"""(?P<ansi>\$'(?:[^'\\]|\\')*')|(?P<quoted>'[^']*'|"[^"$\\`!]*")"""
+    r"""|(?P<escaped>\\')|\$\{#[A-Za-z_][A-Za-z0-9_]*\}|[A-Za-z0-9_./=,:@%+#-]+"""
+)
+RECOVERY_HEREDOC = re.compile(r"<<[ \t]*'([A-Za-z0-9_.-]+)'(?=[ \t\n]|$)")
+RECOVERY_COMMENT = re.compile(r"""#[\w \t'".,/#:-]*""")
+
+
+def recovery_words_push(words, heredoc, depth):
+    if legacy_scan_words(words, [], depth) or scan_words(words, [], depth):
+        return True
+    if heredoc:
+        # The quoted body is data for these receivers. A shell or an unknown
+        # receiver may interpret the body, so its error must still deny.
+        if words in (["python3", "-"], ["node", "-"]):
+            return False
+    elif not words or words[0] in {"echo", "ls"}:
+        return False
+    elif len(words) == 3 and words[:2] == ["python3", "-c"]:
+        return False
+    elif words[:2] == ["git", "log"]:
+        return False
+    elif words[:2] == ["hc", "run"]:
+        # hc executes its single command-line argument as shell text.
+        i = 2
+        while i < len(words) - 1:
+            if words[i] == "--bg":
+                i += 1
+            elif words[i] in {"--name", "--cwd", "--label"} and i + 1 < len(words) - 1:
+                i += 2
+            else:
+                break
+        if i == len(words) - 1 and "\n" in words[i]:
+            return recover_quote_error(words[i], depth + 1)
+    raise GuardError("unsupported command in quote recovery")
+
+
+def recover_quote_error(text, depth=0):
+    """Read simple commands completely when the ordinary readers hit a quote error.
+
+    Keep the exception for literal words, prose comments, escaped apostrophes
+    and quoted heredocs. Compound syntax and unquoted heredocs need a full shell
+    parser, so an error on those inputs still denies.
+    """
+    if depth > MAX_DEPTH or "\0" in text or "\\\n" in text:
+        raise GuardError("unsupported text in quote recovery")
+    words, delimiter, i = [], None, 0
+    while i < len(text):
+        c = text[i]
+        if c in " \t":
+            i += 1
+        elif c == "#":
+            end = text.find("\n", i)
+            end = len(text) if end < 0 else end
+            # Restrict the comment text in case an interactive shell reads it
+            # as words. In particular, a separator or expansion could run code.
+            if not RECOVERY_COMMENT.fullmatch(text, i, end):
+                raise GuardError("ambiguous comment")
+            i = end
+        elif c in ";\n":
+            if c == ";" and (not words or delimiter):
+                raise GuardError("unexpected separator")
+            if recovery_words_push(words, delimiter, depth):
+                return True
+            i += 1
+            if delimiter:
+                # Match a whole physical line. A quoted delimiter disables
+                # both shell substitutions and continuation in the body.
+                end = re.compile(rf"^{re.escape(delimiter)}(?=\n|$)", re.M).search(text, i)
+                if not end:
+                    raise GuardError("unterminated heredoc")
+                i = min(end.end() + 1, len(text))
+            words, delimiter = [], None
+        elif not delimiter and (redirect := RECOVERY_HEREDOC.match(text, i)):
+            delimiter = redirect[1]
+            i = redirect.end()
+        elif not delimiter and (part := RECOVERY_PART.match(text, i)):
+            word = []
+            while part:
+                token = part[0]
+                if part.lastgroup == "ansi":
+                    word.append(token[2:-1].replace("\\'", "'"))
+                elif part.lastgroup == "quoted":
+                    word.append(token[1:-1])
+                elif part.lastgroup == "escaped":
+                    word.append("'")
+                else:
+                    word.append(token)
+                i = part.end()
+                part = RECOVERY_PART.match(text, i)
+            words.append("".join(word))
+        else:
+            raise GuardError("unsupported shell syntax in quote recovery")
+    if delimiter:
+        raise GuardError("unterminated heredoc")
+    return recovery_words_push(words, None, depth)
+
+
 def is_push(value):
-    """True if either reading finds a push. An error in either one propagates (fail closed)."""
-    return legacy_is_push(value) or current_is_push(value)
+    """True if either reading finds a push. Unresolved errors fail closed."""
+    quote_error = None
+    for reading in (legacy_is_push, current_is_push):
+        try:
+            if reading(value):
+                return True
+        except ValueError as error:
+            if not isinstance(value, str) or str(error) != "No closing quotation":
+                raise
+            quote_error = error
+    if quote_error is None:
+        return False
+    try:
+        return recover_quote_error(value)
+    except GuardError:
+        raise quote_error from None
 
 
 def payload_commands(payload):
