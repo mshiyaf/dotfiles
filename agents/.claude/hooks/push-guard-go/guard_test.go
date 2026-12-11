@@ -944,3 +944,25 @@ func TestZshRejectedForms(t *testing.T) {
 		expectRule(t, c, "zsh", "")
 	}
 }
+
+// Phase 4 fuzz gate: bash ends a backquote substitution at the first
+// unescaped backquote, even inside quotes; mvdan reads on, so the trees differ.
+func TestBackquoteNesting(t *testing.T) {
+	for _, c := range []string{
+		"`cat 'a`git push`b'`",
+		"`echo 'git`git push`'`",
+		"echo `echo \"a`git push`b\"`",
+		"x=`echo 'a`b'`",
+	} {
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, c := range []string{"echo `date`", "x=`echo 'a'`", "echo `echo \\`date\\``", "echo '`a`b`c`'", "echo \"`date` `date`\""} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}

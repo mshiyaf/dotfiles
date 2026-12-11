@@ -130,6 +130,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if f := checkHeredocContinuations(src, file); f != nil {
 		return f
 	}
+	if f := checkBackquoteNesting(src, file); f != nil {
+		return f
+	}
 	if d == zsh && strict {
 		if f := checkZshRejected(file); f != nil {
 			return f

@@ -205,3 +205,39 @@ func checkZshRejected(file *syntax.File) *finding {
 	})
 	return found
 }
+
+// checkBackquoteNesting denies a backquote substitution whose text holds an
+// unescaped backquote. bash ends the substitution there even inside quotes,
+// so `cat 'a`git push`b'` runs git push, while mvdan reads one substitution.
+func checkBackquoteNesting(src string, file *syntax.File) *finding {
+	if strings.Count(src, "`") < 3 {
+		return nil
+	}
+	var found *finding
+	syntax.Walk(file, func(n syntax.Node) bool {
+		c, ok := n.(*syntax.CmdSubst)
+		if found != nil || !ok || !c.Backquotes {
+			return found == nil
+		}
+		l, r := int(c.Left.Offset()), int(c.Right.Offset())
+		if l < 0 || r > len(src) || r <= l+1 {
+			return true
+		}
+		inner := src[l+1 : r]
+		for i := 0; i < len(inner); i++ {
+			if inner[i] != '`' {
+				continue
+			}
+			backslashes := 0
+			for k := i - 1; k >= 0 && inner[k] == '\\'; k-- {
+				backslashes++
+			}
+			if backslashes%2 == 0 {
+				found = &finding{Rule: "backquote-nesting", Detail: "an unescaped backquote inside a backquote substitution, which the parser misreads"}
+				return false
+			}
+		}
+		return true
+	})
+	return found
+}
