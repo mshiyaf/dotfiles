@@ -498,6 +498,31 @@ describe("Go reading alone", () => {
     expect(deepPushCommands.filter((command) => run(command)?.permissionDecision !== "deny")).toEqual([]);
   });
 
+  test.skipIf(!hasGo || !Bun.which("bash") || !Bun.which("zsh"))("denies fixed syntax errors rejected by bash and zsh", () => {
+    const shells = [["bash", "--noprofile", "--norc", "-n"], ["zsh", "-f", "-n"]];
+    const valid = "printf '%s\\n' ready\n";
+    const invalid = ["printf '%s\\n' 'unfinished\n", "if true; then\n", "for x in a; do\n"];
+    for (const shell of shells) {
+      for (const command of [valid, ...invalid]) {
+        const check = Bun.spawnSync(shell, {
+          env: { PATH: process.env.PATH, LC_ALL: "C" },
+          stdin: new TextEncoder().encode(command),
+          timeout: 4_500,
+        });
+        expect(command === valid ? [0] : [1, 2]).toContain(check.exitCode);
+      }
+    }
+    for (const dialect of ["bash", "zsh", "both"]) {
+      expect(run(valid, dialect)).toBeNull();
+      for (const command of invalid) {
+        const decision = run(command, dialect);
+        expect(decision?.permissionDecision).toBe("deny");
+        expect(decision?.permissionDecisionReason).toContain("go reading, parse-error");
+      }
+      expect(run(valid, dialect)).toBeNull();
+    }
+  });
+
   test.skipIf(!hasGo).each(additionalPushCommands)("denies the Q6 spelling %p in the union", (command) => {
     expect(run(command)?.permissionDecision).toBe("deny");
     expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
