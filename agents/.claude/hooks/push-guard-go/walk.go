@@ -130,6 +130,11 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if f := checkHeredocContinuations(src, file); f != nil {
 		return f
 	}
+	if d == zsh && strict {
+		if f := checkZshRejected(file); f != nil {
+			return f
+		}
+	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file)
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base,

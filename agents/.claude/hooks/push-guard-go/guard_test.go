@@ -912,3 +912,35 @@ func TestApplyPatchPayloadIsNotAShellCommand(t *testing.T) {
 		t.Errorf("array tool_name: want deny, got allow")
 	}
 }
+
+// Phase 4 gate: forms zsh rejects that mvdan's zsh parser reads as plain
+// words deny as parse errors in the zsh reading.
+func TestZshRejectedForms(t *testing.T) {
+	for _, c := range []string{
+		"A=1 repeat 1 git push",
+		"A=1 ! ls",
+		"A=1 time ls",
+		"A=1 coproc ls",
+		"A=1 [[ x ]]",
+		"ls; FOO=a:b repeat 1 ls",
+		"! coproc ls",
+		"coproc ! ls",
+		"coproc coproc ls",
+		"echo $${(x)",
+		"echo $${x",
+	} {
+		expectRule(t, c, "zsh", "parse-error")
+		expectRule(t, c, "both", "parse-error")
+	}
+	for _, c := range []string{
+		"A=1 repeat 1 ls", "A=1 time ls", "A=1 ! ls",
+	} {
+		expectRule(t, c, "bash", "")
+	}
+	for _, c := range []string{
+		"repeat 1 ls", "time ls", "! ls", "coproc ls", "A=1 nocorrect ls", "A=1 exec ls", "A=1 builtin echo x",
+		"echo $${x}", "echo \"$${(x)\"", "echo $$x", "echo 'A=1 repeat'", "x=repeat; echo $x",
+	} {
+		expectRule(t, c, "zsh", "")
+	}
+}

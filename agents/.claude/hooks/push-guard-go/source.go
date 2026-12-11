@@ -151,3 +151,57 @@ func earlyDelimiter(body, delim string, dash, stripJoined, anyBackslash bool) bo
 	// so bash would not end the heredoc there: the trees disagree, deny.
 	return joined
 }
+
+// zshReservedAfterAssign are the reserved words zsh refuses after a prefix
+// assignment (A=1 repeat 1 ls), which mvdan's zsh parser reads as a command name.
+var zshReservedAfterAssign = map[string]bool{"repeat": true, "!": true, "time": true, "coproc": true, "[[": true}
+
+// checkZshRejected denies forms zsh refuses to parse but mvdan's zsh parser
+// accepts as plain words, so the tree would not be the one zsh runs. Found by
+// the Phase 4 fuzz gate, checked against zsh -n.
+func checkZshRejected(file *syntax.File) *finding {
+	var found *finding
+	reject := func(detail string) {
+		found = &finding{Rule: "parse-error", Detail: "could not parse as zsh: " + detail}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if found != nil {
+			return false
+		}
+		switch x := n.(type) {
+		case *syntax.Stmt:
+			call, ok := x.Cmd.(*syntax.CallExpr)
+			if !ok || len(call.Args) == 0 {
+				break
+			}
+			first := call.Args[0].Lit()
+			switch {
+			case len(call.Assigns) > 0 && zshReservedAfterAssign[first]:
+				reject("an assignment before " + first)
+			case first == "coproc" && x.Negated:
+				reject("! before coproc")
+			case first == "coproc" && len(call.Args) > 1 && (call.Args[1].Lit() == "!" || call.Args[1].Lit() == "coproc"):
+				reject("coproc before " + call.Args[1].Lit())
+			}
+		case *syntax.Word:
+			for i, part := range x.Parts {
+				p, ok := part.(*syntax.ParamExp)
+				if !ok || !p.Short || p.Param == nil || p.Param.Value != "$" || i+1 >= len(x.Parts) {
+					continue
+				}
+				rest := ""
+				for _, q := range x.Parts[i+1:] {
+					if lit, ok := q.(*syntax.Lit); ok {
+						rest += lit.Value
+					}
+				}
+				// zsh reads $${ as $ and an expansion that must be closed.
+				if strings.HasPrefix(rest, "{") && !strings.Contains(rest, "}") {
+					reject("an unclosed $${")
+				}
+			}
+		}
+		return found == nil
+	})
+	return found
+}
