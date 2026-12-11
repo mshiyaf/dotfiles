@@ -6,6 +6,7 @@
   Fail closed on a crash stays (decided 2026-12-10); the "trust Go when Python crashes" rule was dropped after two reviews found Go cannot see code in rc files, scripts run by path, variable `find -exec`, or git `include.path`.
   That work is kept on branch `park/push-guard-go-trust`; brief in `.agents/briefs/done/push-guard-false-blocks.md`.
 - [ ] Close four older gaps both readings allow on main: `git for-each-repo --config=<key> push`, `ssh host 'git push'`, zsh glob qualifier `ls *(e:'git push':)`, `x="git push"; echo ${(e)x}`.
+- [ ] Close the ai-account sign-in edge cases left open at merge (2026-12-11): cancel while waiting for the lock, failed daemon restart after commit, daemon status timeout, stale-lock race, panel switch timeout. Details in `.agents/briefs/done/agents-panel-fixes.md`.
 
 ## Requirements capture
 
