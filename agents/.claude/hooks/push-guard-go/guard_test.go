@@ -966,3 +966,13 @@ func TestBackquoteNesting(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 syntax gate: mvdan's zsh parser reads zsh's coproc as a word, so a
+// reserved word after it is read as a word too and the tree is not zsh's.
+func TestZshCoprocCompound(t *testing.T) {
+	for _, c := range []string{"coproc {", "coproc if", "coproc for", "coproc repeat", "coproc repeat 1 git push", "coproc time git push", "coproc [[ x ]]"} {
+		expectRule(t, c, "zsh", "parse-error")
+	}
+	expectRule(t, "coproc ls", "zsh", "")
+	expectRule(t, "coproc nocorrect ls", "zsh", "")
+}

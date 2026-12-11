@@ -156,6 +156,14 @@ func earlyDelimiter(body, delim string, dash, stripJoined, anyBackslash bool) bo
 // assignment (A=1 repeat 1 ls), which mvdan's zsh parser reads as a command name.
 var zshReservedAfterAssign = map[string]bool{"repeat": true, "!": true, "time": true, "coproc": true, "[[": true}
 
+// zshReservedAfterCoproc are the reserved words mvdan's zsh parser reads as
+// plain words after coproc, which it takes as a word itself.
+var zshReservedAfterCoproc = map[string]bool{
+	"!": true, "coproc": true, "{": true, "}": true, "if": true, "for": true, "foreach": true, "while": true,
+	"until": true, "repeat": true, "case": true, "select": true, "function": true, "time": true, "[[": true,
+	"((": true,
+}
+
 // checkZshRejected denies forms zsh refuses to parse but mvdan's zsh parser
 // accepts as plain words, so the tree would not be the one zsh runs. Found by
 // the Phase 4 fuzz gate, checked against zsh -n.
@@ -180,7 +188,8 @@ func checkZshRejected(file *syntax.File) *finding {
 				reject("an assignment before " + first)
 			case first == "coproc" && x.Negated:
 				reject("! before coproc")
-			case first == "coproc" && len(call.Args) > 1 && (call.Args[1].Lit() == "!" || call.Args[1].Lit() == "coproc"):
+			case first == "coproc" && len(call.Args) > 1 && zshReservedAfterCoproc[call.Args[1].Lit()]:
+				// zsh runs a compound command here; mvdan read it as words.
 				reject("coproc before " + call.Args[1].Lit())
 			}
 		case *syntax.Word:
