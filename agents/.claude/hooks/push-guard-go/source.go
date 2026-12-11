@@ -250,3 +250,37 @@ func checkBackquoteNesting(src string, file *syntax.File) *finding {
 	})
 	return found
 }
+
+// checkHeredocSubstitutions denies an unquoted heredoc whose body holds a
+// substitution running past a line equal to the delimiter. bash and zsh end
+// the body at that line; mvdan reads the substitution on, so the trees differ.
+func checkHeredocSubstitutions(src string, file *syntax.File) *finding {
+	var found *finding
+	syntax.Walk(file, func(n syntax.Node) bool {
+		r, ok := n.(*syntax.Redirect)
+		if found != nil || !ok || !isHeredoc(r) || !heredocUnquoted(r) || r.Hdoc == nil {
+			return found == nil
+		}
+		delim := r.Word.Lit()
+		for _, part := range r.Hdoc.Parts {
+			if _, lit := part.(*syntax.Lit); lit {
+				continue
+			}
+			start, end := int(part.Pos().Offset()), int(part.End().Offset())
+			if start < 0 || end > len(src) || start >= end {
+				continue
+			}
+			for _, line := range strings.Split(src[start:end], "\n")[1:] {
+				if r.Op == syntax.DashHdoc {
+					line = strings.TrimLeft(line, "\t")
+				}
+				if line == delim {
+					found = &finding{Rule: "heredoc-continuation", Detail: "a heredoc substitution past the delimiter line, which the parser misreads"}
+					return false
+				}
+			}
+		}
+		return true
+	})
+	return found
+}

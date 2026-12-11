@@ -976,3 +976,19 @@ func TestZshCoprocCompound(t *testing.T) {
 	expectRule(t, "coproc ls", "zsh", "")
 	expectRule(t, "coproc nocorrect ls", "zsh", "")
 }
+
+// Phase 4 syntax gate: in an unquoted heredoc, a substitution that runs past
+// the delimiter line is read by mvdan, while bash and zsh end the body first.
+func TestHeredocSubstitutionPastDelimiter(t *testing.T) {
+	for _, c := range []string{"cat <<E\n$(cat\nE\nx)", "cat <<E\n`echo\nE\nx`", "cat <<-E\n$(cat\n\tE\npush)"} {
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, d := range allDialects {
+		expectRule(t, "cat <<E\n$(echo\nhi)\nE", d, "")
+		expectRule(t, "cat <<'E'\n$(cat\nE\n", d, "")
+	}
+}
