@@ -56,9 +56,36 @@ def binary_hash(path):
         return hashlib.file_digest(binary, "sha256").hexdigest()
 
 
-def collect_fixtures(scratch, env):
-    empty_cwd = scratch / "empty"
-    empty_cwd.mkdir()
+def make_alias_fixture(scratch):
+    git_path = shutil.which("git")
+    if git_path is None:
+        raise ValueError("Git is required to read the differential alias fixture")
+    bin_dir = scratch / "bin"
+    bin_dir.mkdir()
+    fixture_git = bin_dir / "git"
+    # Use the same config query as the guard, confined to our fixture. Corpus
+    # commands may have selectors pointing at arbitrary repositories.
+    fixture_git.write_text(
+        '#!/bin/sh\nexec "$PUSH_GUARD_DIFF_GIT" --no-pager config --file "$GIT_CONFIG_GLOBAL" '
+        "--null --get-regexp '^alias\\.'\n",
+        encoding="utf-8",
+    )
+    fixture_git.chmod(0o700)
+    config = scratch / "gitconfig"
+    config.write_text("[alias]\n\tp4a-safe = status\n\tp4a-publish = push\n", encoding="utf-8")
+    cwd = scratch / "empty"
+    cwd.mkdir()
+    env = {
+        "PATH": str(bin_dir),
+        "HOME": str(scratch),
+        "GIT_CONFIG_NOSYSTEM": "1",
+        "GIT_CONFIG_GLOBAL": str(config),
+        "PUSH_GUARD_DIFF_GIT": str(Path(git_path).resolve()),
+    }
+    return cwd, env
+
+
+def collect_fixtures(scratch, env, fixture_cwd, fixture_env):
     for source, command, cwd in (
         ("go", ["go", "test", "-count=1", "./..."], REPO / GO_DIR),
         ("bun", ["bun", "test", *BUN_TESTS], REPO),
@@ -68,7 +95,7 @@ def collect_fixtures(scratch, env):
         test_env = {
             **env,
             "PUSH_GUARD_DIFF_FIXTURES": str(cases),
-            "PUSH_GUARD_DIFF_EMPTY_CWD": str(empty_cwd),
+            "PUSH_GUARD_DIFF_EMPTY_CWD": str(fixture_cwd),
         }
         result = subprocess.run(command, cwd=cwd, env=test_env, capture_output=True)
         if result.returncode:
@@ -77,18 +104,26 @@ def collect_fixtures(scratch, env):
             sys.stderr.write(result.stdout.decode(errors="replace"))
             sys.stderr.write(result.stderr.decode(errors="replace"))
             raise ValueError(f"{source} fixture suite failed")
-        unique = dict.fromkeys(json.dumps(json.loads(line), sort_keys=True) for line in cases.read_bytes().splitlines())
-        yield source, [line.encode() for line in unique]
+        unique = {}
+        for line in cases.read_bytes().splitlines():
+            case = json.loads(line)
+            if source == "go":
+                case["env"] = fixture_env
+            unique[json.dumps(case, sort_keys=True).encode()] = None
+        yield source, list(unique)
 
 
-def corpus_cases(path):
+def command_case(command, cwd, env):
+    payload = json.dumps({"tool_name": "Bash", "cwd": str(cwd), "tool_input": {"command": command}}).encode()
+    return json.dumps({"payload": base64.b64encode(payload).decode("ascii"), "env": env}).encode()
+
+
+def corpus_cases(path, cwd, env):
     commands = dict.fromkeys(path.read_bytes().decode("utf-8").removesuffix("\0").split("\0"))
     if list(commands) == [""]:
         raise ValueError("empty command snapshot")
     for command in commands:
-        # The snapshot has no workdirs. Do not look up disk Git aliases.
-        payload = json.dumps({"tool_name": "Bash", "tool_input": {"command": command}}).encode()
-        yield json.dumps({"payload": base64.b64encode(payload).decode("ascii")}).encode()
+        yield command_case(command, cwd, env)
 
 
 def run_batch(binary, data, total):
@@ -104,6 +139,13 @@ def run_batch(binary, data, total):
     ):
         raise ValueError(f"invalid decisions from {binary.name}")
     return bytes(code - ord("0") for code in lines[0])
+
+
+def verify_alias_fixture(cwd, env, binaries):
+    cases = [command_case(command, cwd, env) for command in ("git p4a-safe", "git p4a-publish")]
+    for binary in binaries:
+        if run_batch(binary, b"\n".join(cases) + b"\n", len(cases)) != bytes([0, 7]):
+            raise ValueError(f"alias controls failed for {binary.name}")
 
 
 def compare(source, cases, base, branch):
@@ -149,8 +191,11 @@ def main():
             }), flush=True)
             if main_hash == branch_hash:
                 raise ValueError("main and branch Go binaries have identical SHA-256 hashes")
-            regressions = sum(compare(source, cases, base, branch) for source, cases in collect_fixtures(scratch, env))
-            regressions += compare("corpus", list(corpus_cases(args.snapshot)), base, branch)
+            fixture_cwd, fixture_env = make_alias_fixture(scratch)
+            verify_alias_fixture(fixture_cwd, fixture_env, (base, branch))
+            collected = collect_fixtures(scratch, env, fixture_cwd, fixture_env)
+            regressions = sum(compare(source, cases, base, branch) for source, cases in collected)
+            regressions += compare("corpus", list(corpus_cases(args.snapshot, fixture_cwd, fixture_env)), base, branch)
             require_clean_tree()
             if commit("HEAD") != branch_commit:
                 raise ValueError("HEAD changed during fixture collection")

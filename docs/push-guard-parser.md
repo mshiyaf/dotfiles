@@ -507,7 +507,9 @@ The differential check requires a clean worktree and builds the commits at `main
 It reports both commit IDs and binary SHA-256 hashes and requires distinct builds and nonempty fixture sets.
 It compares Go decisions over the Go and Bun push-guard fixtures, the Codex argv payloads, and the same snapshot in zsh, bash, and both mode.
 It prints counts and fails if any command `main` denies is allowed by the branch.
-The corpus has no workdirs, so both scripts omit disk-based Git alias lookup for those commands.
+The corpus has no workdirs, so the replay omits disk-based Git alias lookup.
+The differential check gives corpus commands a scratch workdir and uses an isolated Git config for Go fixtures and corpus commands.
+It verifies a safe alias and a publishing alias in both builds before comparing cases, while the Bun fixtures retain their own alias setups.
 
 Phase 4b still needs to add value and call inference alongside `main`'s existing reading, including inside nested function calls.
 Phase 4c still needs the fuzz generator and the sandbox execution oracle, with a completion signal the tested command cannot forge, before running the fuzz gate in section 3.
