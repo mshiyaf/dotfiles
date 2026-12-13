@@ -70,11 +70,19 @@ class ReportDir:
             return True
         repo = os.stat(REPO)
         current = os.dup(self.fd)
+        found_git_marker = False
         try:
             while True:
                 st = os.fstat(current)
                 if (st.st_dev, st.st_ino) == (repo.st_dev, repo.st_ino):
                     return True
+                if not found_git_marker:
+                    try:
+                        os.stat(".git", dir_fd=current, follow_symlinks=False)
+                    except FileNotFoundError:
+                        pass
+                    else:
+                        found_git_marker = True
                 parent = os.open("..", os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC, dir_fd=current)
                 up = os.fstat(parent)
                 os.close(current)
@@ -83,13 +91,22 @@ class ReportDir:
                     break
         finally:
             os.close(current)
+        if not found_git_marker:
+            return False
         # Git runs in the open directory itself (/dev/fd/N), not a path to it.
         env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_")}
-        probe = subprocess.run(
-            ["git", "-C", f"/dev/fd/{self.fd}", "rev-parse", "--is-inside-work-tree"],
-            env=env, capture_output=True, text=True, pass_fds=(self.fd,),
-        )
-        return probe.returncode == 0 and probe.stdout.strip() == "true"
+        env["GIT_DISCOVERY_ACROSS_FILESYSTEM"] = "1"
+        try:
+            probe = subprocess.run(
+                ["git", "-C", f"/dev/fd/{self.fd}", "rev-parse", "--is-inside-work-tree"],
+                env=env, capture_output=True, pass_fds=(self.fd,), timeout=5,
+            )
+        except (OSError, subprocess.TimeoutExpired):
+            raise ReportError("Git could not verify the report directory is outside a checkout") from None
+        verdict = probe.stdout.strip()
+        if probe.returncode or probe.stderr or verdict not in (b"true", b"false"):
+            raise ReportError("Git could not verify the report directory is outside a checkout")
+        return verdict == b"true"
 
     def publish(self, text):
         """Write the complete report (mode 0600), never over an existing file.
@@ -169,6 +186,21 @@ def self_test():
                 if not ok:
                     failures.append(label)
                 subprocess.run(["rm", "-rf", "--", str(into or directory)], check=True)
+
+            damaged = scratch / "damaged"
+            damaged.mkdir()
+            (damaged / ".git").write_text("invalid Git metadata\n", encoding="utf-8")
+            try:
+                with ReportDir(damaged / "report.json") as report:
+                    report.publish("{}\n")
+            except ReportError as error:
+                refused = str(error).startswith("Git could not verify")
+            else:
+                refused = False
+            ok = refused and sorted(p.name for p in damaged.iterdir()) == [".git"]
+            print(f"{'ok' if ok else 'FAIL'}  a failing Git probe refuses the report")
+            if not ok:
+                failures.append("failing Git probe")
         finally:
             REPO = real_repo
     sys.exit(1 if failures else 0)
