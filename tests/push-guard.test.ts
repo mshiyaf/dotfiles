@@ -472,6 +472,66 @@ const pythonHeredoc = "python3 - <<'PY'\n# it's Python data\nprint(1)\nPY\n";
 const herdrHeredoc = (tail = "") =>
   "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n" + tail + "'";
 
+// Go-only cases from the reviews of Phases 1 and 2.
+const phase2PushCases = [
+  'x=C; git "-$x" . push',
+  "git @(push)",
+  'set -- . push; git -C "$\\\n@"',
+  "x=' git push '; env -C .${x}origin",
+  "x='root git push'; sudo -u $x status",
+  "sudo -u $x status",
+  "t='5 git push'; timeout $t status",
+  "timeout $t status",
+];
+
+const phase2SafeCases = [
+  "PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", 'git -C "$dir" status',
+];
+
+const bareExecutableSafeCases = [
+  "$DOCKER push img",
+  '"$HOME/bin/tool" push',
+];
+
+const gitExecutablePushCases = [
+  '"$HOME/bin/git" push',
+  '"$HOME/bin/git-push"',
+  'x=git; "$x" push',
+  '$x git push',
+];
+
+const wrapperPushCases = [
+  "ionice git push",
+  "ionice -tc2 --classdata 5 git push",
+  "chrt --other 0 git push",
+  "chrt -o git push",
+  "taskset -c 0 git push",
+  "flock --timeout 1 lock git push",
+  "flock lock -c 'git push'",
+  "flock --command='git push' lock",
+  "watch --interval 1 git push",
+  "watch -xn1 git push",
+  "watch -n 1 'git push'",
+  "watch 'git push' \"$remote\"",
+  "parallel -j2 --workdir repo git push ::: origin",
+  "parallel --arg-file jobs 'git push'",
+  "script -q -c 'git push' /dev/null",
+  "script --log-out /dev/null --command='git push'",
+  "script -- git push",
+];
+
+const wrapperSafeCases = [
+  "ionice -c2 git status",
+  "chrt -o git status",
+  "taskset --cpu-list 0 git status",
+  "flock --conflict-exit-code 4 lock -c 'git log'",
+  "watch --interval 1 'git log --grep=push'",
+  "watch -xn1 echo 'ok; git push'",
+  "parallel --jobs 2 --arg-file 'git push' git status",
+  "script --log-out 'git push' -qc 'git status'",
+  "script -q -c 'echo git push' /dev/null",
+];
+
 describe("Go reading alone", () => {
   const run = (command: string | string[], dialect = "zsh", env = withTestGit(), cwd: string | null = scratch) => {
     const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
@@ -687,39 +747,20 @@ describe("Go reading alone", () => {
     expect(runHook(pythonOnly, command)).toBeNull();
   });
 
-  test.skipIf(!hasGo).each([
-    'x=C; git "-$x" . push',
-    "git @(push)",
-    'set -- . push; git -C "$\\\n@"',
-    "x=' git push '; env -C .${x}origin",
-    "x='root git push'; sudo -u $x status",
-    "sudo -u $x status",
-    "t='5 git push'; timeout $t status",
-    "timeout $t status",
-  ])("denies the Phase 2 regression %p", (command) => {
+  test.skipIf(!hasGo).each(phase2PushCases)("denies the Phase 2 regression %p", (command) => {
     expect(run(command)?.permissionDecision).toBe("deny");
   });
 
-  test.skipIf(!hasGo).each([
-    "PATH=$PATH:/x ls", "echo $HOME", "git log $ref", "A=$B git status", 'git -C "$dir" status',
-  ])("allows the Phase 2 case %p", (command) => {
+  test.skipIf(!hasGo).each(phase2SafeCases)("allows the Phase 2 case %p", (command) => {
     expect(run(command)).toBeNull();
   });
 
-  test.skipIf(!hasGo).each([
-    "$DOCKER push img",
-    '"$HOME/bin/tool" push',
-  ])("allows a bare unknown or fixed non-Git executable in %p", (command) => {
+  test.skipIf(!hasGo).each(bareExecutableSafeCases)("allows a bare unknown or fixed non-Git executable in %p", (command) => {
     expect(run(command, "both")).toBeNull();
     expect(runHook(liveHook, command)).toBeNull();
   });
 
-  test.skipIf(!hasGo).each([
-    '"$HOME/bin/git" push',
-    '"$HOME/bin/git-push"',
-    'x=git; "$x" push',
-    '$x git push',
-  ])("denies a literal, inferred, or adjacent Git executable in %p", (command) => {
+  test.skipIf(!hasGo).each(gitExecutablePushCases)("denies a literal, inferred, or adjacent Git executable in %p", (command) => {
     expect(run(command, "both")?.permissionDecision).toBe("deny");
   });
 
@@ -727,40 +768,12 @@ describe("Go reading alone", () => {
     expect(run(command)).toBeNull();
   });
 
-  test.skipIf(!hasGo).each([
-    "ionice git push",
-    "ionice -tc2 --classdata 5 git push",
-    "chrt --other 0 git push",
-    "chrt -o git push",
-    "taskset -c 0 git push",
-    "flock --timeout 1 lock git push",
-    "flock lock -c 'git push'",
-    "flock --command='git push' lock",
-    "watch --interval 1 git push",
-    "watch -xn1 git push",
-    "watch -n 1 'git push'",
-    "watch 'git push' \"$remote\"",
-    "parallel -j2 --workdir repo git push ::: origin",
-    "parallel --arg-file jobs 'git push'",
-    "script -q -c 'git push' /dev/null",
-    "script --log-out /dev/null --command='git push'",
-    "script -- git push",
-  ])("denies the additional wrapper %p in the Go reading and union", (command) => {
+  test.skipIf(!hasGo).each(wrapperPushCases)("denies the additional wrapper %p in the Go reading and union", (command) => {
     expect(run(command, "both")?.permissionDecision).toBe("deny");
     expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
   });
 
-  test.skipIf(!hasGo).each([
-    "ionice -c2 git status",
-    "chrt -o git status",
-    "taskset --cpu-list 0 git status",
-    "flock --conflict-exit-code 4 lock -c 'git log'",
-    "watch --interval 1 'git log --grep=push'",
-    "watch -xn1 echo 'ok; git push'",
-    "parallel --jobs 2 --arg-file 'git push' git status",
-    "script --log-out 'git push' -qc 'git status'",
-    "script -q -c 'echo git push' /dev/null",
-  ])("allows the additional wrapper %p when the child does not publish", (command) => {
+  test.skipIf(!hasGo).each(wrapperSafeCases)("allows the additional wrapper %p when the child does not publish", (command) => {
     expect(run(command, "both")).toBeNull();
   });
 
@@ -1203,6 +1216,231 @@ describe("push guard against the older guard on main", () => {
   });
 });
 
+// The current Python guard's decision for each command, as the hook makes it:
+// an exception denies.
+function pythonDenies(commands: unknown[]): boolean[] {
+  const harness = `
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("cur_guard", sys.argv[1])
+guard = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(guard)
+def denies(value):
+    try:
+        return bool(guard.is_push(value))
+    except Exception:
+        return True
+print(json.dumps([denies(c) for c in json.load(sys.stdin)]))
+`;
+  const proc = Bun.spawnSync(["python3", "-I", "-B", "-c", harness, resolve(hooksSrc, "push-guard.py")], {
+    stdin: new TextEncoder().encode(JSON.stringify(commands)),
+  });
+  expect(proc.stderr.toString()).toBe("");
+  return JSON.parse(proc.stdout.toString());
+}
+
+// Phase 4 gate (docs/push-guard-parser.md, section 3): the Go reading alone may
+// allow a command the Python guard denies only when it is listed here, with
+// a reason. Oracle evidence was recorded on the parked Phase 4 branch.
+const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
+  {
+    reason: "Python raises ValueError on an apostrophe in a comment, a heredoc or $'...'; Go parses it and the command does not push. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    commands: [
+      "# it's fine\nls 2>&1",
+      "$x # it's fine\nls",
+      "$x echo $'a\\'b'",
+      "$x echo a # don't",
+      "$x python3 -c \"print(1)\" # what's",
+      "A=$B # it's fine\nls",
+      "A=$B echo $'a\\'b'",
+      "A=$B echo a # don't",
+      "A=$B python3 -c \"print(1)\" # what's",
+      "bash -c '# it'\\''s fine\nls'",
+      "bash -c 'echo $'\\''a\\'\\''b'\\'''",
+      "bash -c 'echo a # don'\\''t'",
+      "bash -c 'python3 - <<'\\''PY'\\''\n# it'\\''s Python data\nprint(1)\nPY\n'",
+      "bash -c 'python3 -c \"print(1)\" # what'\\''s'",
+      "echo $'a\\'b' 2>&1",
+      "echo a # don't 2>&1",
+      "python3 -c \"print(1)\" # what's 2>&1",
+    ],
+  },
+  {
+    reason: "A heredoc body is data: the quoted or cat heredoc text in the bash -c code never runs git push. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    commands: [
+      "bash -c 'cat <<EOF\ngit push\nEOF'",
+      "bash -c 'git commit -F - <<'\\''EOF'\\''\nit'\\''s \"unbalanced\ngit push now\n$(git push)\nEOF'",
+      "bash -c 'git commit -m \"$(cat <<'\\''EOF'\\''\nmsg with git push and it'\\''s\nEOF\n)\"'",
+      "bash -c 'git commit -m \"$(cat <<'\\''EOF'\\''\nunbalanced \" quote and git push\nEOF\n)\"'",
+    ],
+  },
+  {
+    reason: "Not a Git command, and not a valid alias name, so Git refuses it. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    commands: [
+      "bash -c 'git push%'",
+      "bash -c 'git push:x'",
+      "bash -c 'git-push!'",
+      "git push%",
+      "git push% 2>&1",
+      "git push:x",
+      "git push:x 2>&1",
+      "git-push!",
+      "git-push! 2>&1",
+      "ls; git push%",
+      "ls; git push:x",
+      "ls; git-push!",
+    ],
+  },
+  {
+    reason: "Runs a script file named git, which is out of reach by design (section 2, data that never appears in the command text). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
+    commands: [
+      "$x . $(echo) git push",
+      "$x bash $(echo) git push",
+      ". $(echo) git push",
+      ". $(echo) git push 2>&1",
+      "A=$B . $(echo) git push",
+      "A=$B bash $(echo) git push",
+      "bash $(echo) git push",
+      "bash $(echo) git push 2>&1",
+      "bash -c '. $(echo) git push'",
+      "bash -c 'bash $(echo) git push'",
+      "ls; . $(echo) git push",
+      "ls; bash $(echo) git push",
+    ],
+  },
+  {
+    reason: "A leading $x from the environment is out of reach by design (section 2, bare unknown); only an eval-like $x would run these words as code. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
+    commands: [
+      "$x echo git push",
+      "$x gh pr create --body 'Document `git push`'",
+      "$x git commit -m \"a; git push later\"",
+      "$x git commit -m 'Document $(git push)'",
+      "$x grep -c 'git push' notes.txt",
+      "$x repeat 1 git push",
+      "$x watch -xn1 echo 'ok; git push'",
+    ],
+  },
+  {
+    reason: "hc run starts its one-word command line through a shell; the line runs node on a heredoc and does not push. Python raises ValueError on the apostrophe. (oracle: parked run, unexercised: hc is not in the sandbox; the same command line run by bash -c: no push in bash, bash extglob, zsh and zsh extendedglob)",
+    commands: [
+      "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
+      "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
+      "bash -c 'hc run --bg --name sample '\\''node - <<'\\''\\'\\'''\\''NODE'\\''\\'\\'''\\''\n// it'\\''\\'\\'''\\''s JavaScript data\nconsole.log(1)\nNODE\n'\\'''",
+      "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n' 2>&1",
+    ],
+  },
+];
+
+// Commands Go allows and Python denies that need Phase 3 machinery. The
+// oracle shows some of them push: Phase 3 must deny them, and then this test
+// asks for their removal. The union keeps denying them through Python.
+const goPhase3Gaps: { reason: string; commands: string[] }[] = [
+  {
+    reason: "Phase 3: hc run may start a one-word command line through a shell, which Go does not read as code. (oracle: parked run, unexercised: hc is not in the sandbox; the same command line run by bash -c pushes in bash, bash extglob, zsh and zsh extendedglob)",
+    commands: [
+      "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
+      "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
+      "bash -c 'hc run --bg --name sample '\\''node - <<'\\''\\'\\'''\\''NODE'\\''\\'\\'''\\''\n// it'\\''\\'\\'''\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'\\'''",
+      "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
+      "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n' 2>&1",
+      "ls; hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
+    ],
+  },
+];
+
+const goPhase4bGaps = [
+  {
+    reason: "Phase 4b: a leading unknown may be a wrapper that consumes assignments before the command.",
+    commands: ["$x FOO=1 git push", "$x FOO=a:b git push origin main"],
+  },
+];
+
+// Single-quotes a command for a shell, so bash -c gets its exact source text.
+const shellQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
+
+// The historical review cases kept only in the design doc (section Phase 0).
+const historicalCases = ["echo $(date # )"];
+
+// The argv arrays the Codex hook test denies; shared with the comparison below.
+const codexHookArgvDenies: string[][] = [
+  ["git", "push"],
+  ["git", "-C", "/tmp/r", "push", "origin"],
+  ["/usr/bin/git", "--no-pager", "push"],
+  ["bash", "-lc", "git -C d push origin main"],
+  ["bash", "--rcfile", "-lc", "-c", "git push"],
+  ["env", "-i", "git", "-c", "k=v", "push"],
+  ["sh", "-c", "eval 'git push'"],
+];
+
+// The argv arrays of the Codex rule and hook tests, read as argv payloads.
+const codexArgvCases: string[][] = [
+  ...codexHookArgvDenies,
+  ["git", "push", "origin", "main"], ["/usr/bin/git", "push", "origin", "main"],
+  ["git", "--no-pager", "push"], ["git", "-P", "push"], ["git", "--paginate", "push"],
+  ["git", "status"], ["git", "log", "--grep", "push"], ["git", "commit", "-m", "push later"],
+  ["git", "stash", "push"], ["git", "--no-pager", "log"],
+  ["git", "-C", "/tmp/repo", "push"], ["git", "-c", "k=v", "push"], ["git", "--git-dir=/tmp/r/.git", "push"],
+  ["git", "--work-tree", "/tmp/r", "push"], ["git", "deploy"], ["bash", "-lc", "git status"],
+];
+
+describe("Go reading alone against the Python guard", () => {
+  const lists = [
+    pushCommands, additionalPushCommands, deepPushCommands, dataPushText, safeCommands, expansionSafeCommands,
+    quotedPushText, reviewCases, valueErrorCases, phase2PushCases, phase2SafeCases, bareExecutableSafeCases,
+    gitExecutablePushCases, wrapperPushCases, wrapperSafeCases, historicalCases,
+    [pythonHeredoc, herdrHeredoc(), herdrHeredoc("git push\n")],
+  ];
+  const base = [...new Set(lists.flat())];
+  // Each case also with common prefixes and suffixes. bash -c gets the case's
+  // own source text, single-quoted, so a newline stays a newline.
+  const cases = [...new Set(base.flatMap((c) => [c, `ls; ${c}`, `${c} 2>&1`, `bash -c ${shellQuote(c)}`, `$x ${c}`, `A=$B ${c}`]))];
+  let python: Map<string, boolean>;
+  beforeAll(() => {
+    const decisions = pythonDenies(cases);
+    python = new Map(cases.map((c, i) => [c, decisions[i]]));
+  });
+  const goAllows = (command: unknown, dialect: string) => {
+    const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+      env: withTestGit(),
+      timeout: 4_500,
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: scratch, tool_input: { command } })),
+    });
+    expect(proc.exitCode).toBe(0);
+    return proc.stdout.toString() === "";
+  };
+  const groups = [...goAllowsPythonDenies, ...goPhase3Gaps, ...goPhase4bGaps];
+  const reviewed = new Set(groups.flatMap((g) => g.commands));
+
+  test.skipIf(!hasGo).each(["zsh", "bash", "both"])(
+    "never allows what Python denies, apart from the reviewed lists (%s)",
+    (dialect) => {
+      const found = cases.filter((c) => python.get(c) && goAllows(c, dialect));
+      expect(found.filter((c) => !reviewed.has(c))).toEqual([]);
+    },
+    120_000,
+  );
+
+  test.skipIf(!hasGo).each(["zsh", "bash", "both"])("never allows a Codex argv payload Python denies (%s)", (dialect) => {
+    const decisions = pythonDenies(codexArgvCases);
+    expect(decisions.some(Boolean)).toBe(true);
+    expect(codexArgvCases.filter((argv, i) => decisions[i] && goAllows(argv, dialect))).toEqual([]);
+  });
+
+  test.skipIf(!hasGo)("keeps every reviewed entry current and documented", () => {
+    // An entry Python allows, or Go denies in every dialect, is stale.
+    const listed = [...reviewed];
+    const decisions = pythonDenies(listed);
+    const stale = listed.filter((c, i) => !decisions[i] || !["zsh", "bash", "both"].some((d) => goAllows(c, d)));
+    expect(stale).toEqual([]);
+    expect(reviewed.size).toBe(groups.flatMap((g) => g.commands).length);
+    // An entry no longer generated from the test cases is stale too.
+    expect(listed.filter((c) => !cases.includes(c))).toEqual([]);
+    for (const { reason } of groups) {
+      expect(reason.trim()).not.toBe("");
+      expect(reason).not.toContain("\n");
+    }
+  }, 60_000);
+});
+
 describe("Codex push guard rules", () => {
   const rules = resolve(repo, "agents/.codex/rules/default.rules");
   const hasCodex = Bun.spawnSync(["codex", "--version"], { stdout: "ignore", stderr: "ignore" }).exitCode === 0;
@@ -1316,15 +1554,7 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(run({ cmd: command })).toBe("deny");
   });
 
-  test.each([
-    [["git", "push"]],
-    [["git", "-C", "/tmp/r", "push", "origin"]],
-    [["/usr/bin/git", "--no-pager", "push"]],
-    [["bash", "-lc", "git -C d push origin main"]],
-    [["bash", "--rcfile", "-lc", "-c", "git push"]],
-    [["env", "-i", "git", "-c", "k=v", "push"]],
-    [["sh", "-c", "eval 'git push'"]],
-  ])("denies argv array %p", (argv) => {
+  test.each(codexHookArgvDenies.map((argv) => [argv]))("denies argv array %p", (argv) => {
     expect(run({ command: argv })).toBe("deny");
   });
 
