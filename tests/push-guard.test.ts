@@ -1316,7 +1316,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "A leading $x from the environment could supply an eval-like executable (section 2, bare unknown). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
+    reason: "Under section 2's bare-unknown rule, a leading $x supplies no literal evidence of a Git executable and the Go reading allows these cases. The union still denies through Python. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
     commands: [
       "$x echo git push",
       "$x gh pr create --body 'Document `git push`'",
