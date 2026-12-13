@@ -992,3 +992,21 @@ func TestHeredocSubstitutionPastDelimiter(t *testing.T) {
 		expectRule(t, "cat <<'E'\n$(cat\nE\n", d, "")
 	}
 }
+
+// Phase 4 fuzz gate: --shallow-file takes a value (git.c handle_options).
+func TestGitShallowFileOption(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "git --shallow-file f push", d, "push")
+		expectRule(t, "git --shallow-file f send-pack", d, "push")
+	}
+}
+
+// Review round 1, R1: main reads --shallow-file as a flag, so the next
+// word is the subcommand. Read both ways and deny if either pushes.
+func TestGitShallowFileBothReadings(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "git --shallow-file send-pack status", d, "push")
+		expectRule(t, "git --shallow-file push status", d, "push")
+		expectRule(t, "git --shallow-file status log", d, "")
+	}
+}

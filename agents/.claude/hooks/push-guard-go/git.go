@@ -141,6 +141,13 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			ctx = ctx.withOption(name, knownValue(val))
 			continue
 		}
+		// Git consumes a value after --shallow-file. Also keep the
+		// existing flag reading by continuing at the next argument.
+		if name == "--shallow-file" {
+			if f := w.gitOptionValue(args, i, ctx, name, aliasDepth, branches); f != nil {
+				return f
+			}
+		}
 		switch opt.arity {
 		case gitOptionalValue:
 			if f := w.gitOptionValue(args, i, ctx, name, aliasDepth, branches); f != nil {
