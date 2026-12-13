@@ -17,6 +17,14 @@ GO_DIR = HOOKS / "push-guard-go"
 GO_RULE = re.compile(r"^push guard \(go reading, ([a-z][a-z0-9-]*)\): ")
 
 
+def report_dir(path):
+    """Open the report's directory (tests/push_guard_report.py) for a later write."""
+    spec = importlib.util.spec_from_file_location("push_guard_report", Path(__file__).resolve().parent / "push_guard_report.py")
+    module = importlib.util.module_from_spec(spec)
+    spec.loader.exec_module(module)
+    return module.ReportDir(path)
+
+
 def load_python_guard():
     spec = importlib.util.spec_from_file_location("push_guard", HOOKS / "push-guard.py")
     guard = importlib.util.module_from_spec(spec)
@@ -105,20 +113,19 @@ def main():
     parser.add_argument("report", type=Path, help="new JSON report in a private scratch directory")
     parser.add_argument("--dialect", choices=("zsh", "bash", "both"), default="zsh")
     args = parser.parse_args()
-    if args.report.exists():
-        parser.error("the report already exists")
     sys.dont_write_bytecode = True
     try:
-        with tempfile.TemporaryDirectory(prefix="push-guard-replay-") as scratch:
-            binary = Path(scratch) / "push-guard"
-            build_go_guard(binary)
-            summary, denials = replay(args.snapshot, binary, args.dialect)
-        with tempfile.NamedTemporaryFile(mode="w", encoding="utf-8", dir=args.report.parent) as report:
-            json.dump({"summary": summary, "denials": denials}, report, indent=2)
-            report.write("\n")
-            report.flush()
-            # Publish the completed report without overwriting a concurrent run.
-            os.link(report.name, args.report)
+        destination = report_dir(args.report)
+    except ValueError as error:
+        parser.error(str(error))
+    try:
+        with destination:
+            with tempfile.TemporaryDirectory(prefix="push-guard-replay-") as scratch:
+                binary = Path(scratch) / "push-guard"
+                build_go_guard(binary)
+                summary, denials = replay(args.snapshot, binary, args.dialect)
+            # Publishes the completed report without overwriting a concurrent run.
+            destination.publish(json.dumps({"summary": summary, "denials": denials}, indent=2) + "\n")
     except (OSError, UnicodeError, subprocess.SubprocessError):
         parser.exit(1, "could not build the guard, read the snapshot, or write the report\n")
     except ValueError as error:
