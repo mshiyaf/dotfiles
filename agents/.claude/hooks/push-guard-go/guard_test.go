@@ -1034,3 +1034,23 @@ func TestEvalDoubleDashOnce(t *testing.T) {
 		}
 	}
 }
+
+// Review round 1, R2: argument lists past the expansion budget with an
+// unresolved word left must ask, never fall back to a weaker reading.
+func TestExpansionBudgetAsks(t *testing.T) {
+	pairs := strings.Repeat(` --rcfile "$opt"`, 7)
+	for _, d := range allDialects {
+		expectRule(t, "opt=unused; opts=(-c 'git push'); bash"+pairs+` "${opts[@]}"`, d, "word-limit")
+		expectRule(t, "opt=unused; opts=(-c 'if'); bash"+pairs+` "${opts[@]}"`, d, "word-limit")
+		// Under the budget the array is resolved.
+		expectRule(t, "opt=unused; opts=(-c 'git push'); bash"+` "${opts[@]}"`, d, "push")
+		// Only a program whose arguments the reading interprets asks.
+		expectRule(t, "opt=unused; opts=(-c 'git push'); x"+pairs+` "${opts[@]}"`, d, "")
+		expectRule(t, "opt=unused; opts=(-c 'git push'); sudo bash"+pairs+` "${opts[@]}"`, d, "word-limit")
+		expectRule(t, "opt=unused; opts=(-c 'git push'); env bash"+pairs+` "${opts[@]}"`, d, "word-limit")
+		expectRule(t, "opt=unused; opts=(push); git"+strings.Repeat(` -c "$opt"`, 7)+` "${opts[@]}"`, d, "word-limit")
+		expectRule(t, "opt=unused; opts=(-c 'git push'); $x -v"+pairs+` "${opts[@]}"`, d, "word-limit")
+		// Under the budget a command that ignores its arguments still allows.
+		expectRule(t, "opt=unused; echo"+strings.Repeat(` --rcfile "$opt"`, 6)+" done", d, "")
+	}
+}

@@ -509,6 +509,9 @@ func (w *walker) evalCode(args []value, ctx gitContext) *finding {
 // or here-string, is parsed in that shell's dialect. The shell is named, so its
 // own parse errors deny regardless of the outer reading.
 func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
+	if limitedArgs(args) {
+		return wordLimitArgs()
+	}
 	code, hasC, script := shellCommandString(args)
 	if hasC {
 		if code != nil && code.limited {

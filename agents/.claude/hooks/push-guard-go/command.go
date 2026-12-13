@@ -119,7 +119,37 @@ func (a value) couldName(name string) bool {
 	return strings.HasPrefix(name, prefix) || a.multi && strings.HasPrefix(prefix, name)
 }
 
+// argumentReaders are the programs whose arguments namedCall reads; a shell
+// function, a shell and a wrapper read them too.
+var argumentReaders = set("git", "git-push", "git-send-pack", "git-http-push", "git-subtree", "git-lfs", "git-svn",
+	"git-flow", "gh", "eval", "env", "find")
+
+// readsArguments reports whether namedCall reads prog's arguments.
+func (w *walker) readsArguments(prog string) bool {
+	_, shell := shells[prog]
+	_, wrapper := wrappers[prog]
+	return argumentReaders[prog] || shell || wrapper || w.functions != nil && len(w.functions.byName[prog]) > 0
+}
+
+// limitedArgs reports a word past the expansion budget (expandWords). Within
+// the budget its fields would be known; past it no reader may take it as less.
+func limitedArgs(args []value) bool {
+	for _, a := range args {
+		if a.limited {
+			return true
+		}
+	}
+	return false
+}
+
+func wordLimitArgs() *finding {
+	return &finding{Rule: "word-limit", Detail: "an argument exceeded the expansion limit"}
+}
+
 func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	if limitedArgs(args) && w.readsArguments(prog) {
+		return wordLimitArgs()
+	}
 	if w.functions != nil {
 		switch prog {
 		case "eval", "source", ".", "trap", "alias", "autoload", "zmodload":
