@@ -3,6 +3,7 @@
 import argparse
 import base64
 from collections import Counter
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -30,6 +31,31 @@ def build(source, binary, env):
     )
 
 
+def git(*args):
+    return subprocess.check_output(["git", *args], cwd=REPO)
+
+
+def commit(ref):
+    return git("rev-parse", "--verify", f"{ref}^{{commit}}").decode("ascii").strip()
+
+
+def require_clean_tree():
+    if git("status", "--porcelain", "--untracked-files=normal"):
+        raise ValueError("the differential check requires a clean worktree")
+
+
+def extract_source(revision, destination):
+    destination.mkdir()
+    archive = git("archive", revision, "--", GO_DIR)
+    subprocess.run(["tar", "-xf", "-", "-C", destination], input=archive, check=True)
+    return destination / GO_DIR
+
+
+def binary_hash(path):
+    with path.open("rb") as binary:
+        return hashlib.file_digest(binary, "sha256").hexdigest()
+
+
 def collect_fixtures(scratch, env):
     empty_cwd = scratch / "empty"
     empty_cwd.mkdir()
@@ -52,8 +78,6 @@ def collect_fixtures(scratch, env):
             sys.stderr.write(result.stderr.decode(errors="replace"))
             raise ValueError(f"{source} fixture suite failed")
         unique = dict.fromkeys(json.dumps(json.loads(line), sort_keys=True) for line in cases.read_bytes().splitlines())
-        if not unique:
-            raise ValueError(f"no {source} fixtures recorded")
         yield source, [line.encode() for line in unique]
 
 
@@ -83,6 +107,8 @@ def run_batch(binary, data, total):
 
 
 def compare(source, cases, base, branch):
+    if not cases:
+        raise ValueError(f"no {source} fixtures recorded")
     data = b"\n".join(cases) + b"\n"
     transitions = Counter(zip(run_batch(base, data, len(cases)), run_batch(branch, data, len(cases)), strict=True))
     summary = {}
@@ -101,20 +127,33 @@ def main():
     parser.add_argument("snapshot", type=Path, help="private NUL-separated UTF-8 Phase 0 snapshot")
     args = parser.parse_args()
     try:
+        require_clean_tree()
+        main_commit, branch_commit = commit("main"), commit("HEAD")
+        if main_commit == branch_commit:
+            raise ValueError("main and HEAD resolve to the same commit")
         with tempfile.TemporaryDirectory(prefix="push-guard-differential-") as directory:
             scratch = Path(directory)
             env = {k: v for k, v in os.environ.items() if not k.startswith("GIT_CONFIG_")}
             env.update(CGO_ENABLED="0", GOFLAGS="-mod=vendor", GOPROXY="off", GOTOOLCHAIN="local", TMPDIR=directory)
-            rev = subprocess.check_output(["git", "rev-parse", "--verify", "main^{commit}"], cwd=REPO, text=True).strip()
-            archive = subprocess.check_output(["git", "archive", rev, "--", GO_DIR], cwd=REPO)
-            subprocess.run(["tar", "-xf", "-", "-C", scratch], input=archive, check=True)
-            shutil.copyfile(REPO / GO_DIR / DRIVER, scratch / GO_DIR / DRIVER)
+            main_source = extract_source(main_commit, scratch / "main-source")
+            branch_source = extract_source(branch_commit, scratch / "branch-source")
+            # The same batch driver must exercise both committed guards.
+            shutil.copyfile(branch_source / DRIVER, main_source / DRIVER)
             base, branch = scratch / "main-go", scratch / "branch-go"
-            build(scratch / GO_DIR, base, env)
-            build(REPO / GO_DIR, branch, env)
-            print(json.dumps({"main": rev[:12]}), flush=True)
+            build(main_source, base, env)
+            build(branch_source, branch, env)
+            main_hash, branch_hash = binary_hash(base), binary_hash(branch)
+            print(json.dumps({
+                "main": {"commit": main_commit, "sha256": main_hash},
+                "branch": {"commit": branch_commit, "sha256": branch_hash},
+            }), flush=True)
+            if main_hash == branch_hash:
+                raise ValueError("main and branch Go binaries have identical SHA-256 hashes")
             regressions = sum(compare(source, cases, base, branch) for source, cases in collect_fixtures(scratch, env))
             regressions += compare("corpus", list(corpus_cases(args.snapshot)), base, branch)
+            require_clean_tree()
+            if commit("HEAD") != branch_commit:
+                raise ValueError("HEAD changed during fixture collection")
     except (OSError, UnicodeError, subprocess.SubprocessError):
         parser.exit(1, "could not build, collect fixtures, read the snapshot, or compare decisions\n")
     except ValueError as error:

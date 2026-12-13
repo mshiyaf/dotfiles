@@ -503,7 +503,9 @@ The replay builds the current Go-only hook and counts Go denials among Python al
 It reports a snapshot row and rule for each additional denial, with only aggregate counts on standard output.
 On the 39,983-command snapshot, zsh produced 93 additional Go denials among 39,684 Python allows (0.234%).
 The rate measures potential false positives pending review.
-The differential check builds `main` and the current worktree in test mode and compares their Go decisions over the Go and Bun push-guard fixtures, the Codex argv payloads, and the same snapshot in zsh, bash, and both mode.
+The differential check requires a clean worktree and builds the commits at `main` and `HEAD` in test mode.
+It reports both commit IDs and binary SHA-256 hashes and requires distinct builds and nonempty fixture sets.
+It compares Go decisions over the Go and Bun push-guard fixtures, the Codex argv payloads, and the same snapshot in zsh, bash, and both mode.
 It prints counts and fails if any command `main` denies is allowed by the branch.
 The corpus has no workdirs, so both scripts omit disk-based Git alias lookup for those commands.
 
