@@ -485,3 +485,27 @@ Implemented on `feat/push-guard-go-p2`.
   The alias tests substitute a Git fixture on PATH and isolate HOME and global config.
 - The union still applies both readings.
   The pipeline mention rule and the remaining dynamic-code and zsh handling are Phase 3 work.
+
+## Phase 4a status
+
+Phase 4a adds Go regression tests for parser disagreements, reading Git's `--shallow-file` and `eval` option terminators both ways, and asking when argument readers run out of expansion budget.
+The Go-only Bun comparison checks the current Python reading against exact shell source and Codex argv fixtures in each dialect and keeps a reviewed list of existing differences.
+
+Run the two static checks with the private Phase 0 NUL-separated snapshot (`corpus/all.bin`).
+
+```sh
+replay_dir=$(mktemp -d)
+python3 -I tests/push_guard_replay.py "$phase0_snapshot" "$replay_dir/replay.json"
+python3 -I tests/push_guard_differential.py "$phase0_snapshot"
+```
+
+The replay builds the current Go-only hook and counts Go denials among Python allows, using zsh by default.
+It reports a snapshot row and rule for each additional denial, with only aggregate counts on standard output.
+On the 39,983-command snapshot, zsh produced 93 additional Go denials among 39,684 Python allows (0.234%).
+The rate measures potential false positives pending review.
+The differential check builds `main` and the current worktree in test mode and compares their Go decisions over the Go and Bun push-guard fixtures, the Codex argv payloads, and the same snapshot in zsh, bash, and both mode.
+It prints counts and fails if any command `main` denies is allowed by the branch.
+The corpus has no workdirs, so both scripts omit disk-based Git alias lookup for those commands.
+
+Phase 4b still needs to add value and call inference alongside `main`'s existing reading, including inside nested function calls.
+Phase 4c still needs the fuzz generator and the sandbox execution oracle, with a completion signal the tested command cannot forge, before running the fuzz gate in section 3.
