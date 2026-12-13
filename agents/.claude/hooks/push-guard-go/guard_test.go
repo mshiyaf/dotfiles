@@ -18,6 +18,7 @@ func check(t *testing.T, cmd, dialectName string) *finding {
 	if err != nil {
 		t.Fatal(err)
 	}
+	recordDifferentialCommand(t, cmd, os.Getenv("PUSH_GUARD_DIFF_EMPTY_CWD"))
 	return (&inspection{cwd: t.TempDir()}).checkString(cmd, readings)
 }
 
@@ -519,11 +520,13 @@ func TestUnknownNodeDenies(t *testing.T) {
 func TestArgvPayload(t *testing.T) {
 	r, _ := readingsFor("both")
 	for _, argv := range [][]string{{"git", "push"}, {"git", "-C", "/tmp/r", "push", "origin"}, {"bash", "-lc", "git -C d push origin main"}, {"sh", "-c", "eval 'git push'"}, {"env", "-i", "git", "-c", "k=v", "push"}, {"git push"}} {
+		recordDifferentialCommand(t, argv, "")
 		if f := (&inspection{}).checkArgv(argv, r); f == nil || f.Rule != "push" {
 			t.Errorf("%q: want push, got %v", argv, f)
 		}
 	}
 	for _, argv := range [][]string{{"git", "stash", "push"}, {"bash", "-lc", "git status"}} {
+		recordDifferentialCommand(t, argv, "")
 		if f := (&inspection{}).checkArgv(argv, r); f != nil {
 			t.Errorf("%q: want allow, got %s", argv, f)
 		}
@@ -546,7 +549,7 @@ func TestPayload(t *testing.T) {
 		`{"tool_input":"git push"}`: "push",
 	}
 	for in, want := range cases {
-		_, f := decide([]byte(in), r)
+		_, f := decideFixture(t, []byte(in), r)
 		got := ""
 		if f != nil {
 			got = f.Rule
@@ -802,7 +805,7 @@ func TestPayloadBytes(t *testing.T) {
 		"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"ls\"}}\x00",
 		"{\"tool_name\":\"Bash\",\"tool_input\":{\"command\":\"l\xffs\"}}",
 	} {
-		if _, f := decide([]byte(raw), mustReadings(t, "zsh")); f == nil || f.Rule != "bad-payload" {
+		if _, f := decideFixture(t, []byte(raw), mustReadings(t, "zsh")); f == nil || f.Rule != "bad-payload" {
 			t.Errorf("%q: got %+v, want bad-payload", raw, f)
 		}
 	}
@@ -897,18 +900,18 @@ func applyPatchPayload(name string) []byte {
 
 func TestApplyPatchPayloadIsNotAShellCommand(t *testing.T) {
 	r, _ := readingsFor("zsh")
-	if _, f := decide(applyPatchPayload("apply_patch"), r); f != nil {
+	if _, f := decideFixture(t, applyPatchPayload("apply_patch"), r); f != nil {
 		t.Errorf("apply_patch: want allow, got %s", f)
 	}
 	// Only the exact name: anything else is read as today.
 	for _, name := range []string{"Apply_patch", "apply_patch ", " apply_patch", "apply_patchx", "functions.apply_patch", "Bash", "exec_command"} {
-		if _, f := decide(applyPatchPayload(name), r); f == nil {
+		if _, f := decideFixture(t, applyPatchPayload(name), r); f == nil {
 			t.Errorf("%q: want deny, got allow", name)
 		}
 	}
 	// A tool_name that is not a string stays as today.
 	raw := strings.Replace(string(applyPatchPayload("apply_patch")), `"tool_name":"apply_patch"`, `"tool_name":["apply_patch"]`, 1)
-	if _, f := decide([]byte(raw), r); f == nil {
+	if _, f := decideFixture(t, []byte(raw), r); f == nil {
 		t.Errorf("array tool_name: want deny, got allow")
 	}
 }

@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
 import registerPushGuard from "../pi/.pi/agent/extensions/push-guard";
+import { recordGuardCommand } from "./push_guard_differential_fixtures";
 
 const sharedHooks = resolve(import.meta.dir, "../agents/.claude/hooks");
 const envKeys = [
@@ -57,6 +58,7 @@ describe("Pi push guard extension", () => {
   }
 
   function check(command: unknown, toolName = "bash") {
+    recordGuardCommand(command, toolName);
     let handler: ToolCallHandler | undefined;
     const pi = {
       on(event: string, callback: ToolCallHandler) {

@@ -3,6 +3,8 @@ import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, sy
 import { tmpdir } from "node:os";
 import { relative, resolve } from "node:path";
 
+import { recordGuardCommand, spawnGuardFixture } from "./push_guard_differential_fixtures";
+
 import { blockedCommandReason } from "../amp/.config/amp/plugins/workflow-guardrails";
 
 const repo = resolve(import.meta.dir, "..");
@@ -74,9 +76,13 @@ afterAll(() => {
     if (value === undefined) delete process.env[key];
     else process.env[key] = value;
   }
-  // A test may leave a directory without permissions behind.
-  Bun.spawnSync(["chmod", "-R", "u+rwx", scratch]);
-  rmSync(scratch, { recursive: true, force: true });
+  // The opt-in differential runner still needs the alias fixture workdirs.
+  // Its private TMPDIR owns their cleanup.
+  if (!process.env.PUSH_GUARD_DIFF_FIXTURES) {
+    // A test may leave a directory without permissions behind.
+    Bun.spawnSync(["chmod", "-R", "u+rwx", scratch]);
+    rmSync(scratch, { recursive: true, force: true });
+  }
 });
 
 // Every spelling of a push that each agent's guard must catch.
@@ -317,6 +323,7 @@ const reviewCases = [
 const mainGuardRev = "2575aec4fb03a13527ee0c3fffe3d6d57f10ff29";
 
 function compareWithMainGuard(commands: string[]) {
+  for (const command of commands) recordGuardCommand(command);
   const fs = require("node:fs");
   const dir = fs.mkdtempSync(resolve(require("node:os").tmpdir(), "push-guard-main-"));
   try {
@@ -376,7 +383,7 @@ function aliasFixture(script: string) {
 }
 
 function runHook(script: string, command: string, env: Record<string, string> = {}) {
-  const proc = Bun.spawnSync([resolve(repo, script)], {
+  const proc = spawnGuardFixture([resolve(repo, script)], {
     stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: scratch, tool_input: { command } })),
     env: withTestGit({ ...process.env, ...env }),
   });
@@ -399,7 +406,7 @@ describe("Claude Code push guard hook", () => {
   test.each(["", "not json", "[]", '{"tool_name":"Bash","tool_input":{"nothing":1}}', '{"tool_name":"Bash","tool_input":{"command":"echo it\'s"}}'])(
     "fails closed to ask on %p",
     (input) => {
-      const proc = Bun.spawnSync([resolve(repo, hook)], { stdin: new TextEncoder().encode(input), env: process.env });
+      const proc = spawnGuardFixture([resolve(repo, hook)], { stdin: new TextEncoder().encode(input), env: process.env });
       expect(JSON.parse(proc.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("ask");
     },
   );
@@ -414,7 +421,7 @@ describe("Claude Code push guard hook", () => {
       expect(script).toContain("/usr/bin/python3");
       fs.writeFileSync(resolve(dir, "push-guard.sh"), script.replaceAll("/usr/bin/python3", "/nonexistent/python3"));
       fs.copyFileSync(resolve(repo, "agents/.claude/hooks/push-guard.py"), resolve(dir, "push-guard.py"));
-      const proc = Bun.spawnSync(["/bin/bash", resolve(dir, "push-guard.sh"), "deny"], {
+      const proc = spawnGuardFixture(["/bin/bash", resolve(dir, "push-guard.sh"), "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"ls"}}'),
         env: { PATH: "/nonexistent" },
       });
@@ -432,7 +439,7 @@ describe("Claude Code push guard hook", () => {
     try {
       // A "python" that allows everything must not replace the Python reading.
       fs.writeFileSync(resolve(dir, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
-      const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
+      const proc = spawnGuardFixture([resolve(repo, hook), "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
         env: { ...process.env, PUSH_GUARD_PYTHON: resolve(dir, "python3") },
       });
@@ -448,7 +455,7 @@ describe("Claude Code push guard hook", () => {
     try {
       // A python3 on PATH that would allow everything is not used when /usr/bin/python3 exists.
       fs.writeFileSync(resolve(bin, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
-      const proc = Bun.spawnSync([resolve(repo, hook), "deny"], {
+      const proc = spawnGuardFixture([resolve(repo, hook), "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
       });
@@ -534,7 +541,7 @@ const wrapperSafeCases = [
 
 describe("Go reading alone", () => {
   const run = (command: string | string[], dialect = "zsh", env = withTestGit(), cwd: string | null = scratch) => {
-    const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+    const proc = spawnGuardFixture([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
       env,
       timeout: 4_500,
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: cwd ?? undefined, tool_input: { command } })),
@@ -794,7 +801,7 @@ describe("Go reading alone", () => {
 // Runs a hook as the agents do: payload on stdin, the decision on stdout.
 function hookRun(hook: string, args: string[], payload: string | Uint8Array, env: Record<string, string | undefined> = process.env) {
   const start = Date.now();
-  const proc = Bun.spawnSync([hook, ...args], {
+  const proc = spawnGuardFixture([hook, ...args], {
     stdin: typeof payload === "string" ? new TextEncoder().encode(payload) : payload,
     // A copy: Bun runs a child with the env from its own start when given process.env itself.
     env: withTestGit(env),
@@ -1219,6 +1226,7 @@ describe("push guard against the older guard on main", () => {
 // The current Python guard's decision for each command, as the hook makes it:
 // an exception denies.
 function pythonDenies(commands: unknown[]): boolean[] {
+  for (const command of commands) recordGuardCommand(command);
   const harness = `
 import importlib.util, json, sys
 spec = importlib.util.spec_from_file_location("cur_guard", sys.argv[1])
@@ -1243,7 +1251,7 @@ print(json.dumps([denies(c) for c in json.load(sys.stdin)]))
 // a reason. Oracle evidence was recorded on the parked Phase 4 branch.
 const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
   {
-    reason: "Python raises ValueError on an apostrophe in a comment, a heredoc or $'...'; Go parses it and the command does not push. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Python raises ValueError on these apostrophes in comments, heredocs or ANSI-C quotes. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "# it's fine\nls 2>&1",
       "$x # it's fine\nls",
@@ -1265,7 +1273,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "A heredoc body is data: the quoted or cat heredoc text in the bash -c code never runs git push. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "The shell handles these heredoc bodies as input data. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "bash -c 'cat <<EOF\ngit push\nEOF'",
       "bash -c 'git commit -F - <<'\\''EOF'\\''\nit'\\''s \"unbalanced\ngit push now\n$(git push)\nEOF'",
@@ -1274,7 +1282,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Not a Git command, and not a valid alias name, so Git refuses it. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Git refuses these command spellings and alias names. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "bash -c 'git push%'",
       "bash -c 'git push:x'",
@@ -1291,7 +1299,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Runs a script file named git, which is out of reach by design (section 2, data that never appears in the command text). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
+    reason: "The script file named git holds code outside the command text (section 2). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
     commands: [
       "$x . $(echo) git push",
       "$x bash $(echo) git push",
@@ -1308,7 +1316,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "A leading $x from the environment is out of reach by design (section 2, bare unknown); only an eval-like $x would run these words as code. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
+    reason: "A leading $x from the environment could supply an eval-like executable (section 2, bare unknown). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
     commands: [
       "$x echo git push",
       "$x gh pr create --body 'Document `git push`'",
@@ -1320,7 +1328,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "hc run starts its one-word command line through a shell; the line runs node on a heredoc and does not push. Python raises ValueError on the apostrophe. (oracle: parked run, unexercised: hc is not in the sandbox; the same command line run by bash -c: no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Python raises ValueError on the apostrophe in the heredoc passed to node through hc run. (oracle: parked run, hc unexercised, representative shell source produced no push)",
     commands: [
       "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
       "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
@@ -1335,7 +1343,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
 // asks for their removal. The union keeps denying them through Python.
 const goPhase3Gaps: { reason: string; commands: string[] }[] = [
   {
-    reason: "Phase 3: hc run may start a one-word command line through a shell, which Go does not read as code. (oracle: parked run, unexercised: hc is not in the sandbox; the same command line run by bash -c pushes in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Phase 3: hc run may start a one-word command line through a shell, which Go does not read as code. (oracle: parked run, hc unexercised, representative shell source pushed in all four shell modes)",
     commands: [
       "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
       "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
@@ -1399,7 +1407,7 @@ describe("Go reading alone against the Python guard", () => {
     python = new Map(cases.map((c, i) => [c, decisions[i]]));
   });
   const goAllows = (command: unknown, dialect: string) => {
-    const proc = Bun.spawnSync([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+    const proc = spawnGuardFixture([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
       env: withTestGit(),
       timeout: 4_500,
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: scratch, tool_input: { command } })),
@@ -1485,7 +1493,7 @@ describe("Codex push guard rules", () => {
 describe("Command Code push guard hook", () => {
   const hook = "commandcode/.commandcode/hooks/push-guard.sh";
   const run = (command: string) => {
-    const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
+    const proc = spawnGuardFixture(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
       env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py") },
     });
@@ -1494,7 +1502,7 @@ describe("Command Code push guard hook", () => {
   };
 
   test("falls back to a coarse deny when the shared helper is missing", () => {
-    const proc = Bun.spawnSync(["bash", resolve(repo, hook)], {
+    const proc = spawnGuardFixture(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git push>/dev/null" } })),
       env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
     });
@@ -1510,12 +1518,12 @@ describe("Command Code push guard hook", () => {
   });
 
   test("fallback denies any git and push words, and the error path emits fixed JSON without jq", () => {
-    const fallback = Bun.spawnSync(["bash", resolve(repo, hook)], {
+    const fallback = spawnGuardFixture(["bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command: "git stash push" } })),
       env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: "/nonexistent/push-guard.py" },
     });
     expect(fallback.stdout.toString()).toContain('"permissionDecision":"deny"');
-    const noJq = Bun.spawnSync(["/bin/bash", resolve(repo, hook)], {
+    const noJq = spawnGuardFixture(["/bin/bash", resolve(repo, hook)], {
       stdin: new TextEncoder().encode("{}"),
       env: { PATH: "/nonexistent", AGENT_WORKER: "1" },
     });
@@ -1526,10 +1534,12 @@ describe("Command Code push guard hook", () => {
 describe("Amp legacy push check", () => {
   const legacyPolicy = { legacyPushCheck: true };
   test.each([...pushCommands, "bash --rcfile -lc -c 'git push'", "bash -o pipefail -c 'git push'"])("blocks %s", (command) => {
+    recordGuardCommand(command);
     expect(blockedCommandReason(command, legacyPolicy)).not.toBeNull();
   });
 
   test.each([...safeCommands, ...quotedPushText])("allows %s", (command) => {
+    recordGuardCommand(command);
     expect(blockedCommandReason(command, legacyPolicy)).toBeNull();
   });
 });
@@ -1537,7 +1547,7 @@ describe("Amp legacy push check", () => {
 describe("Codex push guard hook (deny under --yolo)", () => {
   const hook = liveHook;
   const run = (toolInput: unknown, env = withTestGit(), cwd = scratch) => {
-    const proc = Bun.spawnSync([hook, "deny"], {
+    const proc = spawnGuardFixture([hook, "deny"], {
       env,
       stdin: new TextEncoder().encode(JSON.stringify({ hook_event_name: "PreToolUse", tool_name: "shell", cwd, tool_input: toolInput })),
     });
@@ -1599,13 +1609,13 @@ describe("Codex push guard hook (deny under --yolo)", () => {
   });
 
   test("passes non-shell tools and fails closed to deny for shell payloads it cannot read", () => {
-    const other = Bun.spawnSync([hook, "deny"], {
+    const other = spawnGuardFixture([hook, "deny"], {
       env: withTestGit(),
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "apply_patch", tool_input: { input: "x" } })),
     });
     expect(other.stdout.toString().trim()).toBe("");
     expect(run({ path: "x" })).toBe("deny");
-    const bad = Bun.spawnSync([hook, "deny"], { stdin: new TextEncoder().encode("not json"), env: process.env });
+    const bad = spawnGuardFixture([hook, "deny"], { stdin: new TextEncoder().encode("not json"), env: process.env });
     expect(JSON.parse(bad.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
@@ -1696,7 +1706,7 @@ const notApplyPatch = ["Apply_patch", "apply_patch ", "apply_patchx", "functions
 
 describe("Codex apply_patch payload", () => {
   const python = (payload: string) => {
-    const proc = Bun.spawnSync(["/usr/bin/python3", "-I", resolve(hooksSrc, "push-guard.py"), "deny"], {
+    const proc = spawnGuardFixture(["/usr/bin/python3", "-I", resolve(hooksSrc, "push-guard.py"), "deny"], {
       stdin: new TextEncoder().encode(payload),
       env: withTestGit(),
     });

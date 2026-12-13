@@ -14,13 +14,20 @@ import { tmpdir } from "node:os";
 import { resolve } from "node:path";
 
 import workflowGuardrails, {
-  blockedCommandReason,
+  blockedCommandReason as ampBlockedCommandReason,
   createLifecycleReporter,
   herdrReportingEnabled,
   orbSandboxEnabled,
 } from "../amp/.config/amp/plugins/workflow-guardrails";
 
+import { recordGuardCommand, spawnGuardFixture } from "./push_guard_differential_fixtures";
+
 const repo = resolve(import.meta.dir, "..");
+
+function blockedCommandReason(command: string, options?: Parameters<typeof ampBlockedCommandReason>[1]) {
+  recordGuardCommand(command);
+  return ampBlockedCommandReason(command, options);
+}
 
 describe("shared skill installation", () => {
   test("syncs shared skill directories into Codex's user scope without replacing third-party skills", () => {
@@ -195,6 +202,7 @@ describe("Amp shell tool integration", () => {
   }
 
   function check(command: string, tool = "shell_command", confirm: (options: { message: string }) => Promise<boolean> = async () => false) {
+    recordGuardCommand(command, tool);
     let toolHandler: ((event: any, context: any) => Promise<any>) | undefined;
     const amp = {
       on(event: string, handler: any) {
@@ -248,7 +256,7 @@ describe("Amp shell tool integration", () => {
   ])("uses the real hook's push reason to offer approval for %s", async (_description, command) => {
     linkSharedGuard();
     delete process.env.AGENT_WORKER;
-    const hook = Bun.spawnSync([resolve(hooks, "push-guard.sh"), "deny"], {
+    const hook = spawnGuardFixture([resolve(hooks, "push-guard.sh"), "deny"], {
       stdin: Buffer.from(JSON.stringify({ tool_name: "shell_command", tool_input: { command } })),
     });
     expect(hook.exitCode, hook.stderr.toString()).toBe(0);
@@ -425,11 +433,9 @@ describe("CommandCode push guard hook", () => {
   const runHook = (payload: string, env: Record<string, string> = {}) => {
     const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
     if (!("AGENT_WORKER" in env)) delete childEnv.AGENT_WORKER;
-    const result = Bun.spawnSync(["bash", hook], {
+    const result = spawnGuardFixture(["bash", hook], {
       stdin: Buffer.from(payload),
       env: childEnv,
-      stdout: "pipe",
-      stderr: "pipe",
     });
     return result.stdout.toString();
   };
