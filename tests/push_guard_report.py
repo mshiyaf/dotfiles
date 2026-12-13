@@ -1,11 +1,11 @@
-"""Private report files for the push guard fuzz gate, oracle and corpus replay.
+"""Publish push guard reports in a private scratch directory.
 
 Reports name commands, so they must stay in a private scratch directory and
 never land where `git add` could pick them up. The destination directory is
 opened once (no symlink as its last component) and every check and write goes
 through that descriptor, so the directory cannot be swapped between the check
-and the write. The check runs again right before the report is published, so a
-directory moved into a checkout meanwhile is refused too. Scripts load this file by path (they run with `python3 -I`).
+and the write. The check runs before creating the temporary file and again
+before publishing it, so a directory moved into a checkout is refused.
 """
 
 import os
@@ -100,6 +100,8 @@ class ReportDir:
         """
         flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_NOFOLLOW | os.O_CLOEXEC
         temp = f".{self.name}.{secrets.token_hex(8)}.tmp"
+        if self._inside_checkout():
+            raise ReportError("the report directory moved into a Git checkout")
         fd = os.open(temp, flags, 0o600, dir_fd=self.fd)
         try:
             with os.fdopen(fd, "w", encoding="utf-8") as f:
@@ -107,7 +109,7 @@ class ReportDir:
                 f.flush()
                 os.fsync(f.fileno())
             if self._inside_checkout():
-                raise ReportError("the report directory moved into a Git checkout; not written")
+                raise ReportError("the report directory moved into a Git checkout")
             try:
                 os.link(temp, self.name, src_dir_fd=self.fd, dst_dir_fd=self.fd, follow_symlinks=False)
             except FileExistsError:
@@ -117,9 +119,10 @@ class ReportDir:
 
 
 def self_test():
-    """A directory moved into a checkout after the open is refused at publish."""
+    """Check for moves into a checkout before writing and before publishing."""
     import sys
     import tempfile
+    from unittest.mock import patch
 
     global REPO
     failures = []
@@ -130,24 +133,38 @@ def self_test():
             subprocess.run(["git", "init", "-q", str(scratch / name)], env=env, check=True)
         real_repo, REPO = REPO, scratch / "checkout"
         try:
-            for label, into in (
-                ("stays outside", None),
-                ("moved into the checkout", scratch / "checkout" / "moved"),
-                ("moved into another work tree", scratch / "other" / "moved"),
+            for label, into, during_write in (
+                ("stays outside", None, False),
+                ("moved into the checkout before writing", scratch / "checkout" / "moved", False),
+                ("moved into another work tree before writing", scratch / "other" / "moved", False),
+                ("moved into a work tree while writing", scratch / "other" / "moved", True),
             ):
                 directory = scratch / "reports"
                 directory.mkdir()
                 report = ReportDir(directory / "report.json")
                 with report:
-                    if into is not None:
+                    if into is not None and not during_write:
                         directory.rename(into)
-                    try:
-                        report.publish("{}\n")
-                        refused = False
-                    except ReportError:
-                        refused = True
-                landed = ((into or directory) / "report.json").exists()
-                ok = refused == (into is not None) and landed != refused
+                    fsync = os.fsync
+
+                    def sync_and_move(fd):
+                        fsync(fd)
+                        if during_write:
+                            directory.rename(into)
+
+                    with patch.object(os, "open", wraps=os.open) as opened, patch.object(os, "fsync", sync_and_move):
+                        try:
+                            report.publish("{}\n")
+                            refused = False
+                        except ReportError:
+                            refused = True
+                    created = any(call.args[1] & os.O_CREAT for call in opened.call_args_list)
+                contents = sorted(path.name for path in (into or directory).iterdir())
+                ok = (
+                    refused == (into is not None)
+                    and created == (into is None or during_write)
+                    and contents == ([] if refused else ["report.json"])
+                )
                 print(f"{'ok' if ok else 'FAIL'}  a report directory that {label}: {'refused' if refused else 'written'}")
                 if not ok:
                     failures.append(label)
