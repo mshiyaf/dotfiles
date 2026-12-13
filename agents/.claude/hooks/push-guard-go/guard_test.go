@@ -1010,3 +1010,27 @@ func TestGitShallowFileBothReadings(t *testing.T) {
 		expectRule(t, "git --shallow-file status log", d, "")
 	}
 }
+
+// Phase 4 fuzz gate: eval ends its options at --, as bash and zsh do.
+func TestEvalDoubleDash(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "eval -- git push", d, "push")
+		expectRule(t, "eval -- 'git push'", d, "push")
+		expectRule(t, `eval -- "git http-push"`, d, "push")
+		expectRule(t, "eval -- git status", d, "")
+	}
+}
+
+// Review round 1, R6: eval reads its arguments as given and with one leading
+// -- removed, never every suffix (quadratic in the number of --).
+func TestEvalDoubleDashOnce(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "eval -- git push", d, "push")
+		expectRule(t, "eval -- -- git status", d, "")
+		start := time.Now()
+		check(t, "eval"+strings.Repeat(" --", 3000)+" git status", d)
+		if elapsed := time.Since(start); elapsed > 2*time.Second {
+			t.Errorf("eval with 3000 -- (%s) took %s", d, elapsed)
+		}
+	}
+}

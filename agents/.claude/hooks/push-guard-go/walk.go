@@ -480,8 +480,18 @@ func pushFound(how string) *finding {
 	return &finding{Rule: "push", Detail: "this command publishes commits to a remote (" + how + ")"}
 }
 
-// eval joins its arguments with spaces and runs them as code.
+// eval reads its arguments as code, with a second reading for one leading --.
 func (w *walker) eval(args []value, ctx gitContext) *finding {
+	if f := w.evalCode(args, ctx); f != nil {
+		return f
+	}
+	if len(args) > 0 && args[0].known && args[0].text == "--" {
+		return w.evalCode(args[1:], ctx)
+	}
+	return nil
+}
+
+func (w *walker) evalCode(args []value, ctx gitContext) *finding {
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
 		if a.limited {
