@@ -463,7 +463,11 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 			if alt := literalParameterAlternative(p); alt.known {
 				alts = append(alts, []fieldPart{{value: alt, split: !quoted}})
 			}
-			if name := simpleParam(p); name != "" {
+			name := simpleParam(p)
+			if w.inference && name == "" {
+				name = defaultedParam(p)
+			}
+			if name != "" {
 				_, changedIFS := w.constants["IFS"]
 				_, unknownWrites := w.constants[""]
 				if !unknownWrites && (quoted || !changedIFS) {
@@ -547,6 +551,22 @@ func literalGlobPrefix(s string) string {
 			prefix, _, _ := unescapeUnquoted(s[:i])
 			return prefix
 		}
+	}
+	return ""
+}
+
+// A default, assignment or error expansion can return the parameter's value
+// directly when the parameter is set.
+func defaultedParam(p *syntax.ParamExp) string {
+	if p.Exp == nil {
+		return ""
+	}
+	switch p.Exp.Op {
+	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull, syntax.AssignUnset, syntax.AssignUnsetOrNull,
+		syntax.ErrorUnset, syntax.ErrorUnsetOrNull:
+		bare := *p
+		bare.Exp = nil
+		return simpleParam(&bare)
 	}
 	return ""
 }

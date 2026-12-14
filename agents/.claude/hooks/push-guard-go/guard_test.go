@@ -1154,3 +1154,18 @@ func TestAssignmentsAfterLeadingUnknown(t *testing.T) {
 		}
 	}
 }
+
+func TestDefaultedParamConstants(t *testing.T) {
+	for _, c := range []string{"x=git; ${x:-} push", "x=git; ${x:-y} push", "x=git; ${x-} push", "x=git; ${x:=y} push", "x=git; ${x:?} push", "x=push; git ${x:-status}"} {
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, c := range []string{"x=git; ${x:-} status", "x=ls; ${x:-y} push", "x=git; ${x:+y} push"} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}
