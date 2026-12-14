@@ -1,6 +1,17 @@
 [plugins]
 enabled = ["davemhammer/tailscale", "mshiyaf/agents", "mshiyaf/anime-matrix", "mshiyaf/privacy", "mshiyaf/elsewhen", "noctalia/screen_recorder", "mshiyaf/sudo-watch", "mshiyaf/voice-glow"]
 
+# Listing any source replaces Noctalia's built-in ones, so name those too.
+[[plugins.source]]
+name = "official"
+kind = "git"
+location = "https://github.com/noctalia-dev/official-plugins"
+
+[[plugins.source]]
+name = "community"
+kind = "git"
+location = "https://github.com/noctalia-dev/community-plugins"
+
 # Plugins tracked in this repo (stowed into ~/.config/noctalia/local-plugins).
 [[plugins.source]]
 name = "local"
