@@ -203,6 +203,12 @@ class NoctaliaAgentSessionsTests(unittest.TestCase):
                 data = USAGE.quota_sections(pools, [], False)
                 self.assertEqual(data["claude"]["accounts"][0]["plan"], expected)
 
+    def test_free_resets_reach_claude_and_codex_accounts(self):
+        row = {"limit": "5h", "used": 0.25, "freeResets": {"available": 2, "nextExpiresAt": 1796640000000}}
+        data = USAGE.quota_sections([{"agent": "Claude", "rows": [row]}, {"agent": "Codex", "rows": [row]}], [], False)
+        for agent in ("claude", "codex"):
+            self.assertEqual(data[agent]["accounts"][0]["resets"], {"available": 2, "nextExpiresAt": 1796640000})
+
     def test_opencode_go_quota_gets_its_own_section(self):
         def row(limit, used):
             return {"limit": limit, "used": used, "resetAt": 1796640000000, "windowMs": 18000000}

@@ -21,6 +21,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   Failed reads keep the last good quota and mark it as cached.
   Failed sources wait until the provider allows a retry or back off from five minutes to an hour, including when you use `--refresh`.
   In `--json`, each pool has a `pace` and a zero-based `binding` index into its `rows`, or `null` if usage is unknown.
+  Claude and Codex default-pool rows include `freeResets` (`available` and `nextExpiresAt`) when the provider reports unused limit resets.
   Each row reports `used` and `elapsed` as fractions from 0 to 1 when known, while the pool-level `left` remains a percentage.
   Claude and Codex manage their own login renewal.
   The active-account flag and Codex email used for Amp routing are derived at read time and kept out of the snapshot.

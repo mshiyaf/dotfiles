@@ -6,6 +6,9 @@ import os from "node:os";
 import path from "node:path";
 import { promisify } from "node:util";
 
+// Unused limit resets granted to an account, and when the first one lapses.
+type FreeResets = { available: number; nextExpiresAt: number | null };
+
 type Row = {
   agent: string;
   account: string;
@@ -16,6 +19,7 @@ type Row = {
   id?: string;
   windowMs?: number;
   note?: string;
+  freeResets?: FreeResets;
   stale?: true;
   fromCache?: true;
   fetchedAt?: number;
@@ -90,6 +94,8 @@ function validSnapshotEntry(id: string, value: unknown): value is SnapshotEntry 
       && numberOrNull(row.used) && numberOrNull(row.resetAt)
       && (row.windowMs === undefined || (finiteNumber(row.windowMs) && row.windowMs > 0))
       && (row.id === undefined || typeof row.id === "string")
+      && (row.freeResets === undefined || (isRecord(row.freeResets)
+        && finiteNumber(row.freeResets.available) && numberOrNull(row.freeResets.nextExpiresAt)))
       && (row.note === undefined || typeof row.note === "string"));
 }
 
@@ -278,6 +284,47 @@ function usageReset(value: unknown): number | null {
   return resetAt;
 }
 
+function freeResets(available: number, expiries: unknown[]): FreeResets {
+  const times = expiries.map(epoch).filter((time): time is number => time !== null);
+  return { available, nextExpiresAt: times.length ? Math.min(...times) : null };
+}
+
+const records = (value: unknown) => Array.isArray(value) ? value.filter(isRecord) : [];
+
+// Resets are extra detail, so a failed or unfamiliar response must not hide the quota.
+async function codexFreeResets(headers: Record<string, string>): Promise<FreeResets | undefined> {
+  try {
+    const data = await getJson("https://chatgpt.com/backend-api/wham/rate-limit-reset-credits", headers);
+    if (!finiteNumber(data.available_count) && !Array.isArray(data.credits)) return undefined;
+    const credits = records(data.credits).filter((credit) => credit.status === "available");
+    return freeResets(finiteNumber(data.available_count) ? data.available_count : credits.length,
+      credits.map((credit) => credit.expires_at));
+  } catch (error) {
+    if (error instanceof UsageError) return undefined;
+    throw error;
+  }
+}
+
+// cedar_ember holds granted resets; juniper_tide is an offered 5-hour reset.
+function claudeFreeResets(data: Record<string, unknown>): FreeResets | undefined {
+  const { cedar_ember: cedar, juniper_tide: juniper } = data;
+  if (!isRecord(cedar) && !isRecord(juniper)) return undefined;
+  const grants = isRecord(cedar) && cedar.eligible
+    ? records(cedar.grants).filter((grant) => finiteNumber(grant.resets_left) && grant.resets_left > 0) : [];
+  const granted = grants.reduce((total, grant) => total + (grant.resets_left as number), 0);
+  return freeResets(granted + (isRecord(juniper) && juniper.available ? 1 : 0), grants.map((grant) => grant.ends_at));
+}
+
+// Claude reports reset offers only to Claude Code, which it recognizes by User-Agent.
+function claudeUserAgent(): string {
+  let version = "2.1.326";
+  try {
+    const name = path.basename(fs.realpathSync(Bun.which("claude") ?? ""));
+    if (/^\d+\.\d+\.\d+$/.test(name)) version = name;
+  } catch {}
+  return `claude-cli/${version} (external, cli)`;
+}
+
 function percent(value: number | null): number | null {
   return finiteNumber(value) ? Math.max(0, Math.min(100, value)) : null;
 }
@@ -365,13 +412,14 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
     const token = auth?.tokens?.access_token;
     const accountId = codexAccountId(auth);
     if (!token || !accountId) throw new UsageError("not logged in");
-    const data = await getJson("https://chatgpt.com/backend-api/wham/usage", {
+    const headers = {
       Authorization: `Bearer ${token}`,
       "chatgpt-account-id": accountId,
       "OpenAI-Beta": "responses=experimental",
       originator: "codex_cli_rs",
       accept: "application/json",
-    });
+    };
+    const data = await getJson("https://chatgpt.com/backend-api/wham/usage", headers);
     const rateLimit = usageField(data.rate_limit, isRecord);
     const note = planNote(usageField(data.plan_type, isString));
     const rows = ["secondary", "primary"].flatMap((id) => {
@@ -392,7 +440,8 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
       }];
     });
     if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
-    return rows;
+    const resets = await codexFreeResets(headers);
+    return resets ? rows.map((row) => ({ ...row, freeResets: resets })) : rows;
   }, { active, email: codexEmail(auth) })));
   return results.flat();
 }
@@ -417,9 +466,10 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
 
   const results = await Promise.all(profiles.map(({ name, auth, isActive }) => getRows("Claude", name, async () => {
     if (!auth?.accessToken) throw new UsageError("not logged in");
-    const data = await getJson("https://api.anthropic.com/api/oauth/usage", {
+    const data = await getJson("https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1", {
       Authorization: `Bearer ${auth.accessToken}`,
       "anthropic-beta": "oauth-2025-04-20",
+      "User-Agent": claudeUserAgent(),
       accept: "application/json",
     });
     const limits = [["5h", "five_hour"], ["7d", "seven_day"], ["7d Opus", "seven_day_opus"], ["7d Sonnet", "seven_day_sonnet"]] as const;
@@ -437,7 +487,8 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
       }];
     });
     if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
-    return rows;
+    const resets = claudeFreeResets(data);
+    return resets ? rows.map((row) => row.pool === "default" ? { ...row, freeResets: resets } : row) : rows;
   }, { active: isActive, plan: claudePlan(auth) })));
   return results.flat();
 }

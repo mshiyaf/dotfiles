@@ -11,6 +11,7 @@ It shows quota usage for Claude Code, Codex, Amp, Command Code, and OpenCode Go,
 - When a provider refresh fails, its status identifies the failure and the panel labels any retained quota with the time of its last successful fetch.
 - Notifications when a live window crosses 75%, 90%, or its limit, and when a window you pushed past 75% resets.
 - Accounts from the `ai-account` store: the live one is marked ACTIVE, others offer Use (click twice to confirm) or Sign in.
+- Claude and Codex free limit resets and their next expiry.
 - Amp plan budget and credits, Command Code windows and monthly credits, and OpenCode Go 5-hour, weekly, and monthly windows.
 - Amp model routing: each linked ChatGPT subscription with its Codex usage, and buttons to hand GPT models to Amp's own plan or back.
   With auto-failover on, a used-up link is deactivated and restored when its window resets; a manual choice pauses that until then.

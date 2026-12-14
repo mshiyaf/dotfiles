@@ -26,9 +26,13 @@ globalThis.fetch = async (input, init) => {
     url: String(input),
     expectedBearer: authorization === "Bearer " + process.env.TEST_KEY,
     redirect: init?.redirect,
+    userAgent: init?.headers?.["User-Agent"],
     hasTimeout: init?.signal instanceof AbortSignal,
   }) + "\\n");
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
+  if (process.env.RESETS_STATUS && String(input).endsWith("reset-credits")) {
+    return new Response(null, { status: Number(process.env.RESETS_STATUS) });
+  }
   if (process.env.FETCH_DELAY) await Bun.sleep(Number(process.env.FETCH_DELAY));
   if (process.env.FETCH_STATUS === "invalid-json") return new Response("invalid JSON");
   if (process.env.FETCH_STATUS === "local-error") return new Response(process.env.FETCH_BODY);
@@ -63,8 +67,8 @@ function fixture(useXdg = false) {
 
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
-  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now }: {
-    status?: number | "throw" | "invalid-json" | "local-error"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number;
+  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now, resetsStatus }: {
+    status?: number | "throw" | "invalid-json" | "local-error"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number; resetsStatus?: number;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -79,6 +83,7 @@ function fixture(useXdg = false) {
       FETCH_BODY: JSON.stringify(body),
       FETCH_DELAY: String(delay),
       FETCH_RETRY_AFTER: retryAfter,
+      RESETS_STATUS: resetsStatus ? String(resetsStatus) : "",
       TEST_KEY: key,
       TEST_NOW: now === undefined ? "" : String(now),
       NO_COLOR: "1",
@@ -549,7 +554,10 @@ test("queries quota for the native Codex login without renewing or writing crede
   const env = fixture();
   const { file, profile } = env.writeExpiredCodex();
   const { stdout } = env.run({ body: { rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 18000 } } } });
-  expect(env.requests().map((request) => request.url)).toEqual(["https://chatgpt.com/backend-api/wham/usage"]);
+  expect(env.requests().map((request) => request.url)).toEqual([
+    "https://chatgpt.com/backend-api/wham/usage",
+    "https://chatgpt.com/backend-api/wham/rate-limit-reset-credits",
+  ]);
   expect(JSON.parse(stdout).find((entry: any) => entry.agent === "Codex")).toMatchObject({
     active: true, email: "work@example.com", rows: [{ id: "primary", used: 0.3 }],
   });
@@ -557,6 +565,56 @@ test("queries quota for the native Codex login without renewing or writing crede
   const snapshot = fs.readFileSync(env.snapshotFile, "utf8");
   expect(snapshot).not.toContain("fake-refresh-token");
   expect(snapshot).not.toContain("work@example.com");
+});
+
+test("reports and caches unused Codex resets with the earliest expiry", () => {
+  const env = fixture();
+  env.writeExpiredCodex();
+  const body = {
+    rate_limit: { primary_window: { used_percent: 30, limit_window_seconds: 18000 } },
+    available_count: 2,
+    credits: [
+      { status: "available", expires_at: "2027-01-20T00:00:00Z" },
+      { status: "available", expires_at: "2027-01-10T00:00:00Z" },
+      { status: "redeemed", expires_at: "2027-01-01T00:00:00Z" },
+    ],
+  };
+  const freeResets = { available: 2, nextExpiresAt: Date.parse("2027-01-10T00:00:00Z") };
+  const codex = (stdout: string) => JSON.parse(stdout).find((entry: any) => entry.agent === "Codex");
+  expect(codex(env.run({ body }).stdout).rows[0].freeResets).toEqual(freeResets);
+  const requests = env.requests().length;
+  expect(codex(env.run({ body }).stdout).rows[0].freeResets).toEqual(freeResets);
+  expect(env.requests()).toHaveLength(requests);
+});
+
+test("keeps Codex quota when the reset request fails", () => {
+  const env = fixture();
+  env.writeExpiredCodex();
+  const { stdout } = env.run({ resetsStatus: 500, body: { rate_limit: { primary_window: { used_percent: 30 } } } });
+  const [row] = JSON.parse(stdout).find((entry: any) => entry.agent === "Codex").rows;
+  expect(row.used).toBe(0.3);
+  expect(row).not.toHaveProperty("freeResets");
+  expect(row).not.toHaveProperty("lastError");
+});
+
+test("reports unused Claude resets only on the default pool", () => {
+  const env = fixture();
+  env.writeClaudeToken("test-claude-token");
+  const { stdout } = env.run({ body: {
+    five_hour: { utilization: 25 }, seven_day_opus: { utilization: 10 },
+    cedar_ember: { eligible: true, grants: [
+      { resets_left: 2, ends_at: "2027-01-20T00:00:00Z" },
+      { resets_left: 0, ends_at: "2027-01-01T00:00:00Z" },
+    ] },
+    juniper_tide: { available: true },
+  } });
+  const pools = JSON.parse(stdout).filter((entry: any) => entry.agent === "Claude");
+  const rows = (pool: string) => pools.find((entry: any) => entry.pool === pool).rows;
+  expect(rows("default")[0].freeResets).toEqual({ available: 3, nextExpiresAt: Date.parse("2027-01-20T00:00:00Z") });
+  expect(rows("Opus")[0]).not.toHaveProperty("freeResets");
+  const request = env.requests().find(({ url }) => url.includes("api.anthropic.com"));
+  expect(request.url).toContain("at_wall=1");
+  expect(request.userAgent).toMatch(/^claude-cli\/\d+\.\d+\.\d+ /);
 });
 
 const hour = 3600_000;

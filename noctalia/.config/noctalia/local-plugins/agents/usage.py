@@ -494,7 +494,7 @@ def quota_window(row: dict, pool: dict) -> dict | None:
 def quota_entry(profile="", label="", active=False, email="") -> dict:
     return {
         "profile": profile, "label": label, "active": active, "email": email,
-        "status": "ok", "plan": "", "pace": "unknown", "stale": False, "windows": [], "fetchedAt": None,
+        "status": "ok", "plan": "", "pace": "unknown", "stale": False, "windows": [], "resets": None, "fetchedAt": None,
     }
 
 
@@ -517,6 +517,10 @@ def apply_quota(entry: dict, pool: dict) -> None:
         fetched_at = milliseconds(row.get("fetchedAt"))
         if fetched_at is not None:
             entry["fetchedAt"] = max(entry["fetchedAt"] or 0, fetched_at)
+        resets = row.get("freeResets")
+        if isinstance(resets, dict):
+            entry["resets"] = {"available": resets.get("available"),
+                               "nextExpiresAt": milliseconds(resets.get("nextExpiresAt"))}
         w = quota_window(row, pool)
         if w is not None:
             entry["windows"].append(w)
