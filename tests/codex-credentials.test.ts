@@ -74,7 +74,8 @@ describe("Codex credential sources", () => {
     const status = env.run("codex-status", "--json");
     expect(status.exitCode, status.stderr).toBe(0);
 
-    expect(env.requests().map(({ authorization }) => authorization)).toEqual(Array(3).fill(`Bearer ${native}`));
+    // ai-usage asks for both the quota and the limit resets.
+    expect(env.requests().map(({ authorization }) => authorization)).toEqual(Array(4).fill(`Bearer ${native}`));
   });
 
   test("lists saved native profiles", () => {
