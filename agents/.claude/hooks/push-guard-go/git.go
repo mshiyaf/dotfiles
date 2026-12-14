@@ -78,8 +78,8 @@ var gitOptions = map[string]gitOption{
 	"--git-dir": {gitValue, true}, "--work-tree": {gitValue, true},
 	"--namespace": {gitValue, true}, "--super-prefix": {gitValue, false},
 	"--attr-source": {gitValue, false}, "--config-env": {gitValue, false},
-	"--exec-path": {gitOptionalValue, false},
-	"-p":          {}, "--paginate": {}, "-P": {}, "--no-pager": {}, "--no-replace-objects": {},
+	"--exec-path": {gitOptionalValue, false}, "--shallow-file": {gitOptionalValue, false},
+	"-p": {}, "--paginate": {}, "-P": {}, "--no-pager": {}, "--no-replace-objects": {},
 	"--no-lazy-fetch": {}, "--no-optional-locks": {}, "--no-advice": {}, "--bare": {},
 	"--html-path": {}, "--man-path": {}, "--info-path": {}, "--literal-pathspecs": {},
 	"--glob-pathspecs": {}, "--noglob-pathspecs": {}, "--icase-pathspecs": {},
@@ -113,6 +113,10 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			// subcommand. Check it as both a flag and a consuming option.
 			ctx.uncertain = true
 			for opt, spec := range gitOptions {
+				// The baseline only reads the literal spelling both ways.
+				if !w.inference && opt == "--shallow-file" {
+					continue
+				}
 				if spec.arity != gitFlag && strings.HasPrefix(opt, a.prefix) {
 					if f := w.gitOptionValue(args, i, ctx, opt, aliasDepth, branches); f != nil {
 						return f
@@ -140,13 +144,6 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 		if attached {
 			ctx = ctx.withOption(name, knownValue(val))
 			continue
-		}
-		// Git consumes a value after --shallow-file. Also keep the
-		// existing flag reading by continuing at the next argument.
-		if name == "--shallow-file" {
-			if f := w.gitOptionValue(args, i, ctx, name, aliasDepth, branches); f != nil {
-				return f
-			}
 		}
 		switch opt.arity {
 		case gitOptionalValue:

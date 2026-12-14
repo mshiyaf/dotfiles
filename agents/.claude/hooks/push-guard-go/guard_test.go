@@ -1024,6 +1024,15 @@ func TestGitShallowFileBothReadings(t *testing.T) {
 	}
 }
 
+func TestGitShallowFileExpandedOption(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, `git "--shallow-file$x" status push`, d, "push")
+		expectRule(t, `git "--shallow-$x" status send-pack`, d, "push")
+		expectRule(t, `git "--shallow-file$x" push status`, d, "push")
+		expectRule(t, `git "--shallow-file$x" status log`, d, "")
+	}
+}
+
 // Phase 4 fuzz gate: eval ends its options at --, as bash and zsh do.
 func TestEvalDoubleDash(t *testing.T) {
 	for _, d := range allDialects {
