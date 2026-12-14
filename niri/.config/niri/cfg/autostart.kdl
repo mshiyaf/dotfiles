@@ -3,4 +3,3 @@
 
     spawn-at-startup "systemctl" "--user" "start" "noctalia.service"
     // Noctalia owns clipboard history, including its private-mode toggle.
-    spawn-at-startup "kdeconnect-indicator"

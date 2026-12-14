@@ -4,12 +4,16 @@ binds {
     // ─── Applications ───
     Mod+Return                          hotkey-overlay-title="Open Terminal" { spawn-sh "${TERMINAL:-kitty}"; }
     Mod+D                               hotkey-overlay-title="Open App Launcher: noctalia launcher" { spawn "noctalia" "msg" "panel-toggle" "launcher"; }
-    Mod+B                               hotkey-overlay-title="Open Browser: zen" { spawn "zen-browser"; }
-    // keyd maps Right Alt to F19.
-    F19 hotkey-overlay-title="Dictation: hold Right Alt" {
-        press { spawn "voxtype" "record" "start"; }
-        release { spawn "voxtype" "record" "stop"; }
-    }
+    Mod+B                               hotkey-overlay-title="Open Default Browser" { spawn-sh "gtk-launch \"$(xdg-settings get default-web-browser)\""; }
+    // keyd maps Right Alt to F19. Tap to start, tap to stop: stock niri rejects release binds.
+    // With niri-git, put this in ~/.config/niri/local.kdl to hold the key instead:
+    //   binds {
+    //       F19 hotkey-overlay-title="Dictation: hold Right Alt" {
+    //           press { spawn "voxtype" "record" "start"; }
+    //           release { spawn "voxtype" "record" "stop"; }
+    //       }
+    //   }
+    F19                                 repeat=false hotkey-overlay-title="Dictation: tap Right Alt" { spawn "voxtype" "record" "toggle"; }
     Alt+Space                           repeat=false hotkey-overlay-title="Dictation: voxtype" { spawn "voxtype" "record" "toggle"; }
     Mod+Grave                           repeat=false hotkey-overlay-title="Drop-down Terminal" { spawn-sh "\"$HOME/.local/bin/dropterm\""; }
     Mod+ALT+L                           hotkey-overlay-title="Lock Screen: noctalia lock" { spawn "noctalia" "msg" "session" "lock"; }
@@ -18,7 +22,6 @@ binds {
 	  Mod+M                               hotkey-overlay-title="Open Mattermost" { spawn-sh "mattermost-desktop & sleep 0.1 && niri msg action focus-workspace browser"; }
 	  Shift+Alt+Super+XF86TouchpadToggle  { spawn-sh "mattermost-desktop & sleep 0.1 && niri msg action focus-workspace browser"; }
 
-    Mod+Shift+G hotkey-overlay-title="YouTube Music" { spawn-sh "google-chrome-stable --profile-directory='Profile 1' --app='https://music.youtube.com' & sleep 0.1 && niri msg action focus-workspace music"; }
     // Super+L hotkey-overlay-title="Lock the Screen" { spawn "noctalia" "msg" "session" "lock"; }
 
     // Please choose your own file manager.
