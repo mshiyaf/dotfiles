@@ -106,13 +106,15 @@ func decideWithInference(raw []byte, readings []reading, inference bool) (string
 }
 
 func decideCommands(commands []any, cwd string, readings []reading, inference bool) (string, *finding) {
-	// Keep the baseline reading whole. Inference gets a separate walk with
-	// fresh state, including its own function scan and alias lookups.
-	shown, f := (&inspection{cwd: cwd}).checkCommands(commands, readings)
+	// Keep the baseline reading whole. Inference starts a fresh walk with
+	// its own function scan while reusing the same disk alias lookups.
+	in := &inspection{cwd: cwd}
+	shown, f := in.checkCommands(commands, readings)
 	if f != nil || !inference {
 		return shown, f
 	}
-	return (&inspection{cwd: cwd, inference: true}).checkCommands(commands, readings)
+	in.inference = true
+	return in.checkCommands(commands, readings)
 }
 
 func (in *inspection) checkCommands(commands []any, readings []reading) (string, *finding) {
