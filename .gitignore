@@ -23,6 +23,12 @@ kitty/.config/kitty/archlinux.conf
 niri/.config/niri/monitor.kdl
 niri/.config/niri/monitor.kdl.bak
 
+# btop theme rewritten by Noctalia on every palette change
+btop/.config/btop/themes/noctalia.theme
+
+# Python bytecode
+__pycache__/
+
 # Synced third-party skills and deleted-skill archives are machine-local state.
 agents/skills/synced/
 agents/skills/.trash/
