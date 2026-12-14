@@ -1134,3 +1134,23 @@ func TestPrintfLines(t *testing.T) {
 	expectDeny(t, "$(printf '%s ' git push)")
 	expectRule(t, "$(printf '%s\\n' git status)", "zsh", "")
 }
+
+func TestAssignmentsAfterLeadingUnknown(t *testing.T) {
+	for _, c := range []string{
+		"$x FOO=1 git push",
+		"$x FOO=a:b git push origin main",
+		"$x A=1 B=2 git-push",
+		"$(echo) FOO=1 git push",
+	} {
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, c := range []string{"$x FOO=1 git status", "$x FOO=1 ls push", "FOO=1 git status"} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}

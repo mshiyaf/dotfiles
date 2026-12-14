@@ -28,7 +28,15 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 					return f
 				}
 			}
-			return w.namedCall(programName(a.text), args[i+1:], redirs, ctx, depth)
+			if f := w.namedCall(programName(a.text), args[i+1:], redirs, ctx, depth); f != nil || !w.inference || i == 0 {
+				return f
+			}
+			// A preceding unknown may stand for a wrapper that accepts assignments.
+			child := skipLiteralAssignments(args[i:])
+			if len(child) < len(args)-i {
+				return w.callWithContext(child, redirs, ctx, depth+1)
+			}
+			return nil
 		}
 		if w.functions != nil {
 			w.functions.indirect = true
@@ -63,6 +71,16 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 					return f
 				}
 			}
+		}
+	}
+	return nil
+}
+
+func skipLiteralAssignments(args []value) []value {
+	for i, a := range args {
+		name, _, ok := strings.Cut(a.text, "=")
+		if !a.known || !ok || !syntax.ValidName(name) {
+			return args[i:]
 		}
 	}
 	return nil

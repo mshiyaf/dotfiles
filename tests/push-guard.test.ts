@@ -1355,13 +1355,6 @@ const goPhase3Gaps: { reason: string; commands: string[] }[] = [
   },
 ];
 
-const goPhase4bGaps = [
-  {
-    reason: "Phase 4b: a leading unknown may be a wrapper that consumes assignments before the command.",
-    commands: ["$x FOO=1 git push", "$x FOO=a:b git push origin main"],
-  },
-];
-
 // Single-quotes a command for a shell, so bash -c gets its exact source text.
 const shellQuote = (s: string) => `'${s.replaceAll("'", "'\\''")}'`;
 
@@ -1415,7 +1408,7 @@ describe("Go reading alone against the Python guard", () => {
     expect(proc.exitCode).toBe(0);
     return proc.stdout.toString() === "";
   };
-  const groups = [...goAllowsPythonDenies, ...goPhase3Gaps, ...goPhase4bGaps];
+  const groups = [...goAllowsPythonDenies, ...goPhase3Gaps];
   const reviewed = new Set(groups.flatMap((g) => g.commands));
 
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])(
