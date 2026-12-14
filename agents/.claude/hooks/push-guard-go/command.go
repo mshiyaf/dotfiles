@@ -145,8 +145,17 @@ var argumentReaders = set("git", "git-push", "git-send-pack", "git-http-push", "
 // readsArguments reports whether namedCall reads prog's arguments.
 func (w *walker) readsArguments(prog string) bool {
 	_, shell := shells[prog]
-	_, wrapper := wrappers[prog]
+	_, wrapper := w.lookupWrapper(prog)
 	return argumentReaders[prog] || shell || wrapper || w.functions != nil && len(w.functions.byName[prog]) > 0
+}
+
+func (w *walker) lookupWrapper(prog string) (wrapper, bool) {
+	// The zsh parser represents its coproc precommand as a command word.
+	if w.inference && prog == "coproc" {
+		return wrapper{}, true
+	}
+	wr, ok := wrappers[prog]
+	return wr, ok
 }
 
 // limitedArgs reports a word past the expansion budget (expandWords). Within
@@ -213,7 +222,7 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 	if d, ok := shells[prog]; ok {
 		return w.shell(d, args, redirs, ctx, true)
 	}
-	if wr, ok := wrappers[prog]; ok {
+	if wr, ok := w.lookupWrapper(prog); ok {
 		invocation, f := wrapperCommand(prog, wr, args)
 		if f != nil {
 			return f
@@ -225,6 +234,13 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.wrapperCode([]value{*invocation.code}, ctx)
 		}
 		child := args[invocation.pos:]
+		if w.inference && (prog == "coproc" || prog == "nocorrect") {
+			if next := skipLiteralAssignments(child); len(next) < len(child) {
+				if f := w.callWithContext(next, redirs, ctx, depth+1); f != nil {
+					return f
+				}
+			}
+		}
 		switch prog {
 		case "flock":
 			if len(child) == 2 && child[0].known && (child[0].text == "-c" || child[0].text == "--command") {

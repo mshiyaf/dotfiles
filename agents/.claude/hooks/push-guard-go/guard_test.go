@@ -1174,3 +1174,16 @@ func TestConstantsWithIFS(t *testing.T) {
 	expectDeny(t, "G=/usr/bin/git && IFS=, $G push")
 	expectRule(t, "G=/usr/bin/git && IFS=, $G status", "zsh", "")
 }
+
+func TestZshPrecommandAssignments(t *testing.T) {
+	for _, c := range []string{
+		"coproc git push; () { :; }",
+		"coproc A=1 git push",
+		"coproc A=1 B=2 git-push",
+		"nocorrect A=1 git push",
+	} {
+		expectRule(t, c, "zsh", "push")
+	}
+	expectRule(t, "coproc A=1 git status", "zsh", "")
+	expectRule(t, "nocorrect A=1 ls push", "zsh", "")
+}
