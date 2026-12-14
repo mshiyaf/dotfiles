@@ -470,6 +470,12 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 			if name != "" {
 				_, changedIFS := w.constants["IFS"]
 				_, unknownWrites := w.constants[""]
+				if w.inference && !unknownWrites && !quoted && changedIFS {
+					// IFS may leave an unquoted value whole.
+					for _, s := range w.constants[name] {
+						alts = append(alts, []fieldPart{{value: knownValue(s)}})
+					}
+				}
 				if !unknownWrites && (quoted || !changedIFS) {
 					for _, s := range w.constants[name] {
 						alts = append(alts, []fieldPart{{value: knownValue(s), split: !quoted}})

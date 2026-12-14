@@ -1169,3 +1169,8 @@ func TestDefaultedParamConstants(t *testing.T) {
 		}
 	}
 }
+
+func TestConstantsWithIFS(t *testing.T) {
+	expectDeny(t, "G=/usr/bin/git && IFS=, $G push")
+	expectRule(t, "G=/usr/bin/git && IFS=, $G status", "zsh", "")
+}
