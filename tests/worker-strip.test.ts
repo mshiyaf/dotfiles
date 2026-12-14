@@ -706,3 +706,41 @@ test("hides on the first Escape press and cancels an armed Enter", async () => {
     run.mockRestore();
   }
 });
+
+describe("spaces on another machine", () => {
+  const terminals = [
+    { address: "t2", state: "live", agent: "codex", cwd: "/repo" },
+    { address: "t3", state: "live", agent: "claude", cwd: "/elsewhere" },
+    { address: "vps/t2", state: "live", agent: "codex", cwd: "/repo" },
+    { address: "vps/t3", state: "live", agent: "claude", cwd: "/elsewhere" },
+  ];
+  const details: Record<string, object> = {
+    t2: { address: "t2", parent: "t1", status: { state: "working" } },
+    t3: { address: "t3", parent: "t1", labels: { "herdr.space": "sp1" }, status: { state: "idle" } },
+    "vps/t2": { address: "vps/t2", parent: "vps/t1", status: { state: "working" } },
+    "vps/t3": { address: "vps/t3", parent: "vps/t1", labels: { "herdr.space": "sp1" }, status: { state: "idle" } },
+  };
+  const makeExec = () => mock(async (command: string, args: string[], _options?: { on?: string }) => {
+    if (command === "git") return ok(args[0] === "rev-parse" ? "/repo/.git\n" : "worktree /repo\0");
+    return ok(JSON.stringify(args[0] === "ls" ? { terminals } : details[args[1]]));
+  });
+
+  test("reads the space's machine and returns addresses this window can open", async () => {
+    const exec = makeExec();
+    const { workers, errors } = await strip.loadWorkers({ exec, space: "vps/sp1", cwd: "/repo" });
+    expect(errors).toEqual([]);
+    expect(workers.map(({ address }: { address: string }) => address)).toEqual(["vps/t2", "vps/t3"]);
+    const on = (hc: boolean) => exec.mock.calls.filter(([command]) => (command === "hc") === hc).map(([, , options]) => options?.on);
+    expect(new Set(on(false))).toEqual(new Set(["vps"]));
+    expect(new Set(on(true))).toEqual(new Set([undefined])); // remote commands are limited, hc get is not
+    expect(exec.mock.calls.some(([, args]) => args[1] === "t2")).toBe(false);
+  });
+
+  test("leaves a connected machine's workers out of a local space with the same folder", async () => {
+    const exec = makeExec();
+    const { workers } = await strip.loadWorkers({ exec, space: "sp1", cwd: "/repo" });
+    expect(workers.map(({ address }: { address: string }) => address)).toEqual(["t2", "t3"]);
+    expect(exec.mock.calls.some(([, , options]) => options && "on" in options)).toBe(false);
+    expect(exec.mock.calls.some(([, args]) => args[1]?.startsWith("vps/"))).toBe(false);
+  });
+});

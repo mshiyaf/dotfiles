@@ -291,6 +291,20 @@ const COMMAND_TIMEOUT = 2500;
 const QUOTA_TIMEOUT = 30_000;
 const WORKTREE_TTL = 10_000;
 
+// A remote space's id and its terminals' addresses start with the machine ("vps/sp1", "vps/t2").
+// hc takes those addresses here; other commands run on the machine. Keep hc out of execOn:
+// Herdr allows 16 remote commands at once, and a poll looks up every terminal together.
+export function machineOf(id) {
+  const slash = id?.lastIndexOf("/") ?? -1;
+  return slash < 0 ? null : id.slice(0, slash);
+}
+
+const localId = (id) => id?.slice(id.lastIndexOf("/") + 1) ?? null;
+
+function execOn(exec, machine) {
+  return machine ? (command, args, options) => exec(command, args, { ...options, on: machine }) : exec;
+}
+
 async function commandOutput(exec, errors, command, args, options = {}) {
   const { ignoreError, ...execOptions } = options;
   const label = [command, ...args].join(" ");
@@ -367,15 +381,18 @@ export function isAgentProgram(name) {
   return typeof name === "string" && AGENT_PROGRAMS.has(AGENT_ALIASES[name] ?? name);
 }
 
-export async function loadWorkers({ exec, space, repo, worktreeCache, now = Date.now() }) {
+export async function loadWorkers({ exec, space: spaceId, repo, worktreeCache, now = Date.now() }) {
   const errors = [];
+  const machine = machineOf(spaceId);
+  const space = localId(spaceId); // labels omit the machine
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null) return { workers: [], allWorkers: [], counts: null, errors };
   const listing = readHcListing(output);
   if (listing === null) return { workers: [], allWorkers: [], counts: null, errors: ["hc ls: invalid terminal listing"] };
 
-  // The listing omits parent and labels, so every live terminal needs its detail for the total.
-  const rows = await Promise.all(listing.map(async (terminal) => {
+  // The listing holds every connected machine's terminals. Another machine's folders and slots don't count here.
+  // It omits parent and labels, so every live terminal needs its detail for the total.
+  const rows = await Promise.all(listing.filter((row) => machineOf(row.address) === machine).map(async (terminal) => {
     const output = await commandOutput(exec, errors, "hc", ["get", terminal.address]);
     const detail = parseHcGet(output);
     if (!detail || detail.address !== terminal.address) {
@@ -388,7 +405,7 @@ export async function loadWorkers({ exec, space, repo, worktreeCache, now = Date
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
   const worktrees = space && repo?.main && all.some((worker) => !worker.space)
-    ? await loadWorktrees(exec, errors, repo.main, worktreeCache, now) : [];
+    ? await loadWorktrees(execOn(exec, machine), errors, repo.main, worktreeCache, now) : [];
   const paths = [repo?.main, ...worktrees.map(({ path }) => path)];
   const workers = all.filter((worker) => space && belongsToSpace(worker, space, paths))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
@@ -646,18 +663,21 @@ export async function loadMachine({ exec }) {
 // Module scope: the last attempt outlives a hide and restore (and a reopened board).
 const QUOTA_TTL = 300000;
 const MERGED_ROW_LIMIT = 5;
-let quotaCache = null; // { at, result }
-let quotaLoad = null;
-const quotaDue = () => !quotaCache || Date.now() - quotaCache.at >= QUOTA_TTL;
+// Each machine has its own logins, so its own entry.
+const quotaCache = new Map(); // machine -> { at, result }
+const quotaLoads = new Map(); // machine -> the load in flight
+const quotaDue = (machine) => !quotaCache.has(machine) || Date.now() - quotaCache.get(machine).at >= QUOTA_TTL;
 
-function cachedQuota() {
-  if (!quotaDue()) return Promise.resolve(quotaCache.result);
+function cachedQuota(machine) {
+  if (!quotaDue(machine)) return Promise.resolve(quotaCache.get(machine).result);
   const at = Date.now();
-  quotaLoad ??= loadQuota({ exec }).then((result) => {
-    quotaCache = { at, result };
-    return result;
-  }).finally(() => { quotaLoad = null; });
-  return quotaLoad;
+  if (!quotaLoads.has(machine)) {
+    quotaLoads.set(machine, loadQuota({ exec: execOn(exec, machine) }).then((result) => {
+      quotaCache.set(machine, { at, result });
+      return result;
+    }).finally(() => { quotaLoads.delete(machine); }));
+  }
+  return quotaLoads.get(machine);
 }
 
 // A section's data: loading until the first answer, then ready with rows or an error.
@@ -696,6 +716,7 @@ function storeFolded(folded) {
 export default class SpaceBoard extends View {
   init(_props, cx) {
     this.cwd = focused()?.cwd ?? null;
+    this.host = machineOf(focused()?.space); // the machine the space is on, null for this one
     this.repo = null;
     this.repoLoad = null;
     this.worktreeCache = new Map();
@@ -738,7 +759,8 @@ export default class SpaceBoard extends View {
       tick(3000, (cx) => {
         this.refreshWorkers(cx);
         this.refreshMachine(cx);
-        if (!quotaLoad && quotaDue()) this.refreshQuota(cx);
+        const host = this.host ?? null;
+        if (!quotaLoads.has(host) && quotaDue(host)) this.refreshQuota(cx);
       }),
       tick(10000, (cx) => {
         this.refreshQueue(cx);
@@ -747,6 +769,7 @@ export default class SpaceBoard extends View {
       }),
     ];
     this.briefNames = null;
+    this.followHost(cx);
     this.refreshWorkers(cx);
     this.refreshMachine(cx);
     this.refreshQueue(cx);
@@ -762,8 +785,30 @@ export default class SpaceBoard extends View {
     this.stopWatch();
   }
 
+  // Two machines can hold the same folder, so nothing read on one is kept for the other.
+  followHost(cx) {
+    const focus = herdr.focused();
+    const host = machineOf(focus?.space);
+    if (!focus?.space || host === (this.host ?? null)) return false;
+    this.host = host;
+    this.cwd = focus.cwd ?? null;
+    this.repo = null;
+    this.repoLoad = null;
+    this.worktreeCache = new Map();
+    this.stopWatch();
+    this.resetSections();
+    this.machine = fresh(null);
+    this.quota = fresh([]);
+    cx.notify();
+    return true;
+  }
+
   // The repo follows the focused terminal's folder; the board itself taking focus leaves it as it was.
   ensureRepo(cx) {
+    if (this.followHost(cx)) {
+      this.refreshMachine(cx);
+      this.refreshQuota(cx);
+    }
     const cwd = focused()?.cwd ?? null;
     if (cwd && cwd !== this.cwd) {
       this.cwd = cwd;
@@ -772,8 +817,9 @@ export default class SpaceBoard extends View {
     // One load at a time: the workers and queue ticks both ask.
     const runId = this.runId;
     const folder = this.cwd;
-    this.repoLoad ??= loadRepo({ exec, cwd: folder }).then((repo) => {
-      if (runId !== this.runId || folder !== this.cwd || !this.polling()) return null;
+    const host = this.host ?? null;
+    this.repoLoad ??= loadRepo({ exec: execOn(exec, host), cwd: folder }).then((repo) => {
+      if (runId !== this.runId || folder !== this.cwd || host !== (this.host ?? null) || !this.polling()) return null;
       if ((repo?.main ?? null) !== (this.repo?.main ?? null)) {
         this.stopWatch();
         this.resetSections(); // another repo shows none of the old one
@@ -835,6 +881,11 @@ export default class SpaceBoard extends View {
     });
   }
 
+  readText() {
+    const host = this.host;
+    return host ? (path) => herdr.readTextFile(path, { on: host }) : readTextFile;
+  }
+
   refreshBriefs(cx) {
     if (!this.polling()) return;
     const runId = this.runId;
@@ -845,7 +896,7 @@ export default class SpaceBoard extends View {
     const repo = this.repo;
     cx.spawn(async (cx) => {
       if (!this.polling(runId)) return;
-      const b = await loadBriefs({ readText: readTextFile, repo, names });
+      const b = await loadBriefs({ exec: execOn(exec, this.host), readText: this.readText(), repo, names });
       if (!this.polling(runId) || repo !== this.repo || space !== this.workerSpace || key !== this.briefNames) return;
       this.setSection("briefs", b.briefs, [...(repo?.errors ?? []), ...b.errors]);
       cx.notify();
@@ -858,7 +909,7 @@ export default class SpaceBoard extends View {
       if (!this.polling(runId)) return;
       const repo = await this.ensureRepo(cx);
       if (!this.polling(runId) || repo !== this.repo) return;
-      const q = await loadQueue({ exec, readText: readTextFile, repo, worktreeCache: this.worktreeCache });
+      const q = await loadQueue({ exec: execOn(exec, this.host), readText: this.readText(), repo, worktreeCache: this.worktreeCache });
       if (!this.polling(runId) || repo !== this.repo) return;
       const errors = [...(repo?.errors ?? []), ...q.errors];
       this.queueData = { ...q, errors };
@@ -871,8 +922,9 @@ export default class SpaceBoard extends View {
     const runId = this.runId;
     cx.spawn(async (cx) => {
       if (!this.polling(runId)) return;
-      const m = await loadMachine({ exec });
-      if (!this.polling(runId)) return;
+      const host = this.host ?? null;
+      const m = await loadMachine({ exec: execOn(exec, host) });
+      if (!this.polling(runId) || host !== (this.host ?? null)) return;
       const m0 = m.machine;
       const none = !m0 || (m0.availableMb == null && m0.load1 == null); // every probe failed
       this.setSection("machine", none ? null : m0, m.errors.length ? m.errors : none ? ["no machine data"] : []);
@@ -884,8 +936,9 @@ export default class SpaceBoard extends View {
     const runId = this.runId;
     cx.spawn(async (cx) => {
       if (!this.polling(runId)) return;
-      const q = await cachedQuota();
-      if (!this.polling(runId)) return;
+      const host = this.host ?? null;
+      const q = await cachedQuota(host);
+      if (!this.polling(runId) || host !== (this.host ?? null)) return;
       this.setSection("quota", q.pools, q.errors);
       cx.notify();
     });
@@ -894,7 +947,8 @@ export default class SpaceBoard extends View {
   // Briefs reload when anything in the briefs folder changes. Cancelled with the timers.
   startWatch(cx) {
     this.stopWatch();
-    if (!this.repo?.main || !this.polling()) return;
+    // Only this machine's folders can be watched. Remote briefs refresh on the queue timer.
+    if (this.host || !this.repo?.main || !this.polling()) return;
     const gen = ++this.watchGen;
     const dir = `${this.repo.main}/.agents/briefs`;
     cx.spawn(async (cx) => {
@@ -1116,7 +1170,7 @@ export default class SpaceBoard extends View {
     const loadPerCpu = m?.cpus && m.load1 != null ? 100 * m.load1 / m.cpus : 0;
     const load = m?.load1 != null && m.cpus ? `${m.load1.toFixed(1)} / ${m.cpus}` : "–";
     const backlog = this.queueData && this.workerCounts && !this.workers.error && !this.queueData.errors.length
-      ? queuedBriefs(this.queueData.briefs, this.allWorkers, this.repo?.main, this.queueData.worktrees, this.workerSpace)
+      ? queuedBriefs(this.queueData.briefs, this.allWorkers, this.repo?.main, this.queueData.worktrees, localId(this.workerSpace))
       : null;
     return [
       this.barRow(t, "Memory", memoryUsed, available == null ? "–" : `${gb(available)} free`),

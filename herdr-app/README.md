@@ -30,6 +30,7 @@ Only files that belong to you are tracked:
   It reads the `terminal` section of the app's `keys.json` once each time it opens and filters entries beginning with `ctrl-b `, with no background reads.
 - `layouts/workspace.json` - a clone of the shipped `main` layout (0.1.19, the "sheet" look) with `worktree-support` as spaces, `workspace-tabs` as tabs, `pane-header` on panes, hidden `worker-strip` and `space-board` blocks, and a `window_buttons` option.
   Switch with `ctrl-shift-l`.
+  The chosen layout is saved in the untracked `shared.json`, so a new machine starts on `main`: run `herdr-app do layout.switch --name workspace` there once.
   Clones never update, so after a Herdr release that changes `main`, rebuild it from the new `layouts/main.json` and reapply the Workspace layout changes, including the pane header override.
 - `mods/workspace-tabs/` - a copy of the shipped `sheet-tabs` mod with keyboard tab reordering on `Alt+Shift+[` / `]` and the `Alt+{` / `}` key variants, plus the `window_buttons` option check.
   Mods cannot import across folders, so its blocks marked "Local" must be re-applied when taking a newer `sheet-tabs`.
@@ -92,6 +93,9 @@ Most are this repo's own code, written from the behaviour in public Herdr recipe
   Grey means on pace, amber means ahead of pace, red means hot or empty, and dim means pace is unknown.
   The dim line shows other windows and the age of cached quota after a fetch error, and the tooltip lists reset times.
   The board pauses polling and cancels its brief watcher while its column or the app window is hidden.
+- In a space on another machine, `space-board` and `worker-strip` read that machine: its workers, briefs, merge queue, memory, load and quotas.
+  Remote folders can't be watched, so remote briefs refresh on the 10-second timer.
+  In a local space, terminals on connected machines are left out of the list and the worker limits.
 - `worker-strip` uses one line when the space has no workers and expands to show tabs and a preview when workers appear.
   The toggle and Escape control whether the strip is visible.
 
@@ -135,6 +139,7 @@ Capture the live frame with `herdr-app shot /tmp/herdr-workspace.png`.
 ## Stow notes
 
 The app writes through these symlinks, so changing zoom in the GUI shows up as a change in this repo.
+To keep a different zoom on one machine, run `git update-index --skip-worktree herdr-app/.config/herdr-app/settings.json` there.
 Restart the window after editing stowed key bindings or settings, since the app may miss edits to those files.
 Editing or touching a mod source file in the repo does not reload the stowed mod.
 To reload it, recreate the file's symlink in `~/.config/herdr-app/mods/<mod>/`.

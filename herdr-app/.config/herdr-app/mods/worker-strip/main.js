@@ -75,6 +75,20 @@ export function workerState(status) {
   return Object.hasOwn(WORKER_ORDER, status) ? status : "idle";
 }
 
+// A remote space's id and its terminals' addresses start with the machine ("vps/sp1", "vps/t2").
+// hc takes those addresses here; other commands run on the machine. Keep hc out of execOn:
+// Herdr allows 16 remote commands at once, and a poll looks up every terminal together.
+export function machineOf(id) {
+  const slash = id?.lastIndexOf("/") ?? -1;
+  return slash < 0 ? null : id.slice(0, slash);
+}
+
+const localId = (id) => id?.slice(id.lastIndexOf("/") + 1) ?? null;
+
+function execOn(exec, machine) {
+  return machine ? (command, args, options) => exec(command, args, { ...options, on: machine }) : exec;
+}
+
 async function commandOutput(exec, errors, command, args, options = {}) {
   const label = [command, ...args].join(" ");
   try {
@@ -130,15 +144,18 @@ function worksIn(worker, path) {
     .some((cwd) => cwd === path || cwd?.startsWith(`${path.replace(/\/$/, "")}/`));
 }
 
-export async function loadWorkers({ exec, space, cwd, repoCache, now = Date.now(), isCurrent = () => true }) {
+export async function loadWorkers({ exec, space: spaceId, cwd, repoCache, now = Date.now(), isCurrent = () => true }) {
   const errors = [];
+  const machine = machineOf(spaceId);
+  const space = localId(spaceId); // labels omit the machine
   const output = await commandOutput(exec, errors, "hc", ["ls", "--json"]);
   if (output === null || !isCurrent()) return { workers: [], errors };
   const listing = readHcListing(output);
   if (listing === null) return { workers: [], errors: ["hc ls: invalid terminal listing"] };
 
-  // The listing omits parent and labels. Only known agent programs can be workers.
-  const rows = await Promise.all(listing.filter((row) => isAgentProgram(row.agent)).map(async (terminal) => {
+  // The listing holds every connected machine's terminals. Another machine's folders don't count here.
+  // It omits parent and labels. Only known agent programs can be workers.
+  const rows = await Promise.all(listing.filter((row) => machineOf(row.address) === machine && isAgentProgram(row.agent)).map(async (terminal) => {
     const output = await commandOutput(exec, errors, "hc", ["get", terminal.address]);
     const detail = parseHcGet(output);
     if (!detail || detail.address !== terminal.address) {
@@ -151,7 +168,7 @@ export async function loadWorkers({ exec, space, cwd, repoCache, now = Date.now(
   const parents = new Set(known.map((worker) => worker.parent).filter(Boolean));
   const all = known.filter((worker) => worker.parent || (worker.brief && !parents.has(worker.address)));
   const paths = space && cwd && all.some((worker) => !worker.space)
-    ? await repoPaths(exec, errors, cwd, repoCache, now) : [];
+    ? await repoPaths(execOn(exec, machine), errors, cwd, repoCache, now) : [];
   const workers = all.filter((worker) => space && (worker.space ? worker.space === space : paths.some((path) => worksIn(worker, path))))
     .sort((a, b) => WORKER_ORDER[a.status] - WORKER_ORDER[b.status]);
   return { workers, errors };
@@ -560,6 +577,7 @@ export default class WorkerStrip extends View {
     if (space !== this.workerSpace) {
       this.stop();
       this.workerSpace = space;
+      this.repoCache = { roots: new Map(), paths: new Map() }; // the same folder can exist on two machines
       this.cwd = null;
       this.workers = null;
       this.selected = null;
