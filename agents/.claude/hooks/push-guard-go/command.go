@@ -2,6 +2,7 @@ package main
 
 import (
 	"path"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -189,7 +190,13 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		case "eval", "source", ".", "trap", "alias", "autoload", "zmodload":
 			w.functions.indirect = true
 		}
-		for _, decl := range w.functions.byName[prog] {
+		decls := w.functions.byName[prog]
+		if w.inference && len(decls) > 0 && (depth > 0 || slices.ContainsFunc(args, func(a value) bool { return a.brace })) {
+			// A wrapper or brace expansion supplies a possible call. The
+			// whole-tree unbound scan still checks unknown arguments.
+			w.functions.indirect = true
+		}
+		for _, decl := range decls {
 			if f := w.invokeFunction(decl, args, ctx); f != nil {
 				return f
 			}

@@ -1193,3 +1193,103 @@ func TestEmptyBackquotes(t *testing.T) {
 	expectDeny(t, "$(true)env git push")
 	expectRule(t, "$(true)env git status", "zsh", "")
 }
+
+func TestPrecommandKeepsUnboundFunctionCheck(t *testing.T) {
+	for _, c := range []string{
+		`run() { "$@"; }; coproc run true`,
+		`run() { "$@"; }; nocorrect A=1 run true`,
+		`run() { "$@"; }; coproc A=1 run true`,
+		`run() { $1 push; }; coproc run ls`,
+	} {
+		for _, d := range []string{"zsh", "both"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	expectRule(t, `run() { "$@"; }; coproc run git push`, "zsh", "array-command")
+	expectRule(t, `run() { ls; }; coproc run true`, "zsh", "")
+}
+
+func TestKnownArgumentCallKeepsUnknownArgumentCheck(t *testing.T) {
+	for _, call := range []string{
+		`find . -exec run true ';'`,
+		`find . -execdir run true ';'`,
+		`find . -ok run true ';'`,
+		`verb=-exec; find . "${verb:-unused}" run true ';'`,
+		`echo x | xargs run true`,
+		`env run true`,
+		`env A=1 run true`,
+		`nice run true`,
+		`timeout 5 run true`,
+		`command run true`,
+		`builtin run true`,
+		`exec run true`,
+		`noglob run true`,
+		`x=true; run "$x"`,
+		`x=run; $x true`,
+		`run {true,:}`,
+	} {
+		c := `run() { "$@"; }; ` + call
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, call := range []string{`coproc run true`, `nocorrect run true`, `nocorrect A=1 run true`} {
+		c := `run() { "$@"; }; ` + call
+		for _, d := range []string{"zsh", "both"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, d := range allDialects {
+		expectRule(t, `run() { ls "$@"; }; find . -exec run true ';'`, d, "")
+		expectRule(t, `run() { ls; }; env run true`, d, "")
+		expectRule(t, `run() { "$@"; }; run true`, d, "")
+		expectRule(t, `run() { "$@"; }; run "make" 'test'`, d, "")
+		// time and ! are syntax around the statement's own command.
+		expectRule(t, `run() { "$@"; }; time run true`, d, "")
+		expectRule(t, `run() { "$@"; }; ! run true`, d, "")
+	}
+}
+
+func TestNestedFunctionCallsKeepUnknownArgumentCheck(t *testing.T) {
+	for _, nesting := range []string{
+		`inner() { "$@"; }; outer() { inner true; }; `,
+		`inner() { "$@"; }; middle() { inner true; }; outer() { middle true; }; `,
+		`outer() { middle true; }; middle() { inner true; }; inner() { "$@"; }; `,
+	} {
+		for _, call := range []string{
+			`find . -exec outer true ';'`,
+			`find . -execdir outer true ';'`,
+			`find . -ok outer true ';'`,
+			`verb=-exec; find . "${verb:-unused}" outer true ';'`,
+			`echo x | xargs outer true`,
+			`env outer true`,
+			`env A=1 outer true`,
+			`nice outer true`,
+			`timeout 5 outer true`,
+			`command outer true`,
+			`builtin outer true`,
+			`exec outer true`,
+			`noglob outer true`,
+		} {
+			expectDeny(t, nesting+call)
+		}
+		for _, call := range []string{
+			`coproc outer true`,
+			`coproc A=1 outer true`,
+			`nocorrect outer true`,
+			`nocorrect A=1 outer true`,
+		} {
+			for _, d := range []string{"zsh", "both"} {
+				expectRule(t, nesting+call, d, "array-command")
+			}
+		}
+		expectRule(t, nesting+`time outer true`, "both", "")
+		expectRule(t, nesting+`! outer true`, "both", "")
+	}
+}
