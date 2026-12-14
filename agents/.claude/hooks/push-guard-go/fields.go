@@ -475,6 +475,12 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 					}
 				}
 			}
+		case *syntax.CmdSubst:
+			if w.inference {
+				if out, ok := literalSubstitutionOutput(p); ok {
+					alts = append(alts, []fieldPart{{value: knownValue(out), split: !quoted}})
+				}
+			}
 		}
 		// Keep the unknown reading beside inferred values. An assignment
 		// elsewhere in the tree may never run or may follow this use.
@@ -553,4 +559,51 @@ func simpleParam(p *syntax.ParamExp) string {
 		return p.Param.Value
 	}
 	return ""
+}
+
+// literalSubstitutionOutput recognizes one plain echo or printf of literal
+// words. Command substitution removes trailing newlines from its output.
+func literalSubstitutionOutput(cs *syntax.CmdSubst) (string, bool) {
+	if len(cs.Stmts) != 1 {
+		return "", false
+	}
+	s := cs.Stmts[0]
+	call, ok := s.Cmd.(*syntax.CallExpr)
+	if !ok || s.Negated || s.Background || s.Coprocess || len(s.Redirs) > 0 || len(call.Assigns) > 0 || len(call.Args) == 0 {
+		return "", false
+	}
+	prog := evalWord(call.Args[0])
+	if !prog.known || prog.text != "echo" && prog.text != "printf" {
+		return "", false
+	}
+	args := make([]string, 0, len(call.Args)-1)
+	for i, word := range call.Args[1:] {
+		v := evalWord(word)
+		if !v.known || (prog.text != "printf" || i != 0) && strings.ContainsRune(v.text, '\\') {
+			return "", false
+		}
+		args = append(args, v.text)
+	}
+	if prog.text == "echo" {
+		if len(args) > 0 && strings.HasPrefix(args[0], "-") {
+			return "", false
+		}
+		return strings.TrimRight(strings.Join(args, " "), "\n"), true
+	}
+	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
+		return "", false
+	}
+	format := args[0]
+	if len(args) == 1 {
+		if strings.ContainsAny(format, "%\\") {
+			return "", false
+		}
+		return strings.TrimRight(format, "\n"), true
+	}
+	// The supported %s formats repeat once per argument.
+	sep, ok := map[string]string{"%s": "", "%s ": " ", `%s\n`: "\n", `%s\t`: "\t"}[format]
+	if !ok {
+		return "", false
+	}
+	return strings.TrimRight(strings.Join(args[1:], sep)+sep, "\n"), true
 }

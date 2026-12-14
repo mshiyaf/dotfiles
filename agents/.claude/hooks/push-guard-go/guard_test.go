@@ -39,6 +39,15 @@ func expectRule(t *testing.T, cmd, dialectName, rule string) {
 
 var allDialects = []string{"zsh", "bash", "both"}
 
+func expectDeny(t *testing.T, cmd string) {
+	t.Helper()
+	for _, d := range allDialects {
+		if f := check(t, cmd, d); f == nil {
+			t.Errorf("%q (%s): want deny, got allow", cmd, d)
+		}
+	}
+}
+
 func TestPushSpellings(t *testing.T) {
 	for _, c := range []string{
 		"git push",
@@ -1088,4 +1097,40 @@ func TestHeredocForPossibleShell(t *testing.T) {
 		expectRule(t, "\"$SH\" - <<'EOF'\necho $(git push)\nEOF", d, "push")
 		expectRule(t, "bash - <<'EOF'\nprint(len([1]))\nEOF", d, "parse-error")
 	}
+}
+
+func TestLiteralEchoSubstitution(t *testing.T) {
+	for _, c := range []string{
+		"$(echo git) ?ush",
+		"$(echo git) push",
+		"`echo git` push",
+		"$(printf git) push",
+		"$(echo git push)",
+		"$(echo) $(echo git) push",
+		"git $(echo pu)sh",
+		"\"$(echo git)\" push",
+	} {
+		for _, d := range allDialects {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	for _, c := range []string{
+		"$(echo git) status",
+		"$(echo ls) push",
+		"\"$(echo git push)\"",
+		"echo $(echo git push)",
+		"$(printf '%s' git) status",
+	} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}
+
+func TestPrintfLines(t *testing.T) {
+	expectDeny(t, "`printf '%s\\n' git push`")
+	expectDeny(t, "$(printf '%s ' git push)")
+	expectRule(t, "$(printf '%s\\n' git status)", "zsh", "")
 }
