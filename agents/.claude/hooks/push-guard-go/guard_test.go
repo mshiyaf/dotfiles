@@ -1058,3 +1058,34 @@ func TestExpansionBudgetAsks(t *testing.T) {
 		expectRule(t, "opt=unused; echo"+strings.Repeat(` --rcfile "$opt"`, 6)+" done", d, "")
 	}
 }
+
+func TestHeredocIntoShellBody(t *testing.T) {
+	for _, c := range []string{
+		"bash <<'E'\necho $(git push)\nE",
+		"bash <<'E'\nx=$(git push)\nE",
+		"sh <<-'E'\n\techo *; git push\n\tE",
+		"bash <<E\necho \\$(git push)\nE",
+		"zsh <<\"E\"\n(git push)\nE",
+	} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "push")
+		}
+	}
+	for _, c := range []string{
+		"bash <<'E'\necho $(date) *\nE",
+		"cat <<'E'\necho $(git push)\nE",
+	} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "")
+		}
+	}
+}
+
+func TestHeredocForPossibleShell(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "\"$PY\" - <<'EOF'\nprint(len([1]))\nEOF", d, "")
+		expectRule(t, "$x - <<'EOF'\ndef f(a): return (a)\nEOF", d, "")
+		expectRule(t, "\"$SH\" - <<'EOF'\necho $(git push)\nEOF", d, "push")
+		expectRule(t, "bash - <<'EOF'\nprint(len([1]))\nEOF", d, "parse-error")
+	}
+}

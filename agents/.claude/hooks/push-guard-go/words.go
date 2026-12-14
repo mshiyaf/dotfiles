@@ -43,6 +43,25 @@ func evalWord(w *syntax.Word) value {
 	return v
 }
 
+// A heredoc body has literal text and expansions. Without delimiter quoting,
+// backslashes can quote dollar signs, backticks, backslashes and newlines.
+func evalHeredoc(r *syntax.Redirect) value {
+	var b strings.Builder
+	unquoted := heredocUnquoted(r)
+	for _, part := range r.Hdoc.Parts {
+		lit, ok := part.(*syntax.Lit)
+		if !ok {
+			return value{}
+		}
+		s := lit.Value
+		if unquoted && strings.ContainsRune(s, '\\') {
+			s = strings.NewReplacer("\\$", "$", "\\`", "`", "\\\\", "\\", "\\\n", "").Replace(s)
+		}
+		b.WriteString(s)
+	}
+	return knownValue(b.String())
+}
+
 func evalPart(v *value, part syntax.WordPart, quoted bool) {
 	switch p := part.(type) {
 	case *syntax.Lit:

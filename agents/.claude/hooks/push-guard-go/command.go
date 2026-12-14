@@ -24,7 +24,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 	for i, a := range args {
 		if a.known {
 			if i > 0 && strings.HasPrefix(a.text, "-") {
-				if f := w.shell(bash, args[i:], redirs, ctx); f != nil {
+				if f := w.shell(bash, args[i:], redirs, ctx, false); f != nil {
 					return f
 				}
 			}
@@ -193,7 +193,7 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return nil
 	}
 	if d, ok := shells[prog]; ok {
-		return w.shell(d, args, redirs, ctx)
+		return w.shell(d, args, redirs, ctx, true)
 	}
 	if wr, ok := wrappers[prog]; ok {
 		invocation, f := wrapperCommand(prog, wr, args)

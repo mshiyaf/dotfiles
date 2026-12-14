@@ -507,9 +507,9 @@ func (w *walker) evalCode(args []value, ctx gitContext) *finding {
 }
 
 // shell handles bash/sh/zsh/...: a -c string, or code on stdin from a heredoc
-// or here-string, is parsed in that shell's dialect. The shell is named, so its
-// own parse errors deny regardless of the outer reading.
-func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
+// or here-string, is parsed in that shell's dialect. Inferred heredoc code is
+// parsed leniently when the executable itself could be something else.
+func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx gitContext, namedShell bool) *finding {
 	if limitedArgs(args) {
 		return wordLimitArgs()
 	}
@@ -536,11 +536,21 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		default:
 			continue
 		}
-		v := evalWord(body)
-		if body == nil || !v.known {
+		if body == nil {
 			continue
 		}
-		if f := w.inspection.parseAndWalk(v.text, d, true, w.depth+1, ctx); f != nil {
+		strict := true
+		var v value
+		if w.inference && r.Op != syntax.WordHdoc {
+			v = evalHeredoc(r)
+			strict = namedShell
+		} else {
+			v = evalWord(body)
+		}
+		if !v.known {
+			continue
+		}
+		if f := w.inspection.parseAndWalk(v.text, d, strict, w.depth+1, ctx); f != nil {
 			return f
 		}
 	}
