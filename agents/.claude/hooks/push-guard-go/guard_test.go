@@ -1187,3 +1187,9 @@ func TestZshPrecommandAssignments(t *testing.T) {
 	expectRule(t, "coproc A=1 git status", "zsh", "")
 	expectRule(t, "nocorrect A=1 ls push", "zsh", "")
 }
+
+func TestEmptyBackquotes(t *testing.T) {
+	expectDeny(t, "``stdbuf -oL git --work-tree . \"push\"``")
+	expectDeny(t, "$(true)env git push")
+	expectRule(t, "$(true)env git status", "zsh", "")
+}

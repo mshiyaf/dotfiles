@@ -62,6 +62,13 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 				return f
 			}
 		}
+		// An empty expansion can leave a literal program name, such as
+		// env in $(true)env. The Git case has already been read above.
+		if w.inference && a.prefix == "" && a.suffix != "" && a.suffix != "git" && !strings.ContainsRune(a.suffix, '/') {
+			if f := w.namedCall(a.suffix, args[i+1:], redirs, ctx, depth); f != nil {
+				return f
+			}
+		}
 		// A leading expansion can leave a later word in command position,
 		// or supply a shell/eval wrapper for a following literal script.
 		if i+1 < len(args) {
