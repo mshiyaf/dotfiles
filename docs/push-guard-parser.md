@@ -511,5 +511,26 @@ The corpus has no workdirs, so the replay omits disk-based Git alias lookup.
 The differential check gives corpus commands a scratch workdir and uses an isolated Git config for Go fixtures and corpus commands.
 It verifies a safe alias and a publishing alias in both builds before comparing cases, while the Bun fixtures retain their own alias setups.
 
-Phase 4b still needs to add value and call inference alongside `main`'s existing reading, including inside nested function calls.
-Phase 4c still needs the fuzz generator and the sandbox execution oracle, with a completion signal the tested command cannot forge, before running the fuzz gate in section 3.
+## Phase 4b status
+
+The Go hook checks the entire payload with inference off first.
+If that reading allows, it checks the payload again with inference on.
+Each walk starts with fresh parser and function state and shares cached disk alias lookups for the payload.
+The baseline finding takes precedence, including when it came from a nested function body or a recursive shell parse.
+The hook still combines the resulting Go decision with the Python decision.
+
+The inference switch covers shell heredoc quoting, output from literal `echo` and `printf` substitutions, constants in parameter defaults and assignments to `IFS`, and command positions exposed by assignments or possibly empty expansions.
+It also reads zsh `coproc` and precommand assignments and recognizes expanded Git options that could be `--shallow-file`.
+Wrapper-mediated and brace-expanded function calls can also trigger the existing whole-tree check with unknown arguments.
+This covers cases where both the baseline and the known-argument call would allow.
+
+The test-only differential switch requires exact agreement with `main` in all three dialect modes, in both directions.
+The default differential run checks the hook's Go decision and rejects any loss of a baseline ask.
+
+```sh
+python3 -I tests/push_guard_differential.py --inference-off "$phase0_snapshot"
+python3 -I tests/push_guard_differential.py "$phase0_snapshot"
+```
+
+Phase 4c still needs the fuzz generator and the sandbox execution oracle before running the fuzz gate in section 3.
+The oracle needs a completion signal that code running inside the sandbox cannot forge.
