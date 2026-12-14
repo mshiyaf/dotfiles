@@ -50,6 +50,8 @@ func decideFixture(t *testing.T, raw []byte, readings []reading) (string, *findi
 	return decide(raw, readings)
 }
 
+var differentialDecision = decide
+
 // TestPushGuardDifferential is the batch entry point for the opt-in main/branch
 // comparison. It calls the same decision function as the Go-only CLI.
 func TestPushGuardDifferential(t *testing.T) {
@@ -84,7 +86,7 @@ func TestPushGuardDifferential(t *testing.T) {
 				denied |= 1 << i
 				continue
 			}
-			if _, f := decide(c.Payload, readings); f != nil {
+			if _, f := differentialDecision(c.Payload, readings); f != nil {
 				denied |= 1 << i
 			}
 		}

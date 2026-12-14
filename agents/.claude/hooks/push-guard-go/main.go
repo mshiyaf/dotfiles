@@ -94,11 +94,28 @@ func payloadCommands(raw []byte) ([]any, string, error) {
 // decide checks every command value. It returns the shown command and the
 // finding, or a nil finding to allow.
 func decide(raw []byte, readings []reading) (string, *finding) {
+	return decideWithInference(raw, readings, true)
+}
+
+func decideWithInference(raw []byte, readings []reading, inference bool) (string, *finding) {
 	commands, cwd, err := payloadCommands(raw)
 	if err != nil {
 		return "", &finding{Rule: "bad-payload", Detail: err.Error()}
 	}
-	in := &inspection{cwd: cwd}
+	return decideCommands(commands, cwd, readings, inference)
+}
+
+func decideCommands(commands []any, cwd string, readings []reading, inference bool) (string, *finding) {
+	// Keep the baseline reading whole. Inference gets a separate walk with
+	// fresh state, including its own function scan and alias lookups.
+	shown, f := (&inspection{cwd: cwd}).checkCommands(commands, readings)
+	if f != nil || !inference {
+		return shown, f
+	}
+	return (&inspection{cwd: cwd, inference: true}).checkCommands(commands, readings)
+}
+
+func (in *inspection) checkCommands(commands []any, readings []reading) (string, *finding) {
 	for _, c := range commands {
 		switch v := c.(type) {
 		case string:

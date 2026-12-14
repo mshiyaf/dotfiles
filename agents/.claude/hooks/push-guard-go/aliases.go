@@ -20,9 +20,10 @@ const (
 )
 
 type inspection struct {
-	cwd      string
-	reads    map[string]aliasRead
-	deadline time.Time
+	cwd       string
+	inference bool
+	reads     map[string]aliasRead
+	deadline  time.Time
 }
 
 type aliasRead struct {

@@ -19,7 +19,8 @@ func check(t *testing.T, cmd, dialectName string) *finding {
 		t.Fatal(err)
 	}
 	recordDifferentialCommand(t, cmd, os.Getenv("PUSH_GUARD_DIFF_EMPTY_CWD"))
-	return (&inspection{cwd: t.TempDir()}).checkString(cmd, readings)
+	_, f := decideCommands([]any{cmd}, t.TempDir(), readings, true)
+	return f
 }
 
 func expectRule(t *testing.T, cmd, dialectName, rule string) {

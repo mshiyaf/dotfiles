@@ -84,7 +84,7 @@ func (in *inspection) checkArgv(argv []string, readings []reading) (f *finding) 
 		}
 	}()
 	for _, rd := range readings {
-		w := &walker{dialect: rd.dialect, strict: rd.strict, inspection: in}
+		w := &walker{dialect: rd.dialect, strict: rd.strict, inspection: in, inference: in.inference}
 		vals := make([]value, len(argv))
 		for i, a := range argv {
 			vals[i] = knownValue(a)
@@ -143,7 +143,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file)
 	w := &walker{
-		dialect: d, strict: strict, depth: depth, inspection: in, base: base,
+		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
@@ -160,6 +160,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 type walker struct {
 	dialect       dialect
 	strict        bool
+	inference     bool
 	depth         int
 	constants     constants
 	arrays        map[string]bool

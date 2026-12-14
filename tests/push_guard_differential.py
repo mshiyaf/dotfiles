@@ -126,10 +126,13 @@ def corpus_cases(path, cwd, env):
         yield command_case(command, cwd, env)
 
 
-def run_batch(binary, data, total):
+def run_batch(binary, data, total, *, inference_off=False):
+    env = {"PUSH_GUARD_DIFF_BATCH": "1"}
+    if inference_off:
+        env["PUSH_GUARD_DIFF_INFERENCE_OFF"] = "1"
     result = subprocess.run(
         [binary, "-test.run=^TestPushGuardDifferential$"],
-        input=data, env={"PUSH_GUARD_DIFF_BATCH": "1"}, capture_output=True, timeout=120,
+        input=data, env=env, capture_output=True, timeout=120,
     )
     # Keep child output out of reports even on failure, including panics.
     lines = result.stdout.splitlines()
@@ -141,18 +144,20 @@ def run_batch(binary, data, total):
     return bytes(code - ord("0") for code in lines[0])
 
 
-def verify_alias_fixture(cwd, env, binaries):
+def verify_alias_fixture(cwd, env, base, branch, *, inference_off):
     cases = [command_case(command, cwd, env) for command in ("git p4a-safe", "git p4a-publish")]
-    for binary in binaries:
-        if run_batch(binary, b"\n".join(cases) + b"\n", len(cases)) != bytes([0, 7]):
+    for binary, off in ((base, False), (branch, inference_off)):
+        if run_batch(binary, b"\n".join(cases) + b"\n", len(cases), inference_off=off) != bytes([0, 7]):
             raise ValueError(f"alias controls failed for {binary.name}")
 
 
-def compare(source, cases, base, branch):
+def compare(source, cases, base, branch, *, inference_off):
     if not cases:
         raise ValueError(f"no {source} fixtures recorded")
     data = b"\n".join(cases) + b"\n"
-    transitions = Counter(zip(run_batch(base, data, len(cases)), run_batch(branch, data, len(cases)), strict=True))
+    old = run_batch(base, data, len(cases))
+    new = run_batch(branch, data, len(cases), inference_off=inference_off)
+    transitions = Counter(zip(old, new, strict=True))
     summary = {}
     for i, dialect in enumerate(DIALECTS):
         bit = 1 << i
@@ -161,12 +166,16 @@ def compare(source, cases, base, branch):
             "main_allows_branch_denies": sum(n for (old, new), n in transitions.items() if new & bit and not old & bit),
         }
     print(json.dumps({"source": source, "cases": len(cases), "dialects": summary}), flush=True)
-    return sum(counts["main_denies_branch_allows"] for counts in summary.values())
+    keys = ["main_denies_branch_allows"]
+    if inference_off:
+        keys.append("main_allows_branch_denies")
+    return sum(counts[key] for counts in summary.values() for key in keys)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="private NUL-separated UTF-8 Phase 0 snapshot")
+    parser.add_argument("--inference-off", action="store_true", help="require identical decisions with branch inference disabled")
     args = parser.parse_args()
     try:
         require_clean_tree()
@@ -187,15 +196,18 @@ def main():
             main_hash, branch_hash = binary_hash(base), binary_hash(branch)
             print(json.dumps({
                 "main": {"commit": main_commit, "sha256": main_hash},
-                "branch": {"commit": branch_commit, "sha256": branch_hash},
+                "branch": {"commit": branch_commit, "sha256": branch_hash, "inference_off": args.inference_off},
             }), flush=True)
             if main_hash == branch_hash:
                 raise ValueError("main and branch Go binaries have identical SHA-256 hashes")
             fixture_cwd, fixture_env = make_alias_fixture(scratch)
-            verify_alias_fixture(fixture_cwd, fixture_env, (base, branch))
+            verify_alias_fixture(fixture_cwd, fixture_env, base, branch, inference_off=args.inference_off)
             collected = collect_fixtures(scratch, env, fixture_cwd, fixture_env)
-            regressions = sum(compare(source, cases, base, branch) for source, cases in collected)
-            regressions += compare("corpus", list(corpus_cases(args.snapshot, fixture_cwd, fixture_env)), base, branch)
+            regressions = sum(
+                compare(source, cases, base, branch, inference_off=args.inference_off) for source, cases in collected
+            )
+            corpus = list(corpus_cases(args.snapshot, fixture_cwd, fixture_env))
+            regressions += compare("corpus", corpus, base, branch, inference_off=args.inference_off)
             require_clean_tree()
             if commit("HEAD") != branch_commit:
                 raise ValueError("HEAD changed during fixture collection")
