@@ -9,7 +9,9 @@
 - [x] Close the ai-account sign-in edge cases left open at merge (2026-12-11): cancel while waiting for the lock, failed daemon restart after commit, daemon status timeout, stale-lock race, panel switch timeout. Details in `.agents/briefs/done/agents-panel-fixes.md`.
   Follow-up NITs (review 2026-12-11): `switch` ignores Ctrl-C during the 45 s lock wait (ai-account:290); the panel's switching flag has no fallback if the stream ends without the exit marker (service.luau:345); the panel test only scrapes source.
 - [ ] Command Code still uses the Python-only push guard, with known gaps: `tool_input.args` (`command: "git", args: ["push"]`) and key aliases (`cmd`, `script`, `shell`...) are not checked. Branch `park/cmd-push-guard-go` was parked after 4 reviews; restart with a tiny hook and the normalisation in the shared wrapper (details in `.agents/briefs/done/cmd-push-guard-go.md`).
-- [ ] Push guard Phase 4 (gates) parked after 4 reviews on branch `park/push-guard-p4`: restart split into (a) corpus replay + pure add-an-ask Go fixes, (b) inference that keeps main's reading, (c) an oracle whose end signal the tested command cannot forge. Phase 3 waits on it. Details in `.agents/briefs/done/push-guard-go-p4.md`.
+- [ ] Push guard Phase 4 (gates) restart: part (a) merged 2026-12-13 at `fbf1f13` (corpus replay, report safety, Go-vs-Python comparison test, main-vs-branch differential, 7 add-an-ask Go fixes; corpus 93/39,684 extra Go asks).
+  Next: (b) value and call inference that keeps main's reading and unions, recursively (11 parked commits sorted to (b) in `.agents/briefs/done/push-guard-p4a.md`, plus the `--shallow-file` gitOptions gap); (c) fuzz generator and an oracle whose end signal the tested command cannot forge (Claude builds, Codex reviews).
+  Parked attempt on `park/push-guard-p4`, history in `.agents/briefs/done/push-guard-go-p4.md`. Phase 3 waits on (b) and (c).
 
 ## Requirements capture
 
