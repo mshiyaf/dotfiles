@@ -34,14 +34,14 @@
 ## Herdr Core (`hc`) as the agent runtime
 
 Agents work through Herdr Core by default (see `agents/AGENTS.md` and the `herdr-core` skill).
-The workflow is one Claude session that manages everything, delegating through `hc`.
+The workflow is one active coordinator per Herdr space, delegating through `hc`.
 Plan, decisions and open questions: [docs/agentic-setup-plan.md](docs/agentic-setup-plan.md); visual summary: [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6).
 Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https://ampcode.com/artifacts/agentic-development-setup-herdr-claude-and-pi-2b8f8ca0-2250-44c5-b0fc-e056b9093c20) (Amp, public).
 
 - [ ] Design a space-based coordinator: one coordinator agent per Herdr space (project or task), delegating to workers through `hc run --bg` with templates, `hc wait --children`, and `hc send` reports.
   Decided (2026-12-03): no main Claude above the spaces; the user talks to each space's coordinator directly and switches spaces to move between projects.
   Decided (2026-12-03): every implementer gets its own git worktree and branch; the coordinator reviews and merges each branch.
-  Decided (2026-12-03): the coordinator is always Claude.
+  Updated (2026-12-16): Claude is the default coordinator, and Codex can take over from the same brief when Claude reaches a usage limit and Codex has quota available.
   Phase 0 and Phase 1 done (gates passed 2026-12-06); Phase 2 features all built (2026-12-07): resource gate, reviewer worker, space board, Noctalia alert, push guard; next the two-week gate (rollout in the plan doc).
   Workers can be Claude (2 accounts), Codex (2 accounts) or Amp, chosen by remaining quota (`ai-usage --json`); model and effort are chosen by task complexity.
   Decided (2026-12-03): `ai-account switch` sets one login per tool for the whole machine, so second accounts run as native workers through a login-folder launcher, not through Amp.

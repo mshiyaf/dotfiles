@@ -173,8 +173,10 @@ and waits for confirmation before acting.
 
 *Run several agents at once, each in its own worktree, without them clobbering each other.*
 
-Talk to the Claude coordinator in the project's Herdr space.
-It writes a brief in `.agents/briefs/`, creates a worktree and branch, starts a worker from an `hc` template, reviews the result on a different model, and merges locally.
+Talk to the active coordinator in the project's Herdr space.
+Claude is the default, and Codex can take over from the same task brief when Claude reaches a usage limit and Codex has quota available.
+The coordinator writes a brief in `.agents/briefs/` and uses `ai-usage --json` to choose a worker with quota available.
+It creates a worktree and branch, starts the worker from an `hc` template, reviews the result on a different model, and merges locally.
 Pushing always stays with you.
 See [`docs/agentic-setup-plan.md`](agentic-setup-plan.md) for the full route and the worker templates.
 

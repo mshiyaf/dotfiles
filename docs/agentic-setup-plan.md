@@ -5,7 +5,8 @@ This file is now the source of truth; the visual summary is the [Agentic setup m
 
 ## Summary
 
-Keep Herdr Core (`hc`) as the runtime and a Claude coordinator per Herdr space as the lead, and make every task portable through one written brief.
+Use Herdr Core (`hc`) with one active coordinator per space and one portable brief per task.
+Claude is the default coordinator, and Codex can take over when Claude reaches a usage limit and Codex has quota available.
 Workers (Claude, Codex, Amp, Command Code, agy) each get their own worktree and report back through `hc`.
 The coordinator merges locally on its own and asks you only for critical cases; pushing always stays with you.
 
@@ -20,7 +21,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 3 | 12-03 | `crew` is no longer used and will be removed | Replaced by `hc` delegation; it also targets the older Herdr TUI |
 | 4 | 12-03 | One coordinator per Herdr space, no main Claude above the spaces; you talk to each coordinator | One space per project or task keeps context small |
 | 5 | 12-03 | Every implementer gets its own git worktree and branch | Parallel work without collisions |
-| 6 | 12-03 | The coordinator is always Claude, on whichever account is the default login; Personal from 12-05 | Memory, artifacts and the existing Claude setup |
+| 6 | 12-03, updated 12-16 | Default to Claude on the default login (Personal from 12-05). If Claude reaches a usage limit, Codex can take over from the shared brief when it has quota available. | Keep work moving when the default coordinator hits a limit |
 | 7 | 12-03 | Workers are picked by remaining quota; model and effort by task size | Spread load across subscriptions |
 | 8 | 12-03 | Second Claude and Codex accounts run as native workers with private account state and shared session history | `ai-account switch` changes one login for the whole machine |
 | 9 | 12-03 | Any tool we adopt must run the real CLIs and leave sessions in their normal place; T3 Code is dropped | OpenCode history kept inside T3 Code couldn't be resumed elsewhere |
@@ -40,7 +41,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | --- | --- | --- |
 | Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
 | Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
-| Agents | Claude Code (coordinator), Codex, Amp, Command Code, agy, Pi on OpenCode Go | Pi recovery after SIGKILL waits on herdr-core#565 |
+| Agents | Claude Code (default coordinator and worker), Codex (backup coordinator and worker), Amp, Command Code, agy, Pi on OpenCode Go | Pi recovery after SIGKILL waits on herdr-core#565 |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Six roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
 | Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
@@ -51,7 +52,7 @@ With the `commandcode` package stowed, its user mod reports status to `hc` and b
 
 ## Space coordinator design
 
-1. You open the space and talk to its Claude coordinator.
+1. You open the space and talk to its active coordinator.
 2. The coordinator writes the brief in `.agents/briefs/` and confirms the plan with you only when the task is ambiguous or risky.
 3. It picks a pool with `ai-usage --json` and checks free memory and load.
 4. It creates a worktree and branch from a recorded base SHA and starts the worker with `hc run --bg --label brief=<task> --label pool=<pool>`.

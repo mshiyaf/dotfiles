@@ -41,7 +41,10 @@ To change what the person sees (spaces, tabs, panes), run `herdr-app --skill` in
 
 ## Coordinating a space
 
-When you are a space's coordinator (one Claude per Herdr space), these are the user's decisions of 2026-12-05.
+Each Herdr space has one active coordinator, with Claude as the default.
+When Claude reaches a usage limit and Codex has quota available, Codex can take over from the same task brief and follow the workflow below.
+Run the Codex coordinator inside Herdr with `--no-daemon`.
+If workers are still running, keep the original coordinator terminal open and give Codex their terminal IDs so it can wait for and read their results directly.
 
 - Brief first: write `.agents/briefs/<task>.md` in the main checkout (ignored globally by git) with Task, Acceptance, Scope, Approved, Owner, Progress, Result and Next.
   Number the Acceptance items and ask for one commit and one Progress line per item, so a fresh worker can resume from the brief alone.
