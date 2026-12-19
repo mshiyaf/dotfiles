@@ -464,6 +464,8 @@ def quota_status(error: str) -> str:
         return "limited"
     if error == "not logged in":
         return "missing"
+    if error == "login expired":
+        return "expired"
     if error == "usage request failed":
         return "offline"
     return "error" if error else "ok"

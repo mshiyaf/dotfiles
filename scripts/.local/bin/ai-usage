@@ -1,6 +1,7 @@
 #!/usr/bin/env bun
 
 import { execFile, spawn } from "node:child_process";
+import { createHash } from "node:crypto";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
@@ -40,14 +41,22 @@ type SnapshotEntry = {
   failedAt?: number;
   retryAt: number | null;
   failures?: number;
+  // Fingerprint of the login the entry was fetched with, so a new login is checked at once.
+  credential?: string;
 };
 type AccountMetadata = { active: boolean; email?: string; plan?: string };
-type GetRows = (agent: string, account: string | null, load: () => Promise<Row[]>, metadata?: AccountMetadata) => Promise<Row[]>;
+type GetRows = (
+  agent: string, account: string | null, load: () => Promise<Row[]>, metadata?: AccountMetadata, credential?: string,
+) => Promise<Row[]>;
 const sourceKey = (agent: string, account: string) => JSON.stringify([agent, account]);
 const retryDelays = [5, 10, 20, 40, 60].map((minutes) => minutes * 60_000);
 const networkErrorNote = "usage request failed";
 const canBackOff = (message: string | null | undefined) =>
   message === networkErrorNote || /^HTTP (429|5\d\d)$/.test(message ?? "");
+const loginExpiredNote = "login expired";
+const credentialFingerprint = (token: unknown) => typeof token === "string" && token
+  ? createHash("sha256").update(token).digest("hex").slice(0, 16)
+  : undefined;
 
 // Keep upstream bodies and exception messages out of the snapshot.
 class UsageError extends Error {
@@ -82,8 +91,9 @@ const numberOrNull = (value: unknown) => value === null || finiteNumber(value);
 
 function validSnapshotEntry(id: string, value: unknown): value is SnapshotEntry {
   if (!isRecord(value)) return false;
-  const { rows, fetchedAt, lastError, failedAt, retryAt, failures } = value;
+  const { rows, fetchedAt, lastError, failedAt, retryAt, failures, credential } = value;
   return numberOrNull(fetchedAt) && numberOrNull(retryAt)
+    && (credential === undefined || typeof credential === "string")
     && (lastError === null || typeof lastError === "string")
     && (failedAt === undefined || (finiteNumber(failedAt) && Boolean(lastError) && retryAt === null))
     && (failures === undefined || (typeof failures === "number" && Number.isSafeInteger(failures) && failures >= 0))
@@ -121,7 +131,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         else changed = true;
       }
     }
-    const getRows: GetRows = async (agent, account, load, metadata) => {
+    const getRows: GetRows = async (agent, account, load, metadata, credential) => {
       if (account !== null && metadata) accounts.set(sourceKey(agent, account), metadata);
       // Amp reports its current account in the CLI output.
       const cachedKey = account === null
@@ -130,12 +140,16 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
       const cached = cachedKey === undefined ? undefined : snapshot[cachedKey];
       const now = Date.now();
       const cachedAccount = account ?? cached?.rows[0]?.account ?? "default";
-      const previousFailures = cached?.failures ?? 0;
-      const previousDeadline = previousFailures > 0 || canBackOff(cached?.lastError) ? cached?.retryAt ?? null : null;
+      // A failure belongs to the login that hit it: after a new sign-in, check again at once.
+      const sameLogin = !cached?.lastError || credential === undefined || cached.credential === credential;
+      const previousFailures = sameLogin ? cached?.failures ?? 0 : 0;
+      const previousDeadline = sameLogin && (previousFailures > 0 || canBackOff(cached?.lastError))
+        ? cached?.retryAt ?? null
+        : null;
       if (!refresh && cached && previousDeadline !== null && now < previousDeadline) {
         return failedRows(agent, cachedAccount, cached, true);
       }
-      if (!refresh && cached?.failedAt !== undefined
+      if (!refresh && sameLogin && cached?.failedAt !== undefined
         && (cached.failedAt >= requestedAt || now - cached.failedAt < maxAgeMs)) {
         return failedRows(agent, cachedAccount, cached, true);
       }
@@ -149,7 +163,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
         const rows = await load();
         const id = sourceKey(agent, account ?? rows[0]!.account);
         if (cachedKey !== undefined && cachedKey !== id) delete snapshot[cachedKey];
-        snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null };
+        snapshot[id] = { rows, fetchedAt: Date.now(), lastError: null, retryAt: null, ...(credential ? { credential } : {}) };
         return rows;
       } catch (error) {
         // Unexpected exceptions can be local bugs, so report them without caching them.
@@ -169,6 +183,7 @@ async function sharedRows(maxAgeMs: number, refresh: boolean) {
           ...(remote && retryAt === null ? { failedAt } : {}),
           retryAt,
           failures: nextFailures || (retryAt === null ? 0 : Math.max(1, previousFailures)),
+          ...(credential ? { credential } : {}),
         };
         // A local error leaves any existing remote backoff intact.
         if (remote || activeDeadline === null) snapshot[cachedKey ?? sourceKey(agent, cachedAccount)] = entry;
@@ -442,30 +457,135 @@ async function codexRows(getRows: GetRows): Promise<Row[]> {
     if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
     const resets = await codexFreeResets(headers);
     return resets ? rows.map((row) => ({ ...row, freeResets: resets })) : rows;
-  }, { active, email: codexEmail(auth) })));
+  }, { active, email: codexEmail(auth) }, credentialFingerprint(auth?.tokens?.access_token))));
   return results.flat();
 }
 
+const claudeTokenUrl = "https://platform.claude.com/v1/oauth/token";
+const claudeClientId = "9d1c250a-e61b-44d9-88ed-5944d1962f5e";
+// Renew a little early so a token cannot lapse between the check and the request.
+const claudeExpiryMarginMs = 60_000;
+const accountLockWaitSeconds = 10;
+
+const claudeExpiresAt = (auth: any) => finiteNumber(auth?.expiresAt) ? auth.expiresAt : Infinity;
+const claudeExpired = (auth: any) => claudeExpiresAt(auth) <= Date.now() + claudeExpiryMarginMs;
+
+// Saved profiles are shared with ai-account, so change them only under its lock.
+async function withAccountLock<T>(fn: () => Promise<T>): Promise<T> {
+  const dir = path.join(home, ".local/share/ai-accounts");
+  const lockFile = path.join(dir, ".account.lock");
+  const { O_CREAT, O_RDWR, O_NOFOLLOW } = fs.constants;
+  const fd = fs.openSync(lockFile, O_CREAT | O_RDWR | O_NOFOLLOW, 0o600);
+  try {
+    const flock = Bun.which("flock") ?? "/usr/bin/flock";
+    const locker = Bun.spawn([flock, "-x", "-w", String(accountLockWaitSeconds), "3"], { stdio: ["ignore", "ignore", "ignore", fd] });
+    if (await locker.exited !== 0) throw new UsageError("could not lock the saved accounts");
+    return await fn();
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
+function writePrivateJson(file: string, value: unknown) {
+  const tmp = `${file}.renew-${process.pid}`;
+  try {
+    const fd = fs.openSync(tmp, "wx", 0o600);
+    try {
+      fs.writeFileSync(fd, JSON.stringify(value));
+      fs.fsyncSync(fd);
+    } finally {
+      fs.closeSync(fd);
+    }
+    fs.renameSync(tmp, file);
+  } finally {
+    fs.rmSync(tmp, { force: true });
+  }
+}
+
+// Claude logins last hours, so a profile ai-account is not using goes stale. Renew it the way
+// Claude Code does and save the new tokens, since the old refresh token stops working.
+async function renewClaudeProfile(file: string, account: string): Promise<any> {
+  return withAccountLock(async () => {
+    // A switch made while waiting moved this login into Claude Code, which renews it itself.
+    if (activeAccount("claude") === account) throw new UsageError(loginExpiredNote);
+    const saved = readJson(file);
+    const auth = saved?.claudeAiOauth;
+    if (!claudeExpired(auth)) return auth;
+    if (typeof auth?.refreshToken !== "string" || !auth.refreshToken) throw new RemoteUsageError(loginExpiredNote);
+    let response: Response;
+    let body: unknown;
+    try {
+      response = await fetch(claudeTokenUrl, {
+        method: "POST",
+        headers: { "Content-Type": "application/json", "User-Agent": claudeUserAgent() },
+        body: JSON.stringify({ grant_type: "refresh_token", refresh_token: auth.refreshToken, client_id: claudeClientId }),
+        signal: AbortSignal.timeout(timeoutMs),
+      });
+      body = response.ok ? await response.json() : null;
+    } catch {
+      throw new RemoteUsageError(networkErrorNote);
+    }
+    // A refused refresh token means the profile needs a new sign-in.
+    if ([400, 401, 403].includes(response.status)) throw new RemoteUsageError(loginExpiredNote);
+    if (!response.ok) throw httpError(response);
+    if (!isRecord(body) || typeof body.access_token !== "string" || !body.access_token || !finiteNumber(body.expires_in)) {
+      throw new RemoteUsageError("invalid usage response");
+    }
+    const renewed = {
+      ...auth,
+      accessToken: body.access_token,
+      refreshToken: typeof body.refresh_token === "string" && body.refresh_token ? body.refresh_token : auth.refreshToken,
+      expiresAt: Date.now() + body.expires_in * 1000,
+    };
+    writePrivateJson(file, { ...saved, claudeAiOauth: renewed });
+    return renewed;
+  });
+}
+
+type ClaudeProfile = { name: string; auth: any; isActive: boolean; file: string; renewable: boolean };
+
 async function claudeRows(getRows: GetRows): Promise<Row[]> {
   const profilesDir = path.join(home, ".local/share/ai-accounts/claude");
+  const launchDir = path.join(home, ".local/share/ai-launch");
   const live = path.join(home, ".claude/.credentials.json");
   const active = activeAccount("claude");
   const hasLive = fs.existsSync(live);
   const files = fs.existsSync(profilesDir)
     ? fs.readdirSync(profilesDir).filter((name) => name.endsWith(".json")).sort()
     : [];
-  const profiles = files.map((name) => {
+  const profiles: ClaudeProfile[] = files.map((name) => {
     const profileName = path.basename(name, ".json");
     const isActive = profileName === active && hasLive;
     const file = isActive ? live : path.join(profilesDir, name);
-    return { name: profileName, auth: readJson(file)?.claudeAiOauth, isActive };
+    return { name: profileName, auth: readJson(file)?.claudeAiOauth, isActive, file, renewable: !isActive };
   });
   if (!profiles.length || (hasLive && !profiles.some((profile) => profile.isActive))) {
-    profiles.push({ name: profiles.length ? "default" : active ?? "default", auth: readJson(live)?.claudeAiOauth, isActive: true });
+    profiles.push({
+      name: profiles.length ? "default" : active ?? "default", auth: readJson(live)?.claudeAiOauth,
+      isActive: true, file: live, renewable: false,
+    });
+  }
+  // ai-launch keeps its own login per account. Claude Code renews that one while it runs there,
+  // so prefer it when it is newer than the saved profile.
+  for (const profile of profiles) {
+    const launched = readJson(path.join(launchDir, `claude-${profile.name}`, ".credentials.json"))?.claudeAiOauth;
+    if (typeof launched?.accessToken === "string" && launched.accessToken
+      && typeof launched.accountUuid === "string" && launched.accountUuid === profile.auth?.accountUuid
+      && claudeExpiresAt(launched) > claudeExpiresAt(profile.auth)) {
+      profile.auth = { ...launched, subscriptionType: launched.subscriptionType ?? profile.auth?.subscriptionType };
+      profile.renewable = false;
+    }
   }
 
-  const results = await Promise.all(profiles.map(({ name, auth, isActive }) => getRows("Claude", name, async () => {
-    if (!auth?.accessToken) throw new UsageError("not logged in");
+  const results = await Promise.all(profiles.map(({ name, auth: found, isActive, file, renewable }) => getRows("Claude", name, async () => {
+    if (!found?.accessToken) throw new UsageError("not logged in");
+    let auth = found;
+    if (claudeExpired(auth)) {
+      // Claude Code renews the live login the next time it runs; renewing it here would
+      // retire the refresh token that open sessions still hold.
+      if (!renewable) throw new UsageError(loginExpiredNote);
+      auth = await renewClaudeProfile(file, name);
+    }
     const data = await getJson("https://api.anthropic.com/api/oauth/usage?at_wall=1&skip_spend=1", {
       Authorization: `Bearer ${auth.accessToken}`,
       "anthropic-beta": "oauth-2025-04-20",
@@ -489,7 +609,7 @@ async function claudeRows(getRows: GetRows): Promise<Row[]> {
     if (!rows.some((row) => row.used !== null)) throw new RemoteUsageError("no limits returned");
     const resets = claudeFreeResets(data);
     return resets ? rows.map((row) => row.pool === "default" ? { ...row, freeResets: resets } : row) : rows;
-  }, { active: isActive, plan: claudePlan(auth) })));
+  }, { active: isActive, plan: claudePlan(found) }, credentialFingerprint(found?.accessToken))));
   return results.flat();
 }
 
@@ -724,7 +844,7 @@ const resetColor = (resetAt: number | null) => {
   if (remaining <= 24 * 60 * 60 * 1000) return 33;
   return 31;
 };
-const isErrorNote = (note?: string) => /(?:HTTP \d+|not logged in|no .* returned|open .* rerun)/i.test(note ?? "");
+const isErrorNote = (note?: string) => /(?:HTTP \d+|not logged in|login expired|no .* returned|open .* rerun)/i.test(note ?? "");
 
 // Plain `codex login` revokes the login it replaces, including ai-account's saved copy of it.
 function codexLoginHint(account: string): string {
@@ -738,6 +858,11 @@ function fetchStatus(row: Row): string {
     return `rate limited, retry in ${Math.max(0, Math.ceil((row.retryAt - Date.now()) / 60_000))} min`;
   }
   const detail = row.stale ? `cached ${Math.max(0, Math.floor((Date.now() - row.fetchedAt!) / 60_000))} min ago` : row.lastError;
+  if (row.lastError === loginExpiredNote && row.agent === "Claude") {
+    const saved = fs.existsSync(path.join(home, ".local/share/ai-accounts/claude", `${row.account}.json`));
+    const hint = saved && activeAccount("claude") !== row.account ? `run ai-account login claude ${row.account}` : "open Claude Code to renew it";
+    return `${detail}, ${hint}`;
+  }
   if (!/HTTP 40[13]$/.test(row.lastError)) return detail;
   const hint = row.agent === "Claude" ? "run claude /login"
     : row.agent === "Codex" ? codexLoginHint(row.account)

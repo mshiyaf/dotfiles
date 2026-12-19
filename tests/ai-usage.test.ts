@@ -25,11 +25,19 @@ globalThis.fetch = async (input, init) => {
   fs.appendFileSync(process.env.FETCH_LOG, JSON.stringify({
     url: String(input),
     expectedBearer: authorization === "Bearer " + process.env.TEST_KEY,
+    // The shared test key is checked by expectedBearer; other tokens are logged to tell logins apart.
+    bearer: authorization === "Bearer " + process.env.TEST_KEY ? undefined : authorization?.replace(/^Bearer /, ""),
+    method: init?.method,
+    body: init?.body,
     redirect: init?.redirect,
     userAgent: init?.headers?.["User-Agent"],
     hasTimeout: init?.signal instanceof AbortSignal,
   }) + "\\n");
   if (process.env.FETCH_STATUS === "throw") throw new Error(authorization);
+  if (String(input).endsWith("/v1/oauth/token")) {
+    const tokenStatus = Number(process.env.TOKEN_STATUS || 500);
+    return tokenStatus === 200 ? Response.json(parseJson(process.env.TOKEN_BODY)) : new Response(null, { status: tokenStatus });
+  }
   if (process.env.RESETS_STATUS && String(input).endsWith("reset-credits")) {
     return new Response(null, { status: Number(process.env.RESETS_STATUS) });
   }
@@ -67,8 +75,9 @@ function fixture(useXdg = false) {
 
   const cache = path.join(root, "cache");
   const snapshotFile = path.join(cache, "ai-usage", "snapshot.json");
-  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now, resetsStatus }: {
+  const command = ({ status = 200, body = {}, json = true, args = [], delay = 0, retryAfter = "", now, resetsStatus, tokenStatus, tokenBody }: {
     status?: number | "throw" | "invalid-json" | "local-error"; body?: unknown; json?: boolean; args?: string[]; delay?: number; retryAfter?: string; now?: number; resetsStatus?: number;
+    tokenStatus?: number; tokenBody?: unknown;
   } = {}) => ({
     cmd: [process.execPath, "--preload", preload, script, ...(json ? ["--json"] : []), ...args],
     cwd: root,
@@ -84,6 +93,8 @@ function fixture(useXdg = false) {
       FETCH_DELAY: String(delay),
       FETCH_RETRY_AFTER: retryAfter,
       RESETS_STATUS: resetsStatus ? String(resetsStatus) : "",
+      TOKEN_STATUS: tokenStatus ? String(tokenStatus) : "",
+      TOKEN_BODY: JSON.stringify(tokenBody ?? {}),
       TEST_KEY: key,
       TEST_NOW: now === undefined ? "" : String(now),
       NO_COLOR: "1",
@@ -115,6 +126,20 @@ function fixture(useXdg = false) {
       fs.writeFileSync(path.join(dir, "personal.json"), JSON.stringify({
         claudeAiOauth: { accessToken: token, subscriptionType: "max" },
       }));
+    },
+    // A saved ai-account profile, or with `launch` the account's ai-launch login.
+    writeClaudeLogin(account: string, auth: Record<string, unknown>, { launch = false, active = false } = {}) {
+      const file = launch
+        ? path.join(home, ".local/share/ai-launch", `claude-${account}`, ".credentials.json")
+        : path.join(home, ".local/share/ai-accounts/claude", `${account}.json`);
+      fs.mkdirSync(path.dirname(file), { recursive: true });
+      fs.writeFileSync(file, JSON.stringify({ claudeAiOauth: auth }));
+      if (active) {
+        fs.writeFileSync(path.join(home, ".local/share/ai-accounts/claude/.active"), `${account}\n`);
+        fs.mkdirSync(path.join(home, ".claude"), { recursive: true });
+        fs.writeFileSync(path.join(home, ".claude/.credentials.json"), JSON.stringify({ claudeAiOauth: auth }));
+      }
+      return file;
     },
     writeCommandCodeAccount() {
       const dir = path.join(home, ".commandcode");
@@ -595,6 +620,82 @@ test("keeps Codex quota when the reset request fails", () => {
   expect(row.used).toBe(0.3);
   expect(row).not.toHaveProperty("freeResets");
   expect(row).not.toHaveProperty("lastError");
+});
+
+const claudeUsage = { five_hour: { utilization: 25 }, seven_day: { utilization: 60 } };
+const claudeLogin = (token: string, expiresAt: number, extra: Record<string, unknown> = {}) => ({
+  accessToken: token, refreshToken: `${token}-refresh`, expiresAt, accountUuid: "account-1", subscriptionType: "pro", ...extra,
+});
+const claudeQuota = (stdout: string, account: string) =>
+  JSON.parse(stdout).find((entry: any) => entry.agent === "Claude" && entry.account === account);
+const claudeRequests = (env: ReturnType<typeof fixture>) =>
+  env.requests().filter((request) => /anthropic|claude\.com/.test(request.url));
+
+test("renews an expired saved Claude profile and keeps the new tokens", () => {
+  const env = fixture();
+  const now = Date.now();
+  const file = env.writeClaudeLogin("personal", claudeLogin("old", now - 1000, { scopes: ["user:inference"] }));
+  env.writeClaudeLogin("work", claudeLogin("live", now + 3_600_000), { active: true });
+  const { stdout } = env.run({
+    body: claudeUsage, tokenStatus: 200,
+    tokenBody: { access_token: "new", refresh_token: "new-refresh", expires_in: 28800 },
+  });
+  expect(claudeQuota(stdout, "personal").rows[0]).toMatchObject({ limit: "5h", used: 0.25 });
+  const renewal = claudeRequests(env).find((request) => request.url.endsWith("/v1/oauth/token"));
+  expect(renewal).toMatchObject({ method: "POST" });
+  expect(JSON.parse(renewal.body)).toMatchObject({ grant_type: "refresh_token", refresh_token: "old-refresh" });
+  expect(claudeRequests(env).filter((request) => request.url.includes("/usage")).map((request) => request.bearer).sort())
+    .toEqual(["live", "new"]);
+  const saved = JSON.parse(fs.readFileSync(file, "utf8")).claudeAiOauth;
+  expect(saved).toMatchObject({ accessToken: "new", refreshToken: "new-refresh", scopes: ["user:inference"], accountUuid: "account-1" });
+  expect(saved.expiresAt).toBeGreaterThan(now + 28_000_000);
+  expect((fs.statSync(file).mode & 0o777).toString(8)).toBe("600");
+  expect(fs.readFileSync(env.snapshotFile, "utf8")).not.toContain("new-refresh");
+});
+
+test("prefers a newer ai-launch login over the saved Claude profile", () => {
+  const env = fixture();
+  const now = Date.now();
+  const file = env.writeClaudeLogin("work", claudeLogin("saved", now - 1000));
+  env.writeClaudeLogin("work", claudeLogin("launched", now + 3_600_000), { launch: true });
+  env.writeClaudeLogin("personal", claudeLogin("other", now + 3_600_000, { accountUuid: "account-2" }));
+  env.writeClaudeLogin("personal", claudeLogin("foreign", now + 7_200_000), { launch: true });
+  const { stdout } = env.run({ body: claudeUsage });
+  expect(claudeQuota(stdout, "work").rows[0].used).toBe(0.25);
+  expect(claudeRequests(env).map((request) => request.bearer).sort()).toEqual(["launched", "other"]);
+  expect(JSON.parse(fs.readFileSync(file, "utf8")).claudeAiOauth.accessToken).toBe("saved");
+});
+
+test("reports a refused Claude renewal as an expired login without retrying it", () => {
+  const env = fixture();
+  env.writeClaudeLogin("personal", claudeLogin("old", Date.now() - 1000));
+  for (const json of [true, false]) {
+    const { stdout } = env.run({ body: claudeUsage, tokenStatus: 400, json });
+    if (json) expect(claudeQuota(stdout, "personal").rows[0]).toMatchObject({ lastError: "login expired" });
+    else expect(stdout).toContain("run ai-account login claude personal");
+  }
+  expect(claudeRequests(env).map((request) => request.url)).toEqual(["https://platform.claude.com/v1/oauth/token"]);
+});
+
+test("does not renew an expired live Claude login", () => {
+  const env = fixture();
+  env.writeClaudeLogin("work", claudeLogin("live", Date.now() - 1000), { active: true });
+  const { stdout } = env.run({ body: claudeUsage, tokenStatus: 200 });
+  expect(claudeQuota(stdout, "work").rows[0]).toMatchObject({ lastError: "login expired" });
+  expect(claudeRequests(env)).toEqual([]);
+});
+
+test("checks a cached Claude failure again once the login changes", () => {
+  const env = fixture();
+  const now = Date.now();
+  env.writeClaudeLogin("personal", claudeLogin("first", now + 3_600_000));
+  env.run({ status: 429, retryAfter: "3600" });
+  env.run({ status: 429 });
+  expect(claudeRequests(env)).toHaveLength(1);
+  env.writeClaudeLogin("personal", claudeLogin("second", now + 3_600_000));
+  const { stdout } = env.run({ body: claudeUsage });
+  expect(claudeQuota(stdout, "personal").rows[0]).not.toHaveProperty("lastError");
+  expect(claudeRequests(env).map((request) => request.bearer)).toEqual(["first", "second"]);
 });
 
 test("reports unused Claude resets only on the default pool", () => {

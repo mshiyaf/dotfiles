@@ -118,7 +118,7 @@ local function accountAction(provider, acct)
   if not acct.profile or acct.profile == "" then
     return nil
   end
-  if acct.status == "signin" or acct.status == "missing" then
+  if acct.status == "signin" or acct.status == "missing" or acct.status == "expired" then
     return ui.button({
       text = "Sign in",
       variant = "outline",
