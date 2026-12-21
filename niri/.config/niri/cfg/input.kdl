@@ -17,5 +17,5 @@ input {
     }
 
     focus-follows-mouse max-scroll-amount="0%" // Focus visible windows without scrolling the view
-    workspace-auto-back-and-forth // Enable workspace back & forth switching
+    // workspace-auto-back-and-forth // Disabled: Mod+N on the current workspace stays put
 }
