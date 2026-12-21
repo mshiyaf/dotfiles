@@ -336,6 +336,9 @@ min_speech_duration_ms = 100
 #     - "arrows"    - Media player style (▶ ● ↻ ■)
 #     - "text"      - Plain text ([MIC] [REC] [...] [OFF])
 icon_theme = "emoji"
+
+[meeting]
+enabled = true
 #
 # Native Linux system tray: enabled by default, including omitted keys.
 # Disable in Status settings or via `voxtype config set tray.enabled false`.
