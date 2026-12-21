@@ -220,6 +220,36 @@ print(f\"{ver}\t{a['browser_download_url']}\t{digest.removeprefix('sha256:')}\")
 
 prime_wine_remote() { prime_wine_remote_info | cut -f1; }
 
+# --- bw (Bitwarden CLI) ----------------------------------------------------------
+#
+# The official standalone binary (no Node dependency), installed per-user as
+# ~/.local/bin/bw (no sudo). Not the pacman package: it pins nodejs-lts, which
+# conflicts with the system nodejs. bitwarden/clients publishes every client
+# from one repo, so "latest" may be the desktop or web app - the newest cli-v*
+# release is picked instead. bw-bit-* is the build vault.bitwarden.com's own
+# download link serves. The release has no checksum file, so update-apps
+# verifies the zip against the sha256 digest GitHub records for the asset.
+
+BW_BIN="$HOME/.local/bin/bw"
+
+bw_local() { [ -x "$BW_BIN" ] && "$BW_BIN" --version 2>/dev/null; }
+
+# Prints "<version>\t<zip-url>\t<sha256>".
+bw_remote_info() {
+  github_api "repos/bitwarden/clients/releases?per_page=50" 2>/dev/null |
+    python3 -c "
+import json, sys
+r = next(r for r in json.load(sys.stdin)
+         if r['tag_name'].startswith('cli-v') and not r['draft'] and not r['prerelease'])
+ver = r['tag_name'].removeprefix('cli-v')
+a = next(a for a in r['assets'] if a['name'] == f'bw-bit-linux-{ver}.zip')
+digest = a.get('digest') or ''
+print(f\"{ver}\t{a['browser_download_url']}\t{digest.removeprefix('sha256:')}\")
+" 2>/dev/null
+}
+
+bw_remote() { bw_remote_info | cut -f1; }
+
 # --- Omarchy package recipes (omacom/omarchy-pkgs) -------------------------------
 #
 # Apps whose authentic packaging is Omarchy's own recipe (written by the app's

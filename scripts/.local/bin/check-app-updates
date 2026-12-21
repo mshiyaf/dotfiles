@@ -9,7 +9,7 @@
 #
 # Usage:
 #   check-app-updates          Check all known apps
-#   check-app-updates t3code   Check a single app (t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine,
+#   check-app-updates t3code   Check a single app (t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|bw,
 #                              a Craft app: photocraft|pdfcraft|wordcraft|deckcraft|gridcraft,
 #                              an Omarchy recipe: hype|disktree-bin,
 #                              or a self-updating tool: claude|codex|amp|agy|herdr|mise|
@@ -82,7 +82,7 @@ check_tool() {
 }
 
 apps=("${1:-all}")
-[ "${apps[0]}" = all ] && apps=(t3code chatgpt command-code herdr-app claude-desktop prime-wine "${CRAFT_APPS[@]}" "${OPR_APPS[@]}" "${TOOL_ORDER[@]}")
+[ "${apps[0]}" = all ] && apps=(t3code chatgpt command-code herdr-app claude-desktop prime-wine bw "${CRAFT_APPS[@]}" "${OPR_APPS[@]}" "${TOOL_ORDER[@]}")
 
 for app in "${apps[@]}"; do
   case "$app" in
@@ -110,6 +110,10 @@ for app in "${apps[@]}"; do
       check "prime-wine" prime_wine_local prime_wine_remote \
         "download: https://github.com/NelloKudo/prime-wine/releases/latest"
       ;;
+    bw)
+      check "bw" bw_local bw_remote \
+        "download: https://bitwarden.com/help/cli/ (standalone binary - the pacman package pins nodejs-lts)"
+      ;;
     *)
       if is_craft_app "$app"; then
         check "$app" craft_local craft_remote \
@@ -120,7 +124,7 @@ for app in "${apps[@]}"; do
       elif [ -n "${TOOL_UPDATE[$app]+x}" ]; then
         check_tool "$app"
       else
-        err "unknown app: $app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|$(IFS='|'; echo "${CRAFT_APPS[*]}|${TOOL_ORDER[*]}"))"
+        err "unknown app: $app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|bw|$(IFS='|'; echo "${CRAFT_APPS[*]}|${TOOL_ORDER[*]}"))"
         exit 2
       fi
       ;;

@@ -149,7 +149,7 @@ per-app logic from `scripts/.local/share/manual-apps.sh`:
 
 ```bash
 check-app-updates              # check all known apps
-check-app-updates t3code       # check just one: t3code | chatgpt | command-code | herdr-app | claude-desktop | prime-wine | <craft app>
+check-app-updates t3code       # check just one: t3code | chatgpt | command-code | herdr-app | claude-desktop | prime-wine | bw | <craft app>
 
 update-apps                    # interactive fzf picker (Tab = multi-select, Enter = update)
 update-apps t3code claude      # update specific apps/tools directly, no picker
@@ -187,6 +187,11 @@ Currently covers:
   The bundled `prime-wine.desktop` and icon are installed with `Exec` pointed at the AppImage, an added `X-AppImage-Version` (the installed version is read from it), and a "Manage" action that runs `--manage`.
   First launch installs Wine, Brave and the prefix; Brave can't update itself under Wine, so use the app's own `--manage` > `update brave` now and then.
   Install it with `update-apps prime-wine`.
+- `bw` - the Bitwarden CLI, as the official standalone binary at `~/.local/bin/bw` (no sudo, no Node dependency).
+  Not the pacman `bitwarden-cli` package, which pins `nodejs-lts-*` and would replace the system `nodejs`.
+  Latest is the newest `cli-v*` release in `bitwarden/clients` (that repo also ships the desktop and web apps, so its "latest" release isn't necessarily the CLI); the `bw-bit-linux-<ver>.zip` asset is the build Bitwarden's own download link serves.
+  The zip is verified against the sha256 digest GitHub records for it, and the binary is swapped in with an atomic rename.
+  Install it with `update-apps bw`.
 - Craft apps (`photocraft`, `pdfcraft`, `wordcraft`, `deckcraft`, `gridcraft` - storytold's Craft App
   Suite) - one generic handler, since every app publishes the same release layout on GitHub
   (`storytold/<app>`: `<app>-<ver>-linux-x86_64.AppImage` + `SHA256SUMS.txt`). Installed per-user
