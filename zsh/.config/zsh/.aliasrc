@@ -175,3 +175,35 @@ function umount-backup() {
     sudo qemu-nbd --disconnect /dev/nbd0
     sudo rmmod nbd
 }
+
+# Bitwarden: pick a login with fzf and copy its password (cleared after 45s).
+# Unlocks once per shell via BW_SESSION; `bw lock` to relock, `bw sync` to refresh.
+#   bwp             browse every login
+#   bwp google      prefilter with bw's search (name, username, URL)
+function bwp() {
+    local state items id pw
+    state=$(bw status | jq -r .status)
+    if [[ $state == unauthenticated ]]; then
+        echo "bwp: run 'bw login' first" >&2; return 1
+    fi
+    if [[ $state != unlocked ]]; then
+        export BW_SESSION=$(bw unlock --raw) || return 1
+    fi
+    items=$(bw list items ${1:+--search "$1"}) || return 1
+    id=$(jq -r '.[] | select(.type == 1 and .login.password != null)
+                | [.id, .name, (.login.username // ""), (.login.uris[0].uri // "")] | @tsv' <<<"$items" |
+        fzf --delimiter='\t' --with-nth=2.. --select-1 --exit-0 \
+            --header='Enter: copy password' | cut -f1)
+    [[ -n $id ]] || return 1
+    pw=$(jq -r --arg id "$id" '.[] | select(.id == $id) | .login.password' <<<"$items")
+    # wl-copy fills this machine's clipboard; OSC 52 asks the terminal you're
+    # viewing from (herdr-app on another PC, ssh, ...) to fill its own.
+    printf '%s' "$pw" | wl-copy 2>/dev/null
+    printf '\e]52;c;%s\a' "$(printf '%s' "$pw" | base64 -w0)" > /dev/tty
+    echo "Copied password for $(jq -r --arg id "$id" '.[] | select(.id == $id) | "\(.name) (\(.login.username // "-"))"' <<<"$items") - clears in 45s"
+    # Clear the local clipboard only if it still holds this password. The
+    # viewer's clipboard can't be read back, so it's cleared unconditionally.
+    ( sleep 45
+      [[ "$(wl-paste -n 2>/dev/null)" == "$pw" ]] && wl-copy --clear
+      printf '\e]52;c;\a' > /dev/tty ) &>/dev/null &!
+}
