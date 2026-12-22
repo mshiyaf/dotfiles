@@ -196,6 +196,48 @@ Singleton {
     })
   }
 
+  // The patch that puts back what `patch` changes on `before`.
+  function inverseTaskPatch(before, patch) {
+    const inv = {}
+    if ("title" in patch) inv.title = before.title
+    if ("description" in patch) inv.description = before.description || ""
+    if ("priority" in patch) inv.priority = before.priority
+    if ("due" in patch) {
+      if (!before.due) inv.due = null
+      else if (before.recurring || before.due.indexOf("T") >= 0) inv.due = { string: before.dueString }
+      else inv.due = { date: before.due }
+    }
+    return inv
+  }
+
+  // Change a task's title, description, priority or due date.
+  // patch.due: null (no date), { date }, or { string } in Todoist's own words.
+  function updateTask(task, patch, record) {
+    const local = {}
+    if ("title" in patch) local.title = patch.title.trim()
+    if ("description" in patch) local.description = patch.description
+    if ("priority" in patch) local.priority = patch.priority
+    if ("due" in patch && (!patch.due || patch.due.date)) {
+      const d = patch.due ? patch.due.date : ""
+      Object.assign(local, { day: d, due: d, dueString: "", recurring: false })
+    }
+    replaceTask(task.id, local)
+    tasks = tasks.filter(t => t.day)
+    writing++
+    run(writeArgs(["task-update", task.id, JSON.stringify(patch)]), r => {
+      writing--
+      if (!r.ok) return fail(r)
+      const exists = tasks.some(t => t.id === task.id)
+      if (r.task.day === "") tasks = tasks.filter(t => t.id !== task.id)
+      else if (exists) tasks = tasks.map(t => t.id === task.id ? (r.partial ? Object.assign({}, t, r.task) : Object.assign({}, r.task, { project: t.project })) : t)
+      else tasks = tasks.concat([Object.assign({}, task, r.task)])
+      if (record !== false) {
+        const inv = inverseTaskPatch(task, patch)
+        pushUndo("Edit task", () => updateTask(Object.assign({}, task, r.task), inv, false))
+      }
+    })
+  }
+
   function addTask(text, day) {
     const clean = text.trim()
     if (!clean) return

@@ -790,6 +790,10 @@ def normalize_task(t: dict, done: bool) -> dict | None:
         "day": day,
         "due": due,
         "recurring": bool((t.get("due") or {}).get("is_recurring")),
+        "dueString": (t.get("due") or {}).get("string") or "",
+        "description": t.get("description") or "",
+        "projectId": str(t.get("project_id") or ""),
+        "labels": list(t.get("labels") or []),
         "done": done,
         "link": task_link(str(t["id"])),
     }
@@ -808,6 +812,10 @@ def _pages(td: Todoist, path: str, params: dict):
             break
 
 
+def fetch_projects(td: Todoist) -> dict[str, str]:
+    return {str(p["id"]): p.get("name") or "" for p in _pages(td, "/projects", {})}
+
+
 def fetch_tasks(td: Todoist, start: dt.date, end: dt.date) -> list[dict]:
     out = []
     for t in _pages(td, "/tasks", {}):
@@ -823,6 +831,12 @@ def fetch_tasks(td: Todoist, start: dt.date, end: dt.date) -> list[dict]:
         n = normalize_task(t, True)
         if n:
             out.append(n)
+    try:
+        projects = fetch_projects(td)
+    except GlanceError:
+        projects = {}
+    for t in out:
+        t["project"] = projects.get(t["projectId"], "")
     out.sort(key=lambda t: (t["day"], t["done"], t["priority"], t["title"].lower()))
     return out
 
@@ -881,6 +895,10 @@ def mock_snapshot(start: dt.date, days: int) -> dict:
         {"id": "t4", "title": "Renew passport", "priority": 3, "day": (today - dt.timedelta(days=2)).isoformat(), "due": "", "recurring": False, "done": False, "link": "https://app.todoist.com/"},
         {"id": "t5", "title": "Water the plants", "priority": 4, "day": (today + dt.timedelta(days=1)).isoformat(), "due": "", "recurring": False, "done": False, "link": "https://app.todoist.com/"},
     ]
+    for task in tasks:
+        task.update(dueString="every weekday" if task["recurring"] else "", description="", projectId="p1",
+                    project="Inbox", labels=[])
+    tasks[0].update(description="Line items are in the shared sheet.", labels=["work"])
     now = int(time.time() * 1000)
     mail = [
         {"id": "m1", "threadId": "m1", "from": "Priya Nair", "fromEmail": "priya@example.com", "subject": "Draft for Thursday",
@@ -1129,6 +1147,67 @@ def cmd_task_add(args, cfg, _g):
     return {"task": normalize_task(t, False)}
 
 
+def task_update_body(patch: dict) -> dict:
+    """Map a panel edit to Todoist's update fields.
+
+    patch keys (all optional): title, description, priority (1 highest),
+    due: null for no date, or {"date": "YYYY-MM-DD"} / {"datetime": RFC 3339}
+    / {"string": natural language such as "every mon"}.
+    """
+    body = {}
+    if "title" in patch:
+        title = (patch["title"] or "").strip()
+        if not title:
+            raise GlanceError("a task needs a name", "usage")
+        body["content"] = title
+    if "description" in patch:
+        body["description"] = patch["description"] or ""
+    if "priority" in patch:
+        body["priority"] = api_priority(patch["priority"])
+    if "due" in patch:
+        due = patch["due"]
+        if not due:
+            body["due_string"] = "no date"
+        elif due.get("string"):
+            body["due_string"] = due["string"]
+            body["due_lang"] = "en"
+        elif due.get("datetime"):
+            body["due_datetime"] = due["datetime"]
+        elif due.get("date"):
+            body["due_date"] = due["date"]
+        else:
+            raise GlanceError("due needs date, datetime or string", "usage")
+    if not body:
+        raise GlanceError("nothing to change", "usage")
+    return body
+
+
+@write_op("task-update")
+def cmd_task_update(args, cfg, _g):
+    try:
+        patch = json.loads(args.json)
+    except ValueError as e:
+        raise GlanceError(f"bad task JSON: {e}", "usage")
+    body = task_update_body(patch)
+    if is_mock(cfg):
+        out = {"id": args.id}
+        if "content" in body:
+            out["title"] = body["content"]
+        for k in ("description", "priority"):
+            if k in patch:
+                out[k] = patch[k]
+        due = patch.get("due", "keep")
+        if due != "keep":
+            day = (due or {}).get("date") or ((due or {}).get("datetime") or "")[:10]
+            out.update(day=day, due=day, dueString="")
+        return {"task": out, "partial": True}
+    t = Todoist().call("POST", f"/tasks/{q(args.id)}", body=body)
+    n = normalize_task(t, False)
+    if n is None:  # no date any more: it leaves the panel
+        return {"task": {"id": str(t["id"]), "day": "", "due": ""}, "partial": True}
+    return {"task": n}
+
+
 @write_op("task-close")
 def cmd_task_close(args, cfg, _g):
     if not is_mock(cfg):
@@ -1214,6 +1293,9 @@ def build_parser() -> argparse.ArgumentParser:
     s = writer("task-add", cmd_task_add)
     s.add_argument("text")
     s.add_argument("--date")
+    s = writer("task-update", cmd_task_update)
+    s.add_argument("id")
+    s.add_argument("json")
     writer("task-close", cmd_task_close).add_argument("id")
     writer("task-reopen", cmd_task_reopen).add_argument("id")
     writer("event-save", cmd_event_save).add_argument("json")

@@ -7,7 +7,9 @@ Rectangle {
   property real maxHeight: 800
   property string activeEventId: ""
   property string activeMailId: ""
+  property string activeTaskId: ""
   signal editEvent(var ev)
+  signal editTask(var task)
   signal previewMail(var m, bool pinned)
   signal hideMailPreview()
   signal openWeek()
@@ -206,7 +208,7 @@ Rectangle {
           id: taskRow
           required property var modelData
           width: content.width; height: 34; radius: 8
-          color: tArea.containsMouse ? Theme.hover : "transparent"
+          color: tArea.containsMouse || panel.activeTaskId === modelData.id ? Theme.hover : "transparent"
           readonly property bool overdue: !modelData.done && modelData.day < Store.iso(Store.now)
           Rectangle {
             id: circle
@@ -228,8 +230,9 @@ Rectangle {
             color: taskRow.modelData.done ? Theme.muted : Theme.fg
             font.strikeout: taskRow.modelData.done
             font.family: Theme.font; font.pixelSize: Theme.body
-            MouseArea { id: tArea; anchors.fill: parent; hoverEnabled: true; cursorShape: taskRow.modelData.link ? Qt.PointingHandCursor : Qt.ArrowCursor
-                        onClicked: if (taskRow.modelData.link) Qt.openUrlExternally(taskRow.modelData.link) }
+            MouseArea { id: tArea; anchors.fill: parent; hoverEnabled: true; cursorShape: Qt.PointingHandCursor
+                        onClicked: panel.editTask(taskRow.modelData)
+                        onDoubleClicked: if (taskRow.modelData.link) Qt.openUrlExternally(taskRow.modelData.link) }
           }
           Text {
             id: od; visible: taskRow.overdue || taskRow.modelData.recurring

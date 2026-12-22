@@ -30,7 +30,9 @@ While the Google app stays in testing mode, Google expires the sign-in after 7 d
 - Click the bar button for the day panel, right-click for the week view.
   From a terminal or a keybind: `glance-ctl toggle`, `glance-ctl toggleWeek`.
 - **Day panel:** `←` `→` change the day, `T` today, `W` week view, `N` new event, `A` add a task (`p1`-`p4` in the title sets its priority), `Ctrl+Z` undo, `Ctrl+R` refresh, `Esc` close.
-  Click a task's circle to complete it, its title to open it in Todoist.
+  Click a task's circle to complete it.
+  Click its title for details: edit the name, description, priority and due date (Today, Tomorrow, Next week, No date, or typed like "fri 3pm" or "every mon"), or open it in Todoist.
+  Double-click the title to open it in Todoist directly.
   Hover a mail to preview it, click to pin the preview, double-click to open it in Gmail.
 - **Week view:** drag an event to move it, drag its top or bottom edge to resize it, drag on empty space to create one, double-click to edit or create, right-click for Edit, Duplicate, Join, Open and Delete.
   Keys: `←` `→` week, `↑` `↓` select, `Alt`+arrows nudge by 15 minutes or a day, `Enter` edit, `Delete` delete, `Ctrl+D` duplicate, `N` new, `T` this week.

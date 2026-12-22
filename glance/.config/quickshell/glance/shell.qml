@@ -13,6 +13,7 @@ ShellRoot {
 
   property string mode: "closed"     // closed | day | week
   property var formEvent: null
+  property var formTask: null
   property var previewMail: null
   property bool previewPinned: false
   property var pending: null         // { kind: "save" | "delete", updated, before } awaiting a series choice
@@ -27,11 +28,13 @@ ShellRoot {
     }
     mode = which
     formEvent = null
+    formTask = null
     hidePreview(true)
   }
   function close() {
     mode = "closed"
     formEvent = null
+    formTask = null
     pending = null
     hidePreview(true)
   }
@@ -42,7 +45,13 @@ ShellRoot {
   }
   function editEvent(ev) {
     hidePreview(true)
+    formTask = null
     formEvent = Object.assign({}, ev)
+  }
+  function editTask(t) {
+    hidePreview(true)
+    formEvent = null
+    formTask = Object.assign({}, t)
   }
 
   // Saves and deletes of a recurring event ask "this one or all?" first.
@@ -111,6 +120,7 @@ ShellRoot {
         if (ctrl && e.key === Qt.Key_R) { Store.refresh(true); e.accepted = true; return }
         if (e.key === Qt.Key_Escape) {
           if (root.formEvent) root.formEvent = null
+          else if (root.formTask) root.formTask = null
           else if (root.previewMail) root.hidePreview(true)
           else if (root.mode === "week" && weekView.handleKey(e)) {}
           else root.close()
@@ -118,7 +128,7 @@ ShellRoot {
           keys.forceActiveFocus()
           return
         }
-        if (root.formEvent) return
+        if (root.formEvent || root.formTask) return
         if (root.mode === "week") { e.accepted = weekView.handleKey(e); return }
         switch (e.key) {
         case Qt.Key_Left: Store.selectedDay = Store.addDays(Store.selectedDay, -1); break
@@ -140,7 +150,7 @@ ShellRoot {
         MouseArea {
           anchors.fill: parent
           acceptedButtons: Qt.AllButtons
-          onClicked: root.formEvent ? (root.formEvent = null) : root.close()
+          onClicked: root.formEvent ? (root.formEvent = null) : root.formTask ? (root.formTask = null) : root.close()
         }
       }
 
@@ -149,13 +159,16 @@ ShellRoot {
         visible: root.mode === "day"
         anchors.horizontalCenter: parent.horizontalCenter
         y: 8
-        maxHeight: parent.height - 24
+        maxHeight: Math.round(parent.height * 0.8)
         activeEventId: root.formEvent ? (root.formEvent.id || "") : ""
         activeMailId: root.previewMail ? root.previewMail.id : ""
+        activeTaskId: root.formTask ? root.formTask.id : ""
         onEditEvent: ev => root.editEvent(ev)
+        onEditTask: t => root.editTask(t)
         onPreviewMail: (m, pinned) => {
           if (root.previewPinned && !pinned) return
           root.formEvent = null
+          root.formTask = null
           root.previewMail = m
           root.previewPinned = pinned
         }
@@ -208,6 +221,16 @@ ShellRoot {
         onSave: (u, b) => { root.formEvent = null; keys.forceActiveFocus(); root.commitSave(u, b) }
         onRemove: ev => { root.formEvent = null; keys.forceActiveFocus(); root.commitDelete(ev) }
         onCloseRequested: { root.formEvent = null; keys.forceActiveFocus() }
+        MouseArea { anchors.fill: parent; z: -1 }
+      }
+
+      TaskForm {
+        visible: !!root.formTask && root.mode === "day"
+        task: root.formTask
+        z: 20
+        x: dayPanel.x - width - 10
+        y: dayPanel.y
+        onCloseRequested: { root.formTask = null; keys.forceActiveFocus() }
         MouseArea { anchors.fill: parent; z: -1 }
       }
 

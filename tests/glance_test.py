@@ -121,6 +121,32 @@ class ParsingTests(unittest.TestCase):
         self.assertEqual(links, [])
 
 
+class TaskUpdateTests(unittest.TestCase):
+    def test_fields_map_to_todoist_names(self):
+        body = glance.task_update_body({"title": " Ship it ", "description": "notes", "priority": 1})
+        self.assertEqual(body, {"content": "Ship it", "description": "notes", "priority": 4})
+
+    def test_due_forms(self):
+        self.assertEqual(glance.task_update_body({"due": None}), {"due_string": "no date"})
+        self.assertEqual(glance.task_update_body({"due": {"date": "2026-12-24"}}), {"due_date": "2026-12-24"})
+        self.assertEqual(glance.task_update_body({"due": {"datetime": "2026-12-24T09:00:00Z"}}),
+                         {"due_datetime": "2026-12-24T09:00:00Z"})
+        self.assertEqual(glance.task_update_body({"due": {"string": "every mon"}}),
+                         {"due_string": "every mon", "due_lang": "en"})
+
+    def test_rejects_empty_title_and_empty_patch(self):
+        with self.assertRaises(glance.GlanceError):
+            glance.task_update_body({"title": "  "})
+        with self.assertRaises(glance.GlanceError):
+            glance.task_update_body({})
+
+    def test_normalize_keeps_details(self):
+        t = glance.normalize_task({"id": 7, "content": "x", "priority": 3, "description": "d", "project_id": "p",
+                                   "labels": ["a"], "due": {"date": "2026-12-24", "string": "every thu", "is_recurring": True}}, False)
+        self.assertEqual((t["priority"], t["description"], t["dueString"], t["labels"], t["recurring"]),
+                         (2, "d", "every thu", ["a"], True))
+
+
 class BodyTests(unittest.TestCase):
     def test_switching_timed_to_all_day_nulls_the_old_keys(self):
         body = glance.event_body({"title": " Off ", "allDay": True, "startDate": "2026-12-24", "endDate": "2026-12-24"},
