@@ -187,6 +187,9 @@ Currently covers:
   The bundled `prime-wine.desktop` and icon are installed with `Exec` pointed at the AppImage, an added `X-AppImage-Version` (the installed version is read from it), and a "Manage" action that runs `--manage`.
   First launch installs Wine, Brave and the prefix; Brave can't update itself under Wine, so use the app's own `--manage` > `update brave` now and then.
   Install it with `update-apps prime-wine`.
+- `mattermost-desktop` - installs the upstream Mattermost Desktop AppImage per user without sudo.
+  The updater verifies the GitHub release digest and adds a user launcher that takes precedence over the Arch package's launcher.
+  Run `update-apps mattermost-desktop` for the first install and `check-app-updates mattermost-desktop` to check for a newer upstream release.
 - `bw` - the Bitwarden CLI, as the official standalone binary at `~/.local/bin/bw` (no sudo, no Node dependency).
   Not the pacman `bitwarden-cli` package, which pins `nodejs-lts-*` and would replace the system `nodejs`.
   Latest is the newest `cli-v*` release in `bitwarden/clients` (that repo also ships the desktop and web apps, so its "latest" release isn't necessarily the CLI); the `bw-bit-linux-<ver>.zip` asset is the build Bitwarden's own download link serves.

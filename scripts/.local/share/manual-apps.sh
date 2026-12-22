@@ -220,6 +220,43 @@ print(f\"{ver}\t{a['browser_download_url']}\t{digest.removeprefix('sha256:')}\")
 
 prime_wine_remote() { prime_wine_remote_info | cut -f1; }
 
+# --- Mattermost Desktop -------------------------------------------------------
+
+MATTERMOST_DIR="$HOME/.local/share/mattermost-appimage"
+MATTERMOST_DESKTOP="$HOME/.local/share/applications/mattermost-desktop.desktop"
+
+mattermost_local() {
+  local ver
+  ver=$(sed -n 's/^X-AppImage-Version=//p' "$MATTERMOST_DESKTOP" 2>/dev/null) || return 1
+  [[ "$ver" =~ ^[0-9]+\.[0-9]+\.[0-9]+$ && -x "$MATTERMOST_DIR/$ver.AppImage" ]] || return 1
+  printf '%s\n' "$ver"
+}
+
+mattermost_remote_info() {
+  local arch
+  case "$(uname -m)" in
+    x86_64) arch=x86_64 ;;
+    aarch64) arch=arm64 ;;
+    *) return 1 ;;
+  esac
+  github_api "repos/mattermost/desktop/releases/latest" 2>/dev/null |
+    python3 -c '
+import json, re, sys
+release = json.load(sys.stdin)
+version = release["tag_name"].removeprefix("v")
+if not re.fullmatch(r"[0-9]+\.[0-9]+\.[0-9]+", version):
+    sys.exit(1)
+name = f"mattermost-desktop-{version}-linux-{sys.argv[1]}.AppImage"
+asset = next(asset for asset in release["assets"] if asset["name"] == name)
+digest = re.fullmatch(r"sha256:([a-f0-9]{64})", asset.get("digest") or "")
+if not digest:
+    sys.exit(1)
+print(version, asset["browser_download_url"], digest[1], sep="\t")
+' "$arch" 2>/dev/null
+}
+
+mattermost_remote() { mattermost_remote_info | cut -f1; }
+
 # --- bw (Bitwarden CLI) ----------------------------------------------------------
 #
 # The official standalone binary (no Node dependency), installed per-user as

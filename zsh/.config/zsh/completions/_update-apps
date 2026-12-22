@@ -1,0 +1,12 @@
+#compdef update-apps
+
+[[ ${words[2]} == --all || ${words[2]} == --list ]] && (( CURRENT > 2 )) && return 0
+
+local -a apps used options
+apps=("${(@f)$(update-apps --list)}")
+used=("${words[2,CURRENT-1]}" "${words[CURRENT+1,-1]}")
+if (( CURRENT == 2 && $#words == 2 )); then
+  options=('--all:Update every outdated app and tool' '--list:List supported apps and tools')
+  _describe 'option' options
+fi
+compadd -F used -a apps

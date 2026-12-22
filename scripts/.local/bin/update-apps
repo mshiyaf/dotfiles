@@ -17,6 +17,7 @@
 #   update-apps                 Interactive picker (fzf, multi-select with Tab)
 #   update-apps t3code claude   Update specific apps/tools directly, no picker
 #   update-apps --all           Update every outdated app and tool
+#   update-apps --list          List supported app and tool names
 #
 # Installs under /opt and /usr need root; you'll be prompted for sudo per app as
 # needed. Requires: fzf, curl, python3, ar (binutils), tar.
@@ -197,6 +198,50 @@ update_prime_wine() {
   ok "prime-wine updated to $ver"
 }
 
+# Publish the launcher only after its versioned AppImage is ready.
+update_mattermost() (
+  local info_line ver url sha previous tmp launcher
+  info_line=$(mattermost_remote_info) || { err "mattermost-desktop: could not read release metadata"; return 1; }
+  IFS=$'\t' read -r ver url sha <<<"$info_line"
+  mkdir -p "$MATTERMOST_DIR" "$(dirname "$MATTERMOST_DESKTOP")" || return 1
+  tmp=$(mktemp "$MATTERMOST_DIR/.download.XXXXXX") || return 1
+  trap 'rm -f -- "$tmp" "${launcher:-}"' EXIT
+
+  info "Downloading Mattermost Desktop $ver..."
+  curl -fL --progress-bar -o "$tmp" "$url" || return 1
+  if ! printf '%s  %s\n' "$sha" "$tmp" | sha256sum --check --status; then
+    err "mattermost-desktop: release checksum mismatch"
+    return 1
+  fi
+  chmod 755 "$tmp" || return 1
+
+  launcher=$(mktemp "${MATTERMOST_DESKTOP}.XXXXXX") || return 1
+  cat > "$launcher" <<EOF || return 1
+[Desktop Entry]
+Type=Application
+Name=Mattermost Desktop
+Exec="$MATTERMOST_DIR/$ver.AppImage" %U
+Icon=mattermost-desktop
+Terminal=false
+Categories=Network;InstantMessaging;
+MimeType=x-scheme-handler/mattermost;
+X-AppImage-Version=$ver
+EOF
+  chmod 644 "$launcher" || return 1
+
+  # Serialize publication and removal of the previous managed version.
+  exec 9>"$MATTERMOST_DIR/.lock" || return 1
+  flock 9 || return 1
+  previous=$(mattermost_local) || previous=
+  mv -fT "$tmp" "$MATTERMOST_DIR/$ver.AppImage" &&
+    mv -fT "$launcher" "$MATTERMOST_DESKTOP" || return 1
+  if [ -n "$previous" ] && [ "$previous" != "$ver" ]; then
+    rm -f -- "$MATTERMOST_DIR/$previous.AppImage" || warn "Could not remove Mattermost Desktop $previous"
+  fi
+  update-desktop-database "$(dirname "$MATTERMOST_DESKTOP")" >/dev/null 2>&1 || true
+  ok "mattermost-desktop updated to $ver"
+)
+
 # Installs/updates the Bitwarden CLI: the zip is verified against GitHub's asset
 # digest, then the binary is swapped in with an atomic rename. Per-user, no sudo.
 update_bw() {
@@ -263,27 +308,31 @@ declare -A LABEL=(
   [herdr-app]="Herdr GUI"
   [claude-desktop]="Claude Desktop"
   [prime-wine]="Prime Video (prime-wine)"
+  [mattermost-desktop]="Mattermost Desktop"
   [bw]="Bitwarden CLI (bw)"
 )
 declare -A LOCAL_FN=(
   [t3code]=t3code_local [chatgpt]=chatgpt_local
   [command-code]=command_code_local [herdr-app]=herdr_app_local
   [claude-desktop]=claude_desktop_local [prime-wine]=prime_wine_local
+  [mattermost-desktop]=mattermost_local
   [bw]=bw_local
 )
 declare -A REMOTE_FN=(
   [t3code]=t3code_remote [chatgpt]=chatgpt_remote
   [command-code]=command_code_remote [herdr-app]=herdr_app_remote
   [claude-desktop]=claude_desktop_remote [prime-wine]=prime_wine_remote
+  [mattermost-desktop]=mattermost_remote
   [bw]=bw_remote
 )
 declare -A UPDATE_FN=(
   [t3code]=update_t3code [chatgpt]=update_chatgpt
   [command-code]=update_command_code [herdr-app]=update_herdr_app
   [claude-desktop]=update_claude_desktop [prime-wine]=update_prime_wine
+  [mattermost-desktop]=update_mattermost
   [bw]=update_bw
 )
-ORDER=(t3code chatgpt command-code herdr-app claude-desktop prime-wine bw)
+ORDER=(t3code chatgpt command-code herdr-app claude-desktop prime-wine mattermost-desktop bw)
 
 # Craft apps share one set of functions, each taking the app id - which is why
 # every LOCAL_FN/REMOTE_FN/UPDATE_FN call below passes "$key" (the per-app
@@ -340,6 +389,11 @@ run_update() {
     return 2
   fi
 }
+
+if [ "${1:-}" = "--list" ] && [ "$#" -eq 1 ]; then
+  printf '%s\n' "${ORDER[@]}" "${TOOL_ORDER[@]}"
+  exit 0
+fi
 
 selected=()
 

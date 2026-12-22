@@ -172,7 +172,7 @@ describe("check-app-updates", () => {
     expect(result.exitCode).toBe(2);
     expect(result.stdout).toBe("");
     expect(result.stderr).toBe(
-      `${red}✗ unknown app: not-an-app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|bw|photocraft|pdfcraft|wordcraft|deckcraft|gridcraft|claude|codex|amp|agy|herdr|mise|rustup|uv)${reset}\n`,
+      `${red}✗ unknown app: not-an-app (expected t3code|chatgpt|command-code|herdr-app|claude-desktop|prime-wine|mattermost-desktop|bw|photocraft|pdfcraft|wordcraft|deckcraft|gridcraft|claude|codex|amp|agy|herdr|mise|rustup|uv)${reset}\n`,
     );
     expect(probes(env, "curl")).toEqual([]);
   });
