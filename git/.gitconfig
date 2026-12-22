@@ -58,3 +58,4 @@
 	undo = reset --soft HEAD~1
 	edit-unmerged = "!f() { git ls-files --unmerged | cut -f2 | sort -u ; }; nvim `f`"
 	add-unmerged = "!f() { git ls-files --unmerged | cut -f2 | sort -u ; }; git add `f`"
+	promote = !git fetch . dev:main && git push origin dev main
