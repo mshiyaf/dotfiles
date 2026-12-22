@@ -220,10 +220,22 @@ const percentLeft = (used) => `${Math.round(100 - clampPercent(used))}%`;
 const windowLabel = (limit) => limit === "weekly" ? "7d" : limit;
 const quotaTones = new Map([["empty", "red"], ["hot", "red"], ["ahead", "amber"], ["on-pace", "grey"]]);
 
-function quotaWindowDetail({ limit, used, resetAt }) {
+// "4d 12h", "4h 42m", "12m", as in the Noctalia agents panel; null when unknown or already past.
+function resetCountdown(resetAt, now) {
+  if (!Number.isFinite(resetAt) || resetAt <= now) return null;
+  const minutes = Math.max(1, Math.floor((resetAt - now) / 60_000));
+  const days = Math.floor(minutes / 1440);
+  const hours = Math.floor((minutes % 1440) / 60);
+  if (days) return `${days}d ${hours}h`;
+  return hours ? `${hours}h ${minutes % 60}m` : `${minutes}m`;
+}
+
+function quotaWindowDetail({ limit, used, resetAt }, now) {
   const remaining = Number.isFinite(used) ? `${percentLeft(used * 100)} left` : "usage unavailable";
-  const reset = Number.isFinite(resetAt) && resetAt > 0
-    ? `resets ${new Date(resetAt).toLocaleString()}` : "reset unknown";
+  const countdown = resetCountdown(resetAt, now);
+  const reset = !Number.isFinite(resetAt) || resetAt <= 0 ? "reset unknown"
+    : countdown ? `resets in ${countdown} (${new Date(resetAt).toLocaleString()})`
+      : `reset ${new Date(resetAt).toLocaleString()}`;
   return `${limit}: ${remaining}, ${reset}`;
 }
 
@@ -251,11 +263,13 @@ function readPools(json, now = Date.now()) {
       const short = limit === "monthly" ? "mo" : windowLabel(limit);
       return `${short} ${Number.isFinite(used) ? percentLeft(used * 100) : "unavailable"}`;
     });
+    const countdown = resetCountdown(binding?.resetAt, now);
+    if (countdown) detail.unshift(`resets in ${countdown}`);
     const stale = sourceRows.find((window) => window?.stale && Number.isFinite(window.fetchedAt));
     if (stale) detail.push(`cached ${Math.max(0, Math.floor((now - stale.fetchedAt) / 60_000))}m`);
     if (detail.length) row.detail = detail.join(" · ");
     if (windows.length) {
-      const details = windows.map((window) => quotaWindowDetail({ ...window, limit: windowLabel(window.limit) }));
+      const details = windows.map((window) => quotaWindowDetail({ ...window, limit: windowLabel(window.limit) }, now));
       if (binding && units) details.push(units);
       row.tooltip = details.join("\n");
     }

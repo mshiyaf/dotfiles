@@ -605,16 +605,40 @@ detached
         { limit: "monthly", used: 0.17, resetAt: reset7d, note: "620h of 750h a1.small left" },
       ] },
     ];
-    const [claude, amp, cmd] = data.parsePools(JSON.stringify(pools));
+    const now = Date.parse("2026-12-07T07:18:00Z");
+    const [claude, amp, cmd] = data.parsePools(JSON.stringify(pools), now);
 
-    expect(claude).toMatchObject({ label: "Claude Work", used: 49, value: "51% left · 7d" });
-    expect(claude.tooltip).toContain(`5h: 88% left, resets ${new Date(reset5h).toLocaleString()}`);
-    expect(claude.tooltip).toContain(`7d: 51% left, resets ${new Date(reset7d).toLocaleString()}`);
+    expect(claude).toMatchObject({
+      label: "Claude Work", used: 49, value: "51% left · 7d", detail: "resets in 4d 6h · 5h 88%",
+    });
+    expect(claude.tooltip).toContain(`5h: 88% left, resets in 4h 42m (${new Date(reset5h).toLocaleString()})`);
+    expect(claude.tooltip).toContain(`7d: 51% left, resets in 4d 6h (${new Date(reset7d).toLocaleString()})`);
     expect(cmd).toMatchObject({ label: "Command Code", used: 84, value: "16% left · 5h" });
     expect(cmd.tooltip).toContain("5h: 16% left, reset unknown");
+    expect(cmd.detail).toBe("7d 62%");
     expect(cmd.tooltip).toContain("$7.71");
     expect(amp).toMatchObject({ label: "Amp orbs", used: 17, value: "83% left · monthly" });
+    expect(amp.detail).toBe("resets in 4d 6h");
     expect(amp.tooltip).toContain("620 h");
+  });
+
+  test.each([
+    [30_000, "1m"], [12 * 60_000, "12m"], [60 * 60_000, "1h 0m"], [24 * 60 * 60_000, "1d 0h"],
+  ])("counts down %d ms to a reset as %s", (left, text) => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    const [row] = data.parsePools(JSON.stringify([{
+      agent: "Codex", binding: 0, rows: [{ limit: "5h", used: 0.12, resetAt: now + left }],
+    }]), now);
+    expect(row.detail).toBe(`resets in ${text}`);
+  });
+
+  test("drops the countdown once the reset has passed", () => {
+    const now = Date.parse("2026-12-07T12:00:00Z");
+    const [row] = data.parsePools(JSON.stringify([{
+      agent: "Codex", binding: 0, rows: [{ limit: "5h", used: 0.12, resetAt: now - 60_000 }],
+    }]), now);
+    expect(row.detail).toBeUndefined();
+    expect(row.tooltip).toBe(`5h: 88% left, reset ${new Date(now - 60_000).toLocaleString()}`);
   });
 
   test("uses the supplied binding, pace and elapsed fields and labels stale values", () => {
@@ -648,14 +672,15 @@ detached
     const pools = data.parsePools(JSON.stringify([{
       agent: "Antigravity", account: "default", pool: "default", left: 59, binding: 0, pace: "ahead",
       rows: [{ limit: "weekly", used: 0.41, resetAt, elapsed: 0.3 }],
-    }]));
+    }]), resetAt - 3 * 60 * 60_000);
     const board = new data.default();
     Object.assign(board, { quota: { rows: pools }, queue: { rows: [] }, machine: { rows: null } });
 
     const sections = await renderSections(board);
     expect(sections.get("Quota used")?.rows).toEqual([{
       label: "agy", used: 41, value: "59% left · 7d", tone: "amber", elapsed: 0.3,
-      tooltip: `7d: 59% left, resets ${new Date(resetAt).toLocaleString()}`,
+      detail: "resets in 3h 0m",
+      tooltip: `7d: 59% left, resets in 3h 0m (${new Date(resetAt).toLocaleString()})`,
     }]);
   });
 
