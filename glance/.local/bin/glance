@@ -1,0 +1,1246 @@
+#!/usr/bin/env python3
+"""Glance backend: today's Google Calendar events, Todoist tasks and Gmail inbox.
+
+The Quickshell panel (~/.config/quickshell/glance) runs this for every read and
+write, so tokens never reach QML. Standard library only.
+
+Every command prints one JSON object: {"ok": true, ...} or
+{"ok": false, "error": "...", "code": "..."}. Handled failures exit 0 so the
+panel can show them; usage errors exit 2.
+
+Secrets live in the Secret Service (GNOME Keyring) via `secret-tool`:
+  service=glance account=google-refresh   Google OAuth refresh token
+  service=glance account=todoist          Todoist API token
+The Google OAuth "Desktop app" client is in $XDG_CONFIG_HOME/glance/config.json.
+The access token and the last sync live in $XDG_RUNTIME_DIR/glance (tmpfs).
+Backups and the write log live in $XDG_STATE_HOME/glance.
+
+With neither Google nor Todoist set up, or GLANCE_MOCK=1, sync serves sample
+data and writes succeed without touching any service.
+"""
+
+from __future__ import annotations
+
+import argparse
+import base64
+import concurrent.futures
+import datetime as dt
+import getpass
+import hashlib
+import html
+import html.parser
+import json
+import os
+import re
+import secrets
+import shutil
+import socket
+import subprocess
+import sys
+import time
+import urllib.error
+import urllib.parse
+import urllib.request
+
+GOOGLE_AUTH = "https://accounts.google.com/o/oauth2/v2/auth"
+GOOGLE_TOKEN = "https://oauth2.googleapis.com/token"
+CAL = "https://www.googleapis.com/calendar/v3"
+GMAIL = "https://gmail.googleapis.com/gmail/v1/users/me"
+TODOIST = "https://api.todoist.com/api/v1"
+SCOPES = " ".join([
+    "https://www.googleapis.com/auth/calendar.calendarlist.readonly",
+    "https://www.googleapis.com/auth/calendar.events",
+    "https://www.googleapis.com/auth/gmail.modify",
+])
+DEFAULT_MAIL_QUERY = "in:inbox"
+DEFAULT_MAIL_MAX = 25
+LOGIN_TIMEOUT_S = 300
+HTTP_TIMEOUT_S = 20
+MAX_PAGES = 10
+
+# Google Calendar's event colour ids (Lavender .. Tomato).
+EVENT_COLORS = {
+    "1": "#7986cb", "2": "#33b679", "3": "#8e24aa", "4": "#e67c73",
+    "5": "#f6bf26", "6": "#f4511e", "7": "#039be5", "8": "#616161",
+    "9": "#3f51b5", "10": "#0b8043", "11": "#d50000",
+}
+MEETING_HOSTS = ("meet.google.com", "zoom.us", "teams.microsoft.com", "teams.live.com", "webex.com")
+
+
+# ---------------------------------------------------------------- paths --
+
+def _xdg(var: str, fallback: str) -> str:
+    return os.environ.get(var) or os.path.expanduser(fallback)
+
+
+def config_path() -> str:
+    return os.path.join(_xdg("XDG_CONFIG_HOME", "~/.config"), "glance", "config.json")
+
+
+def state_dir() -> str:
+    return os.path.join(_xdg("XDG_STATE_HOME", "~/.local/state"), "glance")
+
+
+def runtime_dir() -> str:
+    base = os.environ.get("XDG_RUNTIME_DIR") or f"/tmp/glance-{os.getuid()}"
+    return os.path.join(base, "glance")
+
+
+def _private_dir(path: str) -> str:
+    os.makedirs(path, mode=0o700, exist_ok=True)
+    return path
+
+
+def write_private(path: str, text: str) -> None:
+    """Atomic write readable only by this user."""
+    _private_dir(os.path.dirname(path))
+    tmp = f"{path}.{os.getpid()}.tmp"
+    fd = os.open(tmp, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+    with os.fdopen(fd, "w") as f:
+        f.write(text)
+    os.replace(tmp, path)
+
+
+def read_json(path: str, default):
+    try:
+        with open(path) as f:
+            return json.load(f)
+    except (OSError, ValueError):
+        return default
+
+
+def load_config() -> dict:
+    cfg = read_json(config_path(), {})
+    return cfg if isinstance(cfg, dict) else {}
+
+
+# --------------------------------------------------------------- errors --
+
+class GlanceError(Exception):
+    """A failure the panel shows in one short line."""
+
+    def __init__(self, message: str, code: str = "other"):
+        super().__init__(message)
+        self.code = code
+
+
+def http_error(service: str, status: int, body: str) -> GlanceError:
+    detail = ""
+    try:
+        data = json.loads(body)
+        err = data.get("error")
+        if isinstance(err, dict):
+            detail = err.get("message") or ""
+        elif isinstance(err, str):
+            detail = data.get("error_description") or err
+    except (ValueError, AttributeError):
+        detail = body.strip()[:160]
+    code = {401: "auth", 403: "forbidden", 404: "notfound", 409: "conflict",
+            410: "notfound", 412: "conflict", 429: "ratelimit"}.get(status, "other")
+    if status == 400 and "invalid_grant" in body:
+        code = "auth"
+    msg = f"{service} refused ({status})"
+    return GlanceError(f"{msg}: {detail}" if detail else msg, code)
+
+
+# -------------------------------------------------------------- secrets --
+
+def secret_lookup(account: str) -> str | None:
+    if not shutil.which("secret-tool"):
+        return None
+    try:
+        out = subprocess.run(["secret-tool", "lookup", "service", "glance", "account", account],
+                             capture_output=True, text=True, timeout=10)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    value = out.stdout.strip()
+    return value if out.returncode == 0 and value else None
+
+
+def secret_store(account: str, value: str, label: str) -> None:
+    if not shutil.which("secret-tool"):
+        raise GlanceError("secret-tool is not installed (package libsecret)", "config")
+    out = subprocess.run(["secret-tool", "store", f"--label={label}", "service", "glance", "account", account],
+                         input=value, capture_output=True, text=True, timeout=30)
+    if out.returncode != 0:
+        raise GlanceError(f"could not save to the keyring: {out.stderr.strip()}", "config")
+
+
+def secret_clear(account: str) -> None:
+    if shutil.which("secret-tool"):
+        subprocess.run(["secret-tool", "clear", "service", "glance", "account", account],
+                       capture_output=True, timeout=10)
+
+
+# ----------------------------------------------------------------- http --
+
+def request(method: str, url: str, *, token: str | None = None, body=None, form=None,
+            service: str = "Google", params: dict | None = None):
+    if params:
+        url = f"{url}?{urllib.parse.urlencode(params, doseq=True)}"
+    headers = {"Accept": "application/json"}
+    data = None
+    if token:
+        headers["Authorization"] = f"Bearer {token}"
+    if form is not None:
+        data = urllib.parse.urlencode(form).encode()
+        headers["Content-Type"] = "application/x-www-form-urlencoded"
+    elif body is not None:
+        data = json.dumps(body).encode()
+        headers["Content-Type"] = "application/json"
+    elif method in ("POST", "PUT", "PATCH"):
+        data = b""
+    req = urllib.request.Request(url, data=data, method=method, headers=headers)
+    try:
+        with urllib.request.urlopen(req, timeout=HTTP_TIMEOUT_S) as resp:
+            raw = resp.read().decode("utf-8", "replace")
+    except urllib.error.HTTPError as e:
+        raise http_error(service, e.code, e.read().decode("utf-8", "replace")) from None
+    except (urllib.error.URLError, TimeoutError, socket.timeout, ConnectionError) as e:
+        reason = getattr(e, "reason", e)
+        raise GlanceError(f"{service} unreachable: {reason}", "network") from None
+    if not raw.strip():
+        return {}
+    try:
+        return json.loads(raw)
+    except ValueError:
+        raise GlanceError(f"{service} sent an unreadable reply", "other") from None
+
+
+# --------------------------------------------------------------- google --
+
+class Google:
+    """Authorised Google calls; refreshes the access token once on a 401."""
+
+    def __init__(self, cfg: dict):
+        self.client_id = cfg.get("google_client_id") or ""
+        self.client_secret = cfg.get("google_client_secret") or ""
+        self._token: str | None = None
+
+    @property
+    def configured(self) -> bool:
+        return bool(self.client_id)
+
+    def connected(self) -> bool:
+        return self.configured and secret_lookup("google-refresh") is not None
+
+    def _token_path(self) -> str:
+        return os.path.join(runtime_dir(), "token.json")
+
+    def access_token(self, force: bool = False) -> str:
+        if self._token and not force:
+            return self._token
+        if not force:
+            cached = read_json(self._token_path(), {})
+            if cached.get("access_token") and cached.get("expires_at", 0) > time.time() + 60:
+                self._token = cached["access_token"]
+                return self._token
+        refresh = secret_lookup("google-refresh")
+        if not refresh:
+            raise GlanceError("Google is not connected", "auth")
+        form = {"client_id": self.client_id, "refresh_token": refresh, "grant_type": "refresh_token"}
+        if self.client_secret:
+            form["client_secret"] = self.client_secret
+        try:
+            tok = request("POST", GOOGLE_TOKEN, form=form)
+        except GlanceError as e:
+            if e.code == "auth" or "invalid_grant" in str(e):
+                raise GlanceError("Google sign-in expired: reconnect", "auth") from None
+            raise
+        self._token = tok["access_token"]
+        write_private(self._token_path(), json.dumps({
+            "access_token": self._token,
+            "expires_at": time.time() + int(tok.get("expires_in", 3600)),
+        }))
+        return self._token
+
+    def call(self, method: str, url: str, **kw):
+        try:
+            return request(method, url, token=self.access_token(), **kw)
+        except GlanceError as e:
+            if e.code != "auth":
+                raise
+        return request(method, url, token=self.access_token(force=True), **kw)
+
+
+def _pkce() -> tuple[str, str]:
+    verifier = base64.urlsafe_b64encode(secrets.token_bytes(48)).rstrip(b"=").decode()
+    challenge = base64.urlsafe_b64encode(hashlib.sha256(verifier.encode()).digest()).rstrip(b"=").decode()
+    return verifier, challenge
+
+
+def auth_url(client_id: str, redirect: str, challenge: str, state: str) -> str:
+    return GOOGLE_AUTH + "?" + urllib.parse.urlencode({
+        "client_id": client_id, "redirect_uri": redirect, "response_type": "code",
+        "scope": SCOPES, "code_challenge": challenge, "code_challenge_method": "S256",
+        "state": state, "access_type": "offline", "prompt": "consent",
+    })
+
+
+def _respond(conn: socket.socket, status: str, message: str) -> None:
+    body = (f"<!doctype html><meta charset=utf-8><title>Glance</title>"
+            f"<body style='font:16px system-ui;margin:3em'><p>{html.escape(message)}</p>").encode()
+    head = f"HTTP/1.1 {status}\r\nContent-Type: text/html; charset=utf-8\r\nContent-Length: {len(body)}\r\nConnection: close\r\n\r\n"
+    try:
+        conn.sendall(head.encode() + body)
+    except OSError:
+        pass
+
+
+def connect_google(cfg: dict, open_browser=True) -> dict:
+    g = Google(cfg)
+    if not g.configured:
+        raise GlanceError(f"add google_client_id to {config_path()} first (run `glance setup`)", "config")
+    verifier, challenge = _pkce()
+    state = secrets.token_urlsafe(24)
+    srv = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    srv.bind(("127.0.0.1", 0))
+    srv.listen(4)
+    redirect = f"http://127.0.0.1:{srv.getsockname()[1]}"
+    url = auth_url(g.client_id, redirect, challenge, state)
+    if open_browser:
+        subprocess.Popen(["xdg-open", url], stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                         start_new_session=True)
+    print(f"Sign in to Google in the browser. If nothing opened, visit:\n{url}", file=sys.stderr)
+    deadline = time.time() + LOGIN_TIMEOUT_S
+    code = None
+    try:
+        while code is None:
+            remaining = deadline - time.time()
+            if remaining <= 0:
+                raise GlanceError("Google sign-in timed out", "auth")
+            srv.settimeout(remaining)
+            try:
+                conn, _ = srv.accept()
+            except socket.timeout:
+                raise GlanceError("Google sign-in timed out", "auth") from None
+            with conn:
+                conn.settimeout(10)
+                try:
+                    line = conn.recv(8192).decode("latin-1").split("\r\n", 1)[0]
+                except OSError:
+                    continue
+                parts = line.split(" ")
+                if len(parts) < 2 or not parts[1].startswith("/"):
+                    _respond(conn, "400 Bad Request", "Unexpected request.")
+                    continue
+                q = urllib.parse.parse_qs(urllib.parse.urlsplit(parts[1]).query)
+                if "code" not in q and "error" not in q:
+                    _respond(conn, "404 Not Found", "Waiting for Google sign-in.")
+                    continue
+                if q.get("state", [""])[0] != state:
+                    _respond(conn, "400 Bad Request", "Sign-in state did not match. Try again.")
+                    raise GlanceError("Google sign-in state mismatch", "auth")
+                if "error" in q:
+                    _respond(conn, "200 OK", "Sign-in was cancelled. You can close this tab.")
+                    raise GlanceError(f"Google sign-in failed: {q['error'][0]}", "auth")
+                code = q["code"][0]
+                _respond(conn, "200 OK", "Glance is connected. You can close this tab.")
+    finally:
+        srv.close()
+    form = {"client_id": g.client_id, "code": code, "code_verifier": verifier,
+            "redirect_uri": redirect, "grant_type": "authorization_code"}
+    if g.client_secret:
+        form["client_secret"] = g.client_secret
+    tok = request("POST", GOOGLE_TOKEN, form=form)
+    if not tok.get("refresh_token"):
+        raise GlanceError("Google sent no refresh token: remove Glance at myaccount.google.com/permissions and retry", "auth")
+    secret_store("google-refresh", tok["refresh_token"], "Glance Google refresh token")
+    write_private(os.path.join(runtime_dir(), "token.json"), json.dumps({
+        "access_token": tok["access_token"],
+        "expires_at": time.time() + int(tok.get("expires_in", 3600)),
+    }))
+    g._token = tok["access_token"]
+    email = g.call("GET", f"{GMAIL}/profile").get("emailAddress", "")
+    return {"account": email}
+
+
+# ------------------------------------------------------------- calendar --
+
+def local_tz():
+    return dt.datetime.now().astimezone().tzinfo
+
+
+def ms(d: dt.datetime) -> int:
+    return int(d.timestamp() * 1000)
+
+
+def date_ms(s: str) -> int:
+    """Local midnight of an ISO date."""
+    d = dt.date.fromisoformat(s[:10])
+    return ms(dt.datetime(d.year, d.month, d.day).astimezone())
+
+
+def parse_rfc3339(s: str) -> dt.datetime:
+    return dt.datetime.fromisoformat(s.replace("Z", "+00:00"))
+
+
+def iso_local(ms_value: int) -> str:
+    return dt.datetime.fromtimestamp(ms_value / 1000).astimezone().isoformat(timespec="seconds")
+
+
+class _TextExtractor(html.parser.HTMLParser):
+    BLOCK = {"p", "div", "br", "li", "tr", "h1", "h2", "h3", "h4", "h5", "h6", "table", "blockquote", "hr"}
+
+    def __init__(self):
+        super().__init__(convert_charrefs=True)
+        self.out: list[str] = []
+        self.links: list[str] = []
+        self._skip = 0
+
+    def handle_starttag(self, tag, attrs):
+        if tag in ("style", "script", "head", "title"):
+            self._skip += 1
+        if tag in self.BLOCK:
+            self.out.append("\n")
+        if tag == "li":
+            self.out.append("• ")
+        if tag == "a":
+            href = dict(attrs).get("href") or ""
+            if href.startswith(("http://", "https://")):
+                self.links.append(href)
+
+    def handle_endtag(self, tag):
+        if tag in ("style", "script", "head", "title") and self._skip:
+            self._skip -= 1
+        if tag in self.BLOCK:
+            self.out.append("\n")
+
+    def handle_data(self, data):
+        if not self._skip:
+            self.out.append(data)
+
+
+def html_to_text(src: str) -> tuple[str, list[str]]:
+    p = _TextExtractor()
+    try:
+        p.feed(src)
+        p.close()
+    except Exception:  # noqa: BLE001 - malformed mail HTML is common
+        pass
+    text = "".join(p.out).replace("\xa0", " ")
+    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r" *\n *", "\n", text)
+    text = re.sub(r"\n{3,}", "\n\n", text).strip()
+    return text, p.links
+
+
+def strip_html(s: str) -> str:
+    if "<" not in s:
+        return html.unescape(s).strip()
+    return html_to_text(s)[0]
+
+
+URL_RE = re.compile(r"https?://[^\s<>\"')\]]+")
+
+
+def find_meeting_url(*texts: str) -> str:
+    for t in texts:
+        for url in URL_RE.findall(t or ""):
+            host = urllib.parse.urlsplit(url).hostname or ""
+            if any(host == h or host.endswith("." + h) for h in MEETING_HOSTS):
+                return url.rstrip(".,;")
+    return ""
+
+
+def lock_owner(e: dict) -> str:
+    """Name of the organiser who owns an event the user may not change, or ""."""
+    org = e.get("organizer") or {}
+    attendees = e.get("attendees") or []
+    if not org or org.get("self") or e.get("guestsCanModify") or not attendees:
+        return ""
+    return (org.get("displayName") or "").strip() or org.get("email") or "Someone else"
+
+
+def normalize_event(e: dict, cal: dict) -> dict | None:
+    if e.get("status") == "cancelled":
+        return None
+    start, end = e.get("start") or {}, e.get("end") or {}
+    all_day = "date" in start and "dateTime" not in start
+    if all_day:
+        s_ms, e_ms = date_ms(start["date"]), date_ms(end.get("date") or start["date"])
+    elif "dateTime" in start:
+        s_ms = ms(parse_rfc3339(start["dateTime"]))
+        e_ms = ms(parse_rfc3339(end["dateTime"])) if end.get("dateTime") else s_ms
+    else:
+        return None
+    owner = lock_owner(e)
+    writable = bool(cal.get("writable"))
+    readonly = (not writable) or bool(owner)
+    notes = strip_html(e.get("description") or "")
+    meet = e.get("hangoutLink") or ""
+    for ep in (e.get("conferenceData") or {}).get("entryPoints") or []:
+        if not meet and ep.get("entryPointType") == "video":
+            meet = ep.get("uri") or ""
+    meet = meet or find_meeting_url(e.get("location") or "", notes)
+    return {
+        "id": e["id"],
+        "calendarId": cal["id"],
+        "calendarName": cal.get("name", ""),
+        "color": EVENT_COLORS.get(str(e.get("colorId") or ""), cal.get("color") or "#7986cb"),
+        "title": e.get("summary") or "(No title)",
+        "allDay": all_day,
+        "start": s_ms,
+        "end": e_ms,
+        "startDate": start.get("date", ""),
+        "endDate": end.get("date", ""),
+        "timeZone": start.get("timeZone") or "",
+        "location": e.get("location") or "",
+        "notes": notes,
+        "htmlLink": e.get("htmlLink") or "",
+        "meetUrl": meet,
+        "seriesId": e.get("recurringEventId") or "",
+        "originalStart": _orig_ms(e.get("originalStartTime")),
+        "readonly": readonly,
+        "lockOwner": owner if writable else (cal.get("name") or "read-only calendar"),
+        "responseStatus": next((a.get("responseStatus", "") for a in e.get("attendees") or [] if a.get("self")), ""),
+    }
+
+
+def _orig_ms(o) -> int:
+    if not o:
+        return 0
+    if o.get("dateTime"):
+        return ms(parse_rfc3339(o["dateTime"]))
+    if o.get("date"):
+        return date_ms(o["date"])
+    return 0
+
+
+def calendars(g: Google) -> list[dict]:
+    out, token = [], None
+    for _ in range(MAX_PAGES):
+        params = {"maxResults": 250}
+        if token:
+            params["pageToken"] = token
+        page = g.call("GET", f"{CAL}/users/me/calendarList", params=params)
+        for c in page.get("items") or []:
+            if c.get("deleted") or c.get("hidden"):
+                continue
+            out.append({
+                "id": c["id"],
+                "name": c.get("summaryOverride") or c.get("summary") or c["id"],
+                "color": c.get("backgroundColor") or "#7986cb",
+                "writable": c.get("accessRole") in ("writer", "owner"),
+                "primary": bool(c.get("primary")),
+                "selected": bool(c.get("selected")) or bool(c.get("primary")),
+                "timeZone": c.get("timeZone") or "",
+            })
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    out.sort(key=lambda c: (not c["primary"], c["name"].lower()))
+    return out
+
+
+def events_for(g: Google, cal: dict, t0: int, t1: int) -> list[dict]:
+    out, token = [], None
+    for _ in range(MAX_PAGES):
+        params = {"timeMin": iso_local(t0), "timeMax": iso_local(t1), "singleEvents": "true",
+                  "orderBy": "startTime", "maxResults": 250}
+        if token:
+            params["pageToken"] = token
+        page = g.call("GET", f"{CAL}/calendars/{q(cal['id'])}/events", params=params)
+        for e in page.get("items") or []:
+            n = normalize_event(e, cal)
+            if n:
+                out.append(n)
+        token = page.get("nextPageToken")
+        if not token:
+            break
+    return out
+
+
+def q(s: str) -> str:
+    return urllib.parse.quote(s, safe="")
+
+
+def fetch_calendar(g: Google, t0: int, t1: int, pool) -> tuple[list[dict], list[dict]]:
+    cals = calendars(g)
+    shown = [c for c in cals if c["selected"]]
+    events: list[dict] = []
+    for chunk in pool.map(lambda c: events_for(g, c, t0, t1), shown):
+        events.extend(chunk)
+    events.sort(key=lambda e: (not e["allDay"], e["start"], e["end"], e["title"].lower()))
+    return events, cals
+
+
+def _time_value(all_day: bool, at_ms: int | None, date: str | None, tz: str, prev_all_day: bool | None) -> dict:
+    v: dict = {}
+    if all_day:
+        v["date"] = date
+        if prev_all_day is False:
+            v["dateTime"] = None
+            v["timeZone"] = None
+    else:
+        v["dateTime"] = iso_local(at_ms)
+        if tz:
+            v["timeZone"] = tz
+        if prev_all_day is True:
+            v["date"] = None
+    return v
+
+
+def event_body(ev: dict, prev: dict | None) -> dict:
+    """Google body for a saved form or drag. ev: title, allDay, start/end (ms) or
+    startDate/endDate (end exclusive), location, notes, timeZone."""
+    all_day = bool(ev.get("allDay"))
+    prev_all_day = None if prev is None else bool(prev.get("allDay"))
+    tz = ev.get("timeZone") or ""
+    if all_day:
+        sd = ev.get("startDate") or dt.date.fromtimestamp(ev["start"] / 1000).isoformat()
+        ed = ev.get("endDate") or (dt.date.fromisoformat(sd) + dt.timedelta(days=1)).isoformat()
+        if ed <= sd:
+            ed = (dt.date.fromisoformat(sd) + dt.timedelta(days=1)).isoformat()
+        start = _time_value(True, None, sd, tz, prev_all_day)
+        end = _time_value(True, None, ed, tz, prev_all_day)
+    else:
+        s, e = int(ev["start"]), int(ev["end"])
+        if e <= s:
+            e = s + 15 * 60 * 1000
+        start = _time_value(False, s, None, tz, prev_all_day)
+        end = _time_value(False, e, None, tz, prev_all_day)
+    body = {"summary": (ev.get("title") or "").strip() or "(No title)", "start": start, "end": end}
+    if "location" in ev:
+        body["location"] = ev.get("location") or ""
+    if ev.get("notes") or (prev is not None and (prev.get("notes") or "") != (ev.get("notes") or "")):
+        body["description"] = (ev.get("notes") or "").strip()
+    return body
+
+
+def _shift(value: dict, delta_ms: int, duration_ms: int | None, base: dict | None) -> dict:
+    """Shift a Google start/end value by delta; all-day values move by whole days."""
+    if "date" in value and value.get("date"):
+        d = dt.date.fromisoformat(value["date"]) + dt.timedelta(days=round(delta_ms / 86400000))
+        return {"date": d.isoformat()}
+    t = parse_rfc3339(value["dateTime"]) + dt.timedelta(milliseconds=delta_ms)
+    if duration_ms is not None and base is not None:
+        t = parse_rfc3339(base["dateTime"]) + dt.timedelta(milliseconds=duration_ms)
+    out = {"dateTime": t.isoformat(timespec="seconds")}
+    if value.get("timeZone"):
+        out["timeZone"] = value["timeZone"]
+    return out
+
+
+def series_body(master: dict, ev: dict, prev: dict) -> dict:
+    """Apply an occurrence edit to its whole series: text fields are copied, and
+    the series start moves by the same amount the occurrence moved."""
+    body: dict = {"summary": (ev.get("title") or "").strip() or "(No title)"}
+    if "location" in ev:
+        body["location"] = ev.get("location") or ""
+    if (prev.get("notes") or "") != (ev.get("notes") or ""):
+        body["description"] = (ev.get("notes") or "").strip()
+    if bool(ev.get("allDay")) != bool(prev.get("allDay")):
+        raise GlanceError("switching a whole series between all-day and timed is not supported; change one event or edit it in Google Calendar", "unsupported")
+    delta = int(ev["start"]) - int(prev["start"])
+    duration = int(ev["end"]) - int(ev["start"])
+    if delta or duration != int(prev["end"]) - int(prev["start"]):
+        start = _shift(master["start"], delta, None, None)
+        if "date" in master["start"]:
+            days = max(1, round(duration / 86400000))
+            end = {"date": (dt.date.fromisoformat(start["date"]) + dt.timedelta(days=days)).isoformat()}
+        else:
+            end = _shift(master["end"], 0, duration, start)
+        body["start"], body["end"] = start, end
+    return body
+
+
+# ---------------------------------------------------------------- gmail --
+
+def display_name(sender: str) -> tuple[str, str]:
+    m = re.match(r'\s*"?([^"<]*?)"?\s*<([^>]+)>', sender or "")
+    if m:
+        name, email = m.group(1).strip(), m.group(2).strip()
+        return (name or email), email
+    s = (sender or "").strip()
+    return s, s
+
+
+def mail_link(thread: str, account: str) -> str:
+    who = q(account) if account else "0"
+    return f"https://mail.google.com/mail/u/{who}/#all/{thread}"
+
+
+def _headers(payload: dict) -> dict:
+    return {h["name"].lower(): h["value"] for h in payload.get("headers") or []}
+
+
+def normalize_mail(m: dict, account: str) -> dict:
+    h = _headers(m.get("payload") or {})
+    name, email = display_name(h.get("from", ""))
+    return {
+        "id": m["id"],
+        "threadId": m.get("threadId", m["id"]),
+        "from": name,
+        "fromEmail": email,
+        "subject": h.get("subject") or "(No subject)",
+        "snippet": html.unescape(m.get("snippet") or ""),
+        "date": int(m.get("internalDate") or 0),
+        "unread": "UNREAD" in (m.get("labelIds") or []),
+        "link": mail_link(m.get("threadId", m["id"]), account),
+    }
+
+
+def fetch_mail(g: Google, query: str, limit: int, account: str, pool) -> list[dict]:
+    refs = g.call("GET", f"{GMAIL}/messages", params={"q": query, "maxResults": limit}).get("messages") or []
+
+    def get(ref):
+        return g.call("GET", f"{GMAIL}/messages/{ref['id']}",
+                      params={"format": "metadata", "metadataHeaders": ["From", "Subject", "Date"]})
+
+    mails = [normalize_mail(m, account) for m in pool.map(get, refs)]
+    mails.sort(key=lambda m: -m["date"])
+    return mails
+
+
+def _b64(data: str) -> str:
+    return base64.urlsafe_b64decode(data + "=" * (-len(data) % 4)).decode("utf-8", "replace")
+
+
+def _parts(p: dict, out: list) -> None:
+    body = (p.get("body") or {}).get("data")
+    if body and p.get("mimeType", "").startswith("text/"):
+        out.append((p["mimeType"], _b64(body)))
+    for c in p.get("parts") or []:
+        _parts(c, out)
+
+
+def mail_detail(m: dict, account: str) -> dict:
+    base = normalize_mail(m, account)
+    parts: list = []
+    _parts(m.get("payload") or {}, parts)
+    plain = next((t for mt, t in parts if mt == "text/plain"), None)
+    rich = next((t for mt, t in parts if mt == "text/html"), None)
+    links: list[str] = []
+    if rich:
+        text_from_html, links = html_to_text(rich)
+    if plain and plain.strip():
+        text = plain.strip()
+    elif rich:
+        text = text_from_html
+    else:
+        text = base["snippet"]
+    links += URL_RE.findall(text)
+    seen, uniq = set(), []
+    for link in links:
+        link = link.rstrip(".,;")
+        if link not in seen and not link.lower().startswith(("http://unsubscribe", "mailto:")):
+            seen.add(link)
+            uniq.append(link)
+    h = _headers(m.get("payload") or {})
+    base.update({"body": text[:20000], "links": uniq[:20], "to": h.get("to", ""), "dateHeader": h.get("date", "")})
+    return base
+
+
+# -------------------------------------------------------------- todoist --
+
+class Todoist:
+    def __init__(self):
+        self._token = None
+
+    def token(self) -> str | None:
+        if self._token is None:
+            self._token = secret_lookup("todoist") or ""
+        return self._token or None
+
+    def call(self, method: str, path: str, **kw):
+        tok = self.token()
+        if not tok:
+            raise GlanceError("Todoist token missing (run `glance setup`)", "config")
+        return request(method, f"{TODOIST}{path}", token=tok, service="Todoist", **kw)
+
+
+def ui_priority(api: int) -> int:
+    """Todoist stores P1 as 4; the panel shows 1 as the highest."""
+    return 5 - min(4, max(1, int(api or 1)))
+
+
+def api_priority(ui: int) -> int:
+    return 5 - min(4, max(1, int(ui or 4)))
+
+
+def split_priority(title: str) -> tuple[str, int]:
+    """Pull a `p1`..`p4` token out of a new task title (case-insensitive)."""
+    priority, words = 4, []
+    for w in title.split():
+        if re.fullmatch(r"[pP][1-4]", w):
+            priority = int(w[1])
+        else:
+            words.append(w)
+    return " ".join(words), priority
+
+
+def task_link(task_id: str) -> str:
+    return f"https://app.todoist.com/app/task/{q(task_id)}"
+
+
+def normalize_task(t: dict, done: bool) -> dict | None:
+    due = (t.get("due") or {}).get("date") or ""
+    day = due[:10]
+    if done:
+        at = t.get("completed_at") or ""
+        if at:
+            day = parse_rfc3339(at).astimezone().date().isoformat()
+    if not day:
+        return None
+    return {
+        "id": str(t["id"]),
+        "title": t.get("content") or "",
+        "priority": ui_priority(t.get("priority", 1)),
+        "day": day,
+        "due": due,
+        "recurring": bool((t.get("due") or {}).get("is_recurring")),
+        "done": done,
+        "link": task_link(str(t["id"])),
+    }
+
+
+def _pages(td: Todoist, path: str, params: dict):
+    cursor = None
+    for _ in range(MAX_PAGES):
+        p = dict(params, limit=200)
+        if cursor:
+            p["cursor"] = cursor
+        page = td.call("GET", path, params=p)
+        yield from page.get("results") or page.get("items") or []
+        cursor = page.get("next_cursor")
+        if not cursor:
+            break
+
+
+def fetch_tasks(td: Todoist, start: dt.date, end: dt.date) -> list[dict]:
+    out = []
+    for t in _pages(td, "/tasks", {}):
+        if t.get("checked"):
+            continue
+        n = normalize_task(t, False)
+        if n:
+            out.append(n)
+    since = dt.datetime.combine(start, dt.time()).astimezone().astimezone(dt.timezone.utc)
+    until = dt.datetime.combine(end, dt.time()).astimezone().astimezone(dt.timezone.utc)
+    for t in _pages(td, "/tasks/completed/by_completion_date",
+                    {"since": since.strftime("%Y-%m-%dT%H:%M:%SZ"), "until": until.strftime("%Y-%m-%dT%H:%M:%SZ")}):
+        n = normalize_task(t, True)
+        if n:
+            out.append(n)
+    out.sort(key=lambda t: (t["day"], t["done"], t["priority"], t["title"].lower()))
+    return out
+
+
+# ----------------------------------------------------------------- mock --
+
+def mock_snapshot(start: dt.date, days: int) -> dict:
+    today = dt.date.today()
+    monday = today - dt.timedelta(days=today.weekday())
+
+    def at(day_offset: int, h: int, m: int = 0) -> int:
+        d = monday + dt.timedelta(days=day_offset)
+        return ms(dt.datetime(d.year, d.month, d.day, h, m).astimezone())
+
+    cal = [
+        {"id": "primary", "name": "Personal", "color": "#039be5", "writable": True, "primary": True, "selected": True, "timeZone": ""},
+        {"id": "work", "name": "Work", "color": "#33b679", "writable": True, "primary": False, "selected": True, "timeZone": ""},
+        {"id": "holidays", "name": "Holidays", "color": "#e67c73", "writable": False, "primary": False, "selected": True, "timeZone": ""},
+    ]
+    names = {c["id"]: c for c in cal}
+
+    def ev(i, cal_id, title, s, e, **kw):
+        base = {"id": f"mock-{i}", "calendarId": cal_id, "calendarName": names[cal_id]["name"],
+                "color": names[cal_id]["color"], "title": title, "allDay": False, "start": s, "end": e,
+                "startDate": "", "endDate": "", "timeZone": "", "location": "", "notes": "",
+                "htmlLink": "https://calendar.google.com/", "meetUrl": "", "seriesId": "",
+                "originalStart": 0, "readonly": not names[cal_id]["writable"],
+                "lockOwner": "" if names[cal_id]["writable"] else names[cal_id]["name"], "responseStatus": ""}
+        base.update(kw)
+        return base
+
+    events = []
+    for d in range(5):
+        events.append(ev(f"standup-{d}", "work", "Team standup", at(d, 9, 30), at(d, 9, 45),
+                         seriesId="mock-standup", originalStart=at(d, 9, 30),
+                         meetUrl="https://meet.google.com/abc-defg-hij"))
+    events += [
+        ev(1, "work", "Design review", at(0, 11), at(0, 12), location="Room 4"),
+        ev(2, "work", "1:1 with Priya", at(1, 14), at(1, 14, 30)),
+        ev(3, "primary", "Dentist", at(2, 16), at(2, 17), location="Smile Clinic, MG Road",
+           notes="Bring the insurance card."),
+        ev(4, "work", "Quarterly planning", at(3, 10), at(3, 12, 30)),
+        ev(5, "work", "Vendor call", at(3, 11), at(3, 12), readonly=True, lockOwner="Arun Kumar"),
+        ev(6, "primary", "Gym", at(today.weekday(), 18), at(today.weekday(), 19)),
+        ev(7, "primary", "Lunch with Sam", at(today.weekday(), 13), at(today.weekday(), 14)),
+        ev(8, "holidays", "Company offsite", date_ms((monday + dt.timedelta(days=4)).isoformat()),
+           date_ms((monday + dt.timedelta(days=5)).isoformat()), allDay=True,
+           startDate=(monday + dt.timedelta(days=4)).isoformat(), endDate=(monday + dt.timedelta(days=5)).isoformat()),
+    ]
+    events.sort(key=lambda e: (not e["allDay"], e["start"], e["end"]))
+    t = today.isoformat()
+    tasks = [
+        {"id": "t1", "title": "Send the invoice", "priority": 1, "day": t, "due": t, "recurring": False, "done": False, "link": "https://app.todoist.com/"},
+        {"id": "t2", "title": "Review pull requests", "priority": 2, "day": t, "due": t, "recurring": True, "done": False, "link": "https://app.todoist.com/"},
+        {"id": "t3", "title": "Book flights", "priority": 4, "day": t, "due": t, "recurring": False, "done": True, "link": "https://app.todoist.com/"},
+        {"id": "t4", "title": "Renew passport", "priority": 3, "day": (today - dt.timedelta(days=2)).isoformat(), "due": "", "recurring": False, "done": False, "link": "https://app.todoist.com/"},
+        {"id": "t5", "title": "Water the plants", "priority": 4, "day": (today + dt.timedelta(days=1)).isoformat(), "due": "", "recurring": False, "done": False, "link": "https://app.todoist.com/"},
+    ]
+    now = int(time.time() * 1000)
+    mail = [
+        {"id": "m1", "threadId": "m1", "from": "Priya Nair", "fromEmail": "priya@example.com", "subject": "Draft for Thursday",
+         "snippet": "Could you take a look at the draft before our sync?", "date": now - 3600_000, "unread": True, "link": "https://mail.google.com/"},
+        {"id": "m2", "threadId": "m2", "from": "Landlord", "fromEmail": "rent@example.com", "subject": "Lease renewal",
+         "snippet": "The new lease is attached. Please sign and return it by Friday.", "date": now - 86400_000, "unread": False, "link": "https://mail.google.com/"},
+        {"id": "m3", "threadId": "m3", "from": "Sam", "fromEmail": "sam@example.com", "subject": "Lunch?",
+         "snippet": "Free on Tuesday?", "date": now - 2 * 86400_000, "unread": True, "link": "https://mail.google.com/"},
+    ]
+    return {"events": events, "calendars": cal, "tasks": tasks, "mail": mail, "account": "sample@example.com"}
+
+
+# ------------------------------------------------------ backups and log --
+
+def append_log(op: str, args: dict, ok: bool, error: str = "") -> None:
+    rec = {"time": dt.datetime.now().astimezone().isoformat(timespec="seconds"), "op": op, "ok": ok, "args": args}
+    if error:
+        rec["error"] = error
+    path = os.path.join(_private_dir(state_dir()), "writes.log")
+    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_APPEND, 0o600)
+    with os.fdopen(fd, "a") as f:
+        f.write(json.dumps(rec) + "\n")
+
+
+def ensure_backup(session: str, week: str, g: Google | None) -> str:
+    """Save the visible week once per panel session, before its first write."""
+    if not session or g is None or not g.connected():
+        return ""
+    marker = os.path.join(runtime_dir(), f"backup-{re.sub(r'[^A-Za-z0-9_-]', '', session)}")
+    if os.path.exists(marker):
+        return ""
+    start = dt.date.fromisoformat(week) if week else dt.date.today() - dt.timedelta(days=dt.date.today().weekday())
+    t0 = ms(dt.datetime.combine(start, dt.time()).astimezone())
+    t1 = ms(dt.datetime.combine(start + dt.timedelta(days=7), dt.time()).astimezone())
+    with concurrent.futures.ThreadPoolExecutor(8) as pool:
+        events, cals = fetch_calendar(g, t0, t1, pool)
+    stamp = dt.datetime.now().strftime("%Y%m%d-%H%M%S")
+    path = os.path.join(_private_dir(os.path.join(state_dir(), "backups")), f"week-{start.isoformat()}-{stamp}.json")
+    write_private(path, json.dumps({"weekStart": start.isoformat(), "savedAt": stamp,
+                                    "calendars": cals, "events": events}, indent=1))
+    write_private(marker, path)
+    return path
+
+
+# ------------------------------------------------------------- commands --
+
+def is_mock(cfg: dict) -> bool:
+    if os.environ.get("GLANCE_MOCK") == "1":
+        return True
+    return not (cfg.get("google_client_id") or secret_lookup("todoist"))
+
+
+def cmd_status(args, cfg):
+    g = Google(cfg)
+    return {"configured": {"google": g.configured, "todoist": secret_lookup("todoist") is not None},
+            "connected": {"google": g.connected()}, "mock": is_mock(cfg),
+            "config": config_path(), "state": state_dir()}
+
+
+def cmd_sync(args, cfg):
+    start = dt.date.fromisoformat(args.start) if args.start else dt.date.today()
+    days = max(1, min(42, args.days))
+    end = start + dt.timedelta(days=days)
+    snap = {"ok": True, "start": start.isoformat(), "days": days, "fetchedAt": int(time.time() * 1000),
+            "errors": {}, "mock": False, "events": [], "calendars": [], "tasks": [], "mail": [], "account": ""}
+    if is_mock(cfg):
+        snap.update(mock_snapshot(start, days))
+        snap["mock"] = True
+    else:
+        g, td = Google(cfg), Todoist()
+        t0 = ms(dt.datetime.combine(start, dt.time()).astimezone())
+        t1 = ms(dt.datetime.combine(end, dt.time()).astimezone())
+        snap["configured"] = {"google": g.configured, "todoist": td.token() is not None}
+        with concurrent.futures.ThreadPoolExecutor(8) as pool:
+            jobs = {}
+            if g.connected():
+                jobs["calendar"] = pool.submit(fetch_calendar, g, t0, t1, pool)
+                jobs["account"] = pool.submit(lambda: g.call("GET", f"{GMAIL}/profile").get("emailAddress", ""))
+            elif g.configured:
+                snap["errors"]["google"] = "Google is not connected"
+            if td.token():
+                jobs["tasks"] = pool.submit(fetch_tasks, td, start - dt.timedelta(days=1), end)
+            for key in ("calendar", "account", "tasks"):
+                if key not in jobs:
+                    continue
+                try:
+                    res = jobs[key].result()
+                except GlanceError as e:
+                    snap["errors"]["todoist" if key == "tasks" else "google"] = str(e)
+                    if e.code == "auth":
+                        snap["errors"]["authExpired"] = True
+                    continue
+                if key == "calendar":
+                    snap["events"], snap["calendars"] = res
+                elif key == "account":
+                    snap["account"] = res
+                else:
+                    snap["tasks"] = res
+            if g.connected() and "google" not in snap["errors"]:
+                try:
+                    snap["mail"] = fetch_mail(g, cfg.get("mail_query") or DEFAULT_MAIL_QUERY,
+                                              int(cfg.get("mail_max") or DEFAULT_MAIL_MAX), snap["account"], pool)
+                except GlanceError as e:
+                    snap["errors"]["mail"] = str(e)
+    if args.cache:
+        write_private(os.path.join(runtime_dir(), "cache.json"), json.dumps(snap))
+    return snap
+
+
+def _event_arg(text: str) -> dict:
+    try:
+        v = json.loads(text)
+    except ValueError:
+        raise GlanceError("bad event JSON", "usage") from None
+    if not isinstance(v, dict):
+        raise GlanceError("bad event JSON", "usage")
+    return v
+
+
+def write_op(name: str):
+    """Wrap a write: backup before the session's first write, then log it."""
+
+    def deco(fn):
+        def run(args, cfg):
+            logged = {k: v for k, v in vars(args).items() if k not in ("func", "session", "week") and v is not None}
+            if is_mock(cfg):
+                result = fn(args, cfg, None)
+                append_log(name, dict(logged, mock=True), True)
+                return result
+            g = Google(cfg)
+            try:
+                if name.startswith(("event", "mail")):
+                    ensure_backup(args.session or "", args.week or "", g)
+                result = fn(args, cfg, g)
+            except GlanceError as e:
+                append_log(name, logged, False, str(e))
+                raise
+            append_log(name, logged, True)
+            return result
+        return run
+    return deco
+
+
+def _mock_event(ev: dict, new_id: str | None = None) -> dict:
+    out = dict(ev)
+    out.setdefault("color", "#039be5")
+    out["id"] = new_id or ev.get("id") or f"mock-new-{secrets.token_hex(4)}"
+    return out
+
+
+@write_op("event-save")
+def cmd_event_save(args, cfg, g):
+    ev = _event_arg(args.json)
+    prev = ev.pop("prev", None)
+    scope = ev.pop("scope", "this")
+    if g is None:
+        return {"event": _mock_event(ev)}
+    cal_id = ev.get("calendarId") or "primary"
+    if not ev.get("id"):
+        created = g.call("POST", f"{CAL}/calendars/{q(cal_id)}/events", body=event_body(ev, None))
+        return {"event": normalize_event(created, _cal_info(g, cal_id))}
+    from_cal = (prev or {}).get("calendarId") or cal_id
+    if scope == "series" and ev.get("seriesId"):
+        if prev is None:
+            raise GlanceError("series edit needs the previous event", "usage")
+        master = g.call("GET", f"{CAL}/calendars/{q(from_cal)}/events/{q(ev['seriesId'])}")
+        body = series_body(master, ev, prev)
+        g.call("PATCH", f"{CAL}/calendars/{q(from_cal)}/events/{q(ev['seriesId'])}", body=body)
+        if from_cal != cal_id:
+            g.call("POST", f"{CAL}/calendars/{q(from_cal)}/events/{q(ev['seriesId'])}/move", params={"destination": cal_id})
+        return {"event": None, "series": ev["seriesId"]}
+    event_id = ev["id"]
+    if from_cal != cal_id:
+        g.call("POST", f"{CAL}/calendars/{q(from_cal)}/events/{q(event_id)}/move", params={"destination": cal_id})
+    saved = g.call("PATCH", f"{CAL}/calendars/{q(cal_id)}/events/{q(event_id)}", body=event_body(ev, prev))
+    return {"event": normalize_event(saved, _cal_info(g, cal_id))}
+
+
+def _cal_info(g: Google, cal_id: str) -> dict:
+    for c in calendars(g):
+        if c["id"] == cal_id or (cal_id == "primary" and c["primary"]):
+            return c
+    return {"id": cal_id, "name": "", "color": "#7986cb", "writable": True}
+
+
+@write_op("event-delete")
+def cmd_event_delete(args, cfg, g):
+    target = args.series if args.scope == "series" and args.series else args.id
+    if g is None:
+        return {"deleted": {"id": target, "calendarId": args.calendar}}
+    raw = g.call("GET", f"{CAL}/calendars/{q(args.calendar)}/events/{q(target)}")
+    g.call("DELETE", f"{CAL}/calendars/{q(args.calendar)}/events/{q(target)}", params={"sendUpdates": "none"})
+    return {"deleted": {"id": target, "calendarId": args.calendar, "raw": raw}}
+
+
+RESTORE_KEYS = ("summary", "description", "location", "start", "end", "recurrence", "colorId",
+                "transparency", "visibility", "reminders", "attendees", "conferenceData")
+
+
+@write_op("event-restore")
+def cmd_event_restore(args, cfg, g):
+    """Undo a delete: insert the deleted resource again (it gets a new id)."""
+    raw = _event_arg(args.json)
+    cal_id = args.calendar
+    if g is None:
+        return {"event": None}
+    body = {k: raw[k] for k in RESTORE_KEYS if k in raw}
+    created = g.call("POST", f"{CAL}/calendars/{q(cal_id)}/events", body=body,
+                     params={"sendUpdates": "none", "conferenceDataVersion": 1})
+    return {"event": normalize_event(created, _cal_info(g, cal_id))}
+
+
+@write_op("mail-archive")
+def cmd_mail_archive(args, cfg, g):
+    if g is not None:
+        g.call("POST", f"{GMAIL}/messages/{q(args.id)}/modify", body={"removeLabelIds": ["INBOX"]})
+    return {"id": args.id}
+
+
+@write_op("mail-unarchive")
+def cmd_mail_unarchive(args, cfg, g):
+    if g is not None:
+        g.call("POST", f"{GMAIL}/messages/{q(args.id)}/modify", body={"addLabelIds": ["INBOX"]})
+    return {"id": args.id}
+
+
+def cmd_mail_body(args, cfg):
+    if is_mock(cfg):
+        return {"mail": {"id": args.id, "body": "Hi,\n\nThis is sample mail. Connect Google to see your inbox.\n\nhttps://example.com/draft\n\nThanks!",
+                         "links": ["https://example.com/draft"], "to": "you@example.com", "dateHeader": ""}}
+    g = Google(cfg)
+    m = g.call("GET", f"{GMAIL}/messages/{q(args.id)}", params={"format": "full"})
+    return {"mail": mail_detail(m, args.account or "")}
+
+
+@write_op("task-add")
+def cmd_task_add(args, cfg, _g):
+    title, priority = split_priority(args.text)
+    if not title:
+        raise GlanceError("a task needs a name", "usage")
+    day = args.date or dt.date.today().isoformat()
+    if is_mock(cfg):
+        return {"task": {"id": f"t-{secrets.token_hex(4)}", "title": title, "priority": priority, "day": day,
+                         "due": day, "recurring": False, "done": False, "link": "https://app.todoist.com/"}}
+    t = Todoist().call("POST", "/tasks", body={"content": title, "due_date": day, "priority": api_priority(priority)})
+    return {"task": normalize_task(t, False)}
+
+
+@write_op("task-close")
+def cmd_task_close(args, cfg, _g):
+    if not is_mock(cfg):
+        Todoist().call("POST", f"/tasks/{q(args.id)}/close")
+    return {"id": args.id}
+
+
+@write_op("task-reopen")
+def cmd_task_reopen(args, cfg, _g):
+    if not is_mock(cfg):
+        Todoist().call("POST", f"/tasks/{q(args.id)}/reopen")
+    return {"id": args.id}
+
+
+def cmd_connect(args, cfg):
+    return connect_google(cfg, open_browser=not args.no_browser)
+
+
+def cmd_disconnect(args, cfg):
+    secret_clear("google-refresh")
+    try:
+        os.remove(os.path.join(runtime_dir(), "token.json"))
+    except OSError:
+        pass
+    return {}
+
+
+def cmd_setup(args, cfg):
+    """Interactive: Google OAuth client, Todoist token, then Google sign-in."""
+    if not sys.stdin.isatty():
+        raise GlanceError("run `glance setup` in a terminal", "usage")
+    print("Glance setup. Press Enter to keep a current value.\n", file=sys.stderr)
+    print("Google: create an OAuth client of type 'Desktop app' at\n"
+          "  https://console.cloud.google.com/apis/credentials\n"
+          "with the Google Calendar API and Gmail API enabled, and add yourself as a test user.\n", file=sys.stderr)
+    cid = input(f"Google client id [{cfg.get('google_client_id', '') or 'none'}]: ").strip()
+    if cid:
+        cfg["google_client_id"] = cid
+    secret = getpass.getpass("Google client secret [keep]: ").strip()
+    if secret:
+        cfg["google_client_secret"] = secret
+    cfg.setdefault("mail_query", DEFAULT_MAIL_QUERY)
+    cfg.setdefault("mail_max", DEFAULT_MAIL_MAX)
+    write_private(config_path(), json.dumps(cfg, indent=2) + "\n")
+    print("\nTodoist: Settings > Integrations > Developer > API token.", file=sys.stderr)
+    tok = getpass.getpass("Todoist API token [keep]: ").strip()
+    if tok:
+        secret_store("todoist", tok, "Glance Todoist token")
+    result = {"config": config_path()}
+    if cfg.get("google_client_id") and input("\nConnect Google now? [Y/n] ").strip().lower() in ("", "y", "yes"):
+        result.update(connect_google(cfg))
+    return result
+
+
+def build_parser() -> argparse.ArgumentParser:
+    p = argparse.ArgumentParser(prog="glance", description=__doc__.split("\n\n")[0])
+    sub = p.add_subparsers(dest="cmd", required=True)
+
+    def writer(name, fn):
+        s = sub.add_parser(name)
+        s.add_argument("--session", help="panel session id; the first write in a session backs up the week")
+        s.add_argument("--week", help="first day (YYYY-MM-DD) of the week to back up")
+        s.set_defaults(func=fn)
+        return s
+
+    sub.add_parser("status").set_defaults(func=cmd_status)
+    sub.add_parser("setup").set_defaults(func=cmd_setup)
+    s = sub.add_parser("connect")
+    s.add_argument("--no-browser", action="store_true")
+    s.set_defaults(func=cmd_connect)
+    sub.add_parser("disconnect").set_defaults(func=cmd_disconnect)
+    s = sub.add_parser("sync")
+    s.add_argument("--start", help="first day, YYYY-MM-DD (default today)")
+    s.add_argument("--days", type=int, default=7)
+    s.add_argument("--cache", action="store_true", help=f"also write {runtime_dir()}/cache.json")
+    s.set_defaults(func=cmd_sync)
+    s = sub.add_parser("mail-body")
+    s.add_argument("id")
+    s.add_argument("--account", default="")
+    s.set_defaults(func=cmd_mail_body)
+    writer("mail-archive", cmd_mail_archive).add_argument("id")
+    writer("mail-unarchive", cmd_mail_unarchive).add_argument("id")
+    s = writer("task-add", cmd_task_add)
+    s.add_argument("text")
+    s.add_argument("--date")
+    writer("task-close", cmd_task_close).add_argument("id")
+    writer("task-reopen", cmd_task_reopen).add_argument("id")
+    writer("event-save", cmd_event_save).add_argument("json")
+    s = writer("event-delete", cmd_event_delete)
+    s.add_argument("--calendar", required=True)
+    s.add_argument("--id", required=True)
+    s.add_argument("--scope", choices=["this", "series"], default="this")
+    s.add_argument("--series")
+    s = writer("event-restore", cmd_event_restore)
+    s.add_argument("--calendar", required=True)
+    s.add_argument("json")
+    return p
+
+
+def main(argv=None) -> int:
+    args = build_parser().parse_args(argv)
+    try:
+        result = args.func(args, load_config())
+        out = {"ok": True}
+        out.update(result or {})
+    except GlanceError as e:
+        out = {"ok": False, "error": str(e), "code": e.code}
+    except Exception as e:  # noqa: BLE001 - the panel must always get JSON
+        out = {"ok": False, "error": f"{type(e).__name__}: {e}", "code": "other"}
+    print(json.dumps(out))
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

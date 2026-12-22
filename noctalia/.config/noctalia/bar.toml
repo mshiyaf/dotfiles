@@ -5,6 +5,7 @@ center = [
   "clipboard",
   "mshiyaf/sudo-watch:indicator",
   "clock",
+  "mshiyaf/glance:next",
   "mshiyaf/elsewhen:clock",
   "media",
 ]

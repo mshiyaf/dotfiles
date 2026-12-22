@@ -36,7 +36,7 @@ EXPECTED_REPO=$HOME/dev/github.com/mshiyaf/dotfiles
 # DEFAULT_PACKAGES is desktop-independent and goes on every machine.
 PROFILES=(niri hyprland omarchy i3 none)
 declare -A PROFILE_PKGS=(
-  [niri]="niri noctalia voxtype"
+  [niri]="niri noctalia voxtype glance"
   [hyprland]="hypr waybar swaync rofi wlogout wallust swappy Kvantum qt5ct qt6ct"
   [omarchy]="omarchy"
   [i3]="i3 i3status picom rofi"

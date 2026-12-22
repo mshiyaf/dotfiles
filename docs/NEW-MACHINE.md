@@ -45,7 +45,7 @@ Bootstrap handles that by backing the file up first.
 
    | Profile | Desktop packages added |
    |---|---|
-   | `niri` | niri, noctalia, voxtype |
+   | `niri` | niri, noctalia, voxtype, glance |
    | `hyprland` | hypr, waybar, swaync, rofi, wlogout, wallust, swappy, Kvantum, qt5ct, qt6ct |
    | `omarchy` | omarchy (overrides only; never `hypr` on top of Omarchy) |
    | `i3` | i3, i3status, picom, rofi |
@@ -82,6 +82,8 @@ TARGET=/tmp/test ./bootstrap.sh     # link into another directory (testing)
 - **Dictation (niri profile):** `voxtype setup model` (pick small.en), `voxtype setup systemd`, `systemctl --user enable --now voxtype`.
   Run these after stowing, so Voxtype finds the tracked config.
   `gpu_device = 0` is the G14's integrated GPU; check the index on other hardware with `voxtype setup gpu`.
+- **Glance (niri profile):** run `glance setup` for the Google OAuth client and the Todoist token, then sign in to Google.
+  Until then the panel shows sample data; see `glance/README.md`.
 - **Apps outside pacman** (Hype, Disktree, AppImages, .deb apps): run `check-app-updates`, then `update-apps`.
 - **Pin Hype and Disktree:** add `IgnorePkg = hype disktree-bin` to `/etc/pacman.conf`.
 - **Mic level:** the 28% input volume is tuned for the G14 and stored by PipeWire, not in the repo.

@@ -1,0 +1,6 @@
+{
+  "settings.show_next.label": "Show the next meeting",
+  "settings.show_next.description": "Show the current or next event's title and time next to the icon.",
+  "settings.lookahead_minutes.label": "Look ahead (minutes)",
+  "settings.lookahead_minutes.description": "Name the next event only when it starts within this many minutes."
+}

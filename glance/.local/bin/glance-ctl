@@ -1,0 +1,20 @@
+#!/usr/bin/env bash
+# glance-ctl [toggle|open|close|week|toggleWeek|refresh|start]
+# Drives the Glance Quickshell panel, starting it first when it isn't running.
+# Used by the Noctalia bar widget (mshiyaf/glance) and niri keybinds.
+set -u
+fn=${1:-toggle}
+running() { qs -c glance ipc show >/dev/null 2>&1; }
+
+if ! running; then
+  qs -c glance -d >/dev/null 2>&1
+  for _ in $(seq 50); do running && break; sleep 0.1; done
+  running || { echo "glance-ctl: Quickshell did not start (see: qs log -c glance)" >&2; exit 1; }
+  case $fn in
+    toggle) fn=open ;;
+    toggleWeek) fn=week ;;
+    close) exit 0 ;;
+  esac
+fi
+[ "$fn" = start ] && exit 0
+exec qs -c glance ipc call glance "$fn"

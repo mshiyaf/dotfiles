@@ -1,0 +1,41 @@
+# Glance: a bar button for the Glance panel (Quickshell, ~/.config/quickshell/glance),
+# modelled on the Windows app mingolladaniele/glance.
+#
+# The panel itself runs as its own Quickshell process because Noctalia's
+# declarative UI has no free pointer dragging, which the week view needs. This
+# widget only shows what is next and toggles the panel. It reads the snapshot
+# the panel's backend keeps in $XDG_RUNTIME_DIR/glance/cache.json (tmpfs) and
+# starts the panel on load when it is not running. Click: day panel.
+# Right-click: week view.
+
+id = "mshiyaf/glance"
+name = "Glance"
+version = "0.1.0"
+plugin_api = 24
+author = "mshiyaf"
+license = "MIT"
+icon = "calendar-event"
+description = "Your next meeting in the bar; click for today's events, tasks and mail."
+tags = ["calendar", "tasks", "mail", "bar"]
+dependencies = ["quickshell", "python3"]
+
+[[widget]]
+id = "next"
+entry = "widget.luau"
+
+  [[widget.setting]]
+  key = "show_next"
+  type = "bool"
+  label_key = "settings.show_next.label"
+  description_key = "settings.show_next.description"
+  default = true
+
+  [[widget.setting]]
+  key = "lookahead_minutes"
+  type = "int"
+  label_key = "settings.lookahead_minutes.label"
+  description_key = "settings.lookahead_minutes.description"
+  default = 120
+  min = 15
+  max = 720
+  step = 15

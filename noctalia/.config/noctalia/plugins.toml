@@ -1,5 +1,5 @@
 [plugins]
-enabled = ["davemhammer/tailscale", "mshiyaf/agents", "mshiyaf/anime-matrix", "mshiyaf/privacy", "mshiyaf/elsewhen", "noctalia/screen_recorder", "mshiyaf/sudo-watch", "mshiyaf/voice-glow"]
+enabled = ["davemhammer/tailscale", "mshiyaf/agents", "mshiyaf/anime-matrix", "mshiyaf/privacy", "mshiyaf/elsewhen", "noctalia/screen_recorder", "mshiyaf/sudo-watch", "mshiyaf/voice-glow", "mshiyaf/glance"]
 
 # Listing any source replaces Noctalia's built-in ones, so name those too.
 [[plugins.source]]
