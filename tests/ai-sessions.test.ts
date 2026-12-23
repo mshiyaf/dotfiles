@@ -608,7 +608,6 @@ describe("ai-sessions memory", () => {
     expect(JSON.parse(result.out).results.map((r: any) => r.sessionId)).toEqual(["big"]);
     expect(search(space, "packed-bulk")).toHaveLength(1);
     const megabytes = Number(fs.readFileSync(report, "utf8")) / 1024;
-    console.log("peak MiB", Math.round(megabytes));
     expect(megabytes).toBeLessThan(350);
   }, 60_000);
 });

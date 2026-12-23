@@ -75,9 +75,13 @@ Matching ignores case.
 Sessions stay where each CLI keeps them and are only read; credential files are never read.
 A `--regex` search is stopped after 10 seconds (`AI_SESSIONS_REGEX_TIMEOUT_MS`).
 `--json` prints `{"results": [...], "stats": {"skipped": [...]}}`.
+A regex search that times out, or in which the engine gives up on a text, exits with status 1 and an `error` field: it is never reported as a plain no-match.
+`lastActivity` is `null` when a transcript has no usable time; such sessions sort last and `--since` leaves them out.
 
-The resume command keeps the login that used the session: `ai-launch <claude|codex> <personal|work> ...` for a shared history,
-and `env CLAUDE_CONFIG_DIR=...` or `env CODEX_HOME=...` when the session is only in that login folder.
+The resume command keeps the login that used the session, through `ai-launch`, which clears inherited tokens.
+Codex has no `default` login in `ai-launch`, so those commands use `env -u ...` to clear the same variables.
+A session that is only in a login folder also resumes through `ai-launch`, which will first ask you to move that folder's history aside so it can be shared.
+The same session id under two logins is listed once per login; `ai-sessions open ... --account <name>` picks one.
 
 A private index under `${XDG_CACHE_HOME:-~/.cache}/ai-sessions/` holds a copy of that text.
 It is updated from file modification times on every run, so the first run takes a while and later ones do not.
