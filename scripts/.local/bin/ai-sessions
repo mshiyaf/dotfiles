@@ -188,10 +188,14 @@ function textBlocks(content: unknown, types: string[]): string[] {
     isRecord(block) && types.includes(block.type) && typeof block.text === "string" ? [block.text] : []);
 }
 
-const timestamp = (value: unknown) => {
+// Milliseconds, or null when there is no usable time (up to the year 9999).
+const timestamp = (value: unknown): number | null => {
   const time = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
-  return Number.isFinite(time) ? time : 0;
+  return time > 0 && time < 253_402_300_800_000 ? time : null;
 };
+
+// The newest of the usable times, 0 when there is none yet.
+const latest = (...times: (number | null)[]) => Math.max(0, ...times.map((time) => time ?? 0));
 
 const folder = (value: unknown) => (typeof value === "string" && path.isAbsolute(value) ? value : null);
 
@@ -245,7 +249,7 @@ const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
         launched = cwd.replace(/[^A-Za-z0-9]/g, "-") === project;
         if (launched || !parsed.cwd) parsed.cwd = cwd;
       }
-      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      parsed.last = latest(parsed.last, timestamp(record.timestamp));
       if (record.isMeta) continue;
       for (const block of textBlocks(record.message?.content, ["text"])) {
         const value = record.type === "user" ? claudeUserText(block) : block;
@@ -269,7 +273,7 @@ const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
         parsed.cwd = folder(payload.cwd);
       }
       if (payload.type !== "message" || (payload.role !== "user" && payload.role !== "assistant")) continue;
-      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      parsed.last = latest(parsed.last, timestamp(record.timestamp));
       for (const block of textBlocks(payload.content, ["input_text", "output_text", "text"])) {
         if (payload.role === "user" && codexInjected.test(block)) continue;
         if (block) parsed.messages.push({ role: payload.role, text: block });
@@ -287,7 +291,7 @@ const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
       }
       const role = record.message?.role;
       if (record.type !== "message" || (role !== "user" && role !== "assistant")) continue;
-      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      parsed.last = latest(parsed.last, timestamp(record.timestamp));
       for (const block of textBlocks(record.message.content, ["text"])) {
         if (block) parsed.messages.push({ role, text: block });
       }
@@ -301,11 +305,11 @@ const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
       id: typeof thread?.id === "string" ? thread.id : "",
       cwd: uriFolder(thread?.env?.initial?.trees?.[0]?.uri),
       messages: [],
-      last: timestamp(thread?.created),
+      last: latest(timestamp(thread?.created)),
     };
     for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
       if (message?.role !== "user" && message?.role !== "assistant") continue;
-      parsed.last = Math.max(parsed.last, timestamp(message.meta?.sentAt), timestamp(message.usage?.timestamp));
+      parsed.last = latest(parsed.last, timestamp(message.meta?.sentAt), timestamp(message.usage?.timestamp));
       for (const block of textBlocks(message.content, ["text"])) {
         if (block) parsed.messages.push({ role: message.role, text: block });
       }
@@ -316,7 +320,7 @@ const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
   agy(text, source) {
     const parsed: Parsed = { id: source.id!, cwd: null, messages: [], last: 0 };
     for (const record of records(text)) {
-      parsed.last = Math.max(parsed.last, timestamp(record.created_at));
+      parsed.last = latest(parsed.last, timestamp(record.created_at));
       if (typeof record.content !== "string") continue;
       if (record.type === "USER_INPUT") {
         const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(record.content);

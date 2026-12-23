@@ -238,6 +238,23 @@ describe("ai-sessions search", () => {
     expect(Date.now() - started).toBeLessThan(15_000);
   }, 90_000);
 
+  test("treats impossible timestamps as unknown", () => {
+    const space = workspace();
+    write(path.join(space.home, ".local/share/amp/threads/T-far.json"), JSON.stringify({
+      id: "T-far", created: 1e20,
+      messages: [{ role: "user", content: [{ type: "text", text: "faraway-marker" }], meta: { sentAt: -5e18 } }],
+    }));
+    write(path.join(space.home, ".pi/agent/sessions/far.jsonl"), lines(
+      { type: "session", id: "far" },
+      { type: "message", timestamp: 9e15, message: { role: "user", content: "faraway-marker" } },
+    ));
+    const results = search(space, "faraway-marker");
+    expect(results).toHaveLength(2);
+    // The file's own time stands in.
+    for (const result of results) expect(Date.now() - Date.parse(result.lastActivity)).toBeLessThan(60_000);
+    expect(run(space, ["search", "faraway-marker"]).code).toBe(0);
+  });
+
   test("keeps terminal escapes out of the text output", () => {
     const space = workspace();
     const result = run(space, ["search", "stripes"]);
