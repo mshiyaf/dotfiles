@@ -103,7 +103,10 @@ guard=${PUSH_GUARD_SH:-${HOME-}/.claude/hooks/push-guard.sh}
 # An allow has to be said: silence is what a damaged guard prints too.
 /usr/bin/jq -es '. == [{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow"}}]' \
 	"$scratch/second" >/dev/null 2>&1 && exit 0
-/usr/bin/jq -es 'length == 1 and .[0].hookSpecificOutput.permissionDecision == "deny"' \
-	"$scratch/second" >/dev/null 2>&1 || refuse "unexpected output from the shared guard"
-/usr/bin/cat "$scratch/second"
+# The guard's bytes are never passed on: the denial is built here from its reason.
+denial=$(/usr/bin/jq -cs 'select(length == 1 and .[0].hookSpecificOutput.permissionDecision == "deny")
+	| {hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "deny",
+		permissionDecisionReason: ((.[0].hookSpecificOutput.permissionDecisionReason | strings) // "push guard: blocked")}}' \
+	"$scratch/second" 2>/dev/null) && [ -n "$denial" ] || refuse "unexpected output from the shared guard"
+printf '%s\n' "$denial"
 exit 0

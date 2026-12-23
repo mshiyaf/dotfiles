@@ -1615,6 +1615,15 @@ describe("Command Code push guard: both readings", () => {
     expect(run(shell({ command: "git", args: ["push"] }), { PUSH_GUARD_SH: silent() })?.permissionDecision).toBe("deny");
   });
 
+  test.each(["NaN", "7", `"a \\"b\\" c"`])("builds its own denial from a reason of %s", (reason) => {
+    const deny = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":${reason}},"extra":NaN}`;
+    const guard = fakeGuard("reason", `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '${deny}'\n`);
+    // `run` parses the hook's output as strict JSON.
+    const out = run(shell({ command: "echo a" }), { PUSH_GUARD_SH: guard });
+    expect(out?.permissionDecision).toBe("deny");
+    expect(typeof out?.permissionDecisionReason).toBe("string");
+  });
+
   test("passes stdin to the shared guard unchanged, with the client flag", () => {
     const seen = resolve(scratch, "cc-seen");
     const args = resolve(scratch, "cc-args");
