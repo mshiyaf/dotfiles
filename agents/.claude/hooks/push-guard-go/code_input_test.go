@@ -313,3 +313,26 @@ func TestIndirectCodeVariablesByDialect(t *testing.T) {
 		expectRule(t, c, "zsh", "code-mentions-push")
 	}
 }
+
+// Every lettered case of the push-guard-valueerror reviews, in the Go reading
+// alone. F1 belongs to code that reaches a shell; the parser settles the rest.
+func TestValueErrorReviewCases(t *testing.T) {
+	expectCases(t, []string{
+		"zsh -i -c ': # ; git push'",                                 // F1
+		"echo '<<FAKE'\ncat <<true\nFAKE\ntr\\\nue\ngit push\ntrue",  // F2
+		`g$'it\0\'x' push`,                                           // F3
+		`echo $(echo $'it\'s'`,                                       // F4
+		"cat <<-true\n\\\n\ttrue\ngit push\ntrue",                    // R1
+		`echo "$(case x in x) git push;; esac)" # don't`,             // R2
+		"cat <<E\n$(git push)\nE",                                    // R3
+		"echo `date",                                                 // R4
+		`echo "$(case x in y) : esac;; x) git push;; esac)" # don't`, // B1
+		"cat <<E\n$\\\n(git push)\nE",                                // B2
+		"cat <<\"E\\$\" # don't\nE$\ngit push",                       // B3
+		"echo `date # \\` ",                                          // B4
+		"setopt extendedglob; git push[0-9]#",                        // B5
+		"echo $(date # )",                                            // NIT
+	}, []string{
+		`echo "$(case x in x) :;; esac)" # don't`, // F5
+	})
+}
