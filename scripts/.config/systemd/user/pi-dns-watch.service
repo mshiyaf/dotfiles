@@ -1,0 +1,7 @@
+[Unit]
+Description=Notify when the Pi's DNS goes down or comes back
+
+[Service]
+Type=oneshot
+ExecStart=%h/.local/bin/pi-dns check
+TimeoutStartSec=60

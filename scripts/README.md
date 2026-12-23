@@ -38,6 +38,9 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   outside pacman (see below).
 - `anime-matrix-enable-ac-lid-display` - keep the Anime Matrix display lit while the laptop is plugged in with its lid closed, by installing a systemd-logind drop-in with pkexec (needs root) whose `HandleLidSwitchExternalPower=ignore` stops the laptop suspending on lid close while on AC, and by configuring `asusctl anime` to turn the display off on battery; the lid policy takes effect after the next reboot.
 - `dropterm` - toggle the floating drop-down kitty terminal on niri (bound to Super + Grave); hiding it only closes the window, so the `herdr` session inside keeps its agent running for the next toggle.
+- `pi-dns` (`dns-on`, `dns-off`, `dns-status` aliases) - switch this PC between Pi-hole DNS through Tailscale and the network's own DNS for when the Pi is down; Tailscale stays connected either way.
+  `pi-dns-watch.timer` checks the Pi every minute and sends a desktop notification when its DNS goes down (after two failed checks) or comes back.
+  Once per machine: `sudo tailscale set --operator=$USER`, then `systemctl --user enable --now pi-dns-watch.timer`.
 - `noctalia-media` - run a media-key action (`next`, `previous`, `toggle`) through `noctalia msg media`, or straight over D-Bus to the playing MPRIS player when Noctalia privacy mode is hiding track metadata (needs python-dbus).
 
 ## Re-enable Kimi Code

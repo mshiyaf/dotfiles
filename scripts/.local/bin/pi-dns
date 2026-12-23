@@ -1,0 +1,132 @@
+#!/usr/bin/python3
+"""pi-dns - switch this PC between Pi-hole (Tailscale) DNS and normal DNS.
+
+The Pi is the tailnet's only global nameserver, so while it is down every
+internet lookup fails until this PC stops using Tailscale's DNS.
+
+Usage:
+  pi-dns on       Use Pi-hole through Tailscale (.lan names, ad blocking)
+  pi-dns off      Use the network's own DNS; Tailscale stays connected
+  pi-dns status   Show the current setting and whether the Pi answers
+  pi-dns check    One watcher step, run by pi-dns-watch.timer: send a desktop
+                  notification when the Pi's DNS goes down or comes back
+
+Needs `sudo tailscale set --operator=$USER` once per machine.
+"""
+
+import json
+import os
+import socket
+import struct
+import subprocess
+import sys
+from pathlib import Path
+
+PI = (os.environ.get("PI_DNS_HOST", "100.107.40.66"), int(os.environ.get("PI_DNS_PORT", "53")))
+# A record Pi-hole holds itself, so an internet outage does not look like a dead Pi.
+PROBE_NAME = "home.lan"
+FAILURES_BEFORE_ALERT = 2
+
+
+def tailscale(*args):
+    return subprocess.run(["tailscale", *args], capture_output=True, text=True, timeout=15)
+
+
+def tailscale_connected():
+    try:
+        status = json.loads(tailscale("status", "--json").stdout)
+    except (OSError, ValueError, subprocess.TimeoutExpired):
+        return False
+    return status.get("BackendState") == "Running" and bool((status.get("Self") or {}).get("Online"))
+
+
+def uses_pi_dns():
+    return bool(json.loads(tailscale("debug", "prefs").stdout)["CorpDNS"])
+
+
+def pi_answers(tries=2, timeout=2):
+    query_id = os.urandom(2)
+    labels = b"".join(bytes([len(p)]) + p.encode() for p in PROBE_NAME.split("."))
+    query = query_id + struct.pack(">5H", 0x0100, 1, 0, 0, 0) + labels + b"\0" + struct.pack(">2H", 1, 1)
+    for _ in range(tries):
+        with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+            sock.settimeout(timeout)
+            try:
+                sock.connect(PI)
+                sock.send(query)
+                reply = sock.recv(512)
+            except OSError:
+                continue
+        # Same id, response bit set, rcode NOERROR.
+        if len(reply) >= 12 and reply[:2] == query_id and reply[2] & 0x80 and reply[3] & 0x0F == 0:
+            return True
+    return False
+
+
+def switch(enable):
+    result = tailscale("set", f"--accept-dns={str(enable).lower()}")
+    if result.returncode:
+        sys.exit(f"pi-dns: {result.stderr.strip() or 'tailscale set failed'}")
+    if not enable:
+        print("Normal DNS: Pi-hole is bypassed and .lan names are off. Run dns-on when the Pi is back.")
+        return
+    print("Pi-hole DNS is on.")
+    if not tailscale_connected():
+        print("Warning: Tailscale is not connected, so this applies once it is.")
+    elif not pi_answers():
+        print("Warning: the Pi is not answering, so internet names will fail. Run dns-off to undo.")
+
+
+def show_status():
+    print(f"This PC uses:  {'Pi-hole (Tailscale DNS)' if uses_pi_dns() else 'normal DNS'}")
+    if not tailscale_connected():
+        print("Pi DNS:        unknown, Tailscale is not connected")
+    else:
+        print(f"Pi DNS:        {'up' if pi_answers() else 'DOWN'}")
+
+
+def notify(urgency, title, body):
+    subprocess.run(
+        ["notify-send", "--app-name=Pi DNS", f"--urgency={urgency}", title, body], check=True, timeout=15
+    )
+
+
+def check():
+    # Our own connection being down says nothing about the Pi.
+    if not tailscale_connected():
+        return
+    state_file = Path(os.environ["XDG_RUNTIME_DIR"]) / "pi-dns.json"
+    try:
+        state = json.loads(state_file.read_text())
+    except (OSError, ValueError):
+        state = {"reported": None, "failures": 0}
+
+    if pi_answers():
+        state["failures"] = 0
+        if state["reported"] != "up":
+            if not uses_pi_dns():
+                notify("normal", "Pi DNS is up", "This PC is still on normal DNS. Run dns-on to use Pi-hole again.")
+            elif state["reported"] == "down":
+                notify("normal", "Pi DNS is back", "Pi-hole is answering again.")
+        state["reported"] = "up"
+    else:
+        state["failures"] += 1
+        if state["failures"] >= FAILURES_BEFORE_ALERT and state["reported"] != "down":
+            if uses_pi_dns():
+                notify("critical", "Pi DNS is down", "Internet names will fail on this PC. Run dns-off to use normal DNS.")
+            else:
+                notify("normal", "Pi DNS is down", "This PC is on normal DNS, so browsing still works.")
+            state["reported"] = "down"
+    # Written last, so a notification that failed to send is retried next time.
+    state_file.write_text(json.dumps(state))
+
+
+def main():
+    commands = {"on": lambda: switch(True), "off": lambda: switch(False), "status": show_status, "check": check}
+    if len(sys.argv) != 2 or sys.argv[1] not in commands:
+        sys.exit(__doc__.strip())
+    commands[sys.argv[1]]()
+
+
+if __name__ == "__main__":
+    main()

@@ -1,0 +1,12 @@
+[Unit]
+Description=Check the Pi's DNS every minute
+PartOf=graphical-session.target
+After=graphical-session.target
+
+[Timer]
+OnActiveSec=30s
+OnUnitInactiveSec=1min
+AccuracySec=5s
+
+[Install]
+WantedBy=graphical-session.target

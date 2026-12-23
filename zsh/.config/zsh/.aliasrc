@@ -80,6 +80,11 @@ fi
 
 alias pn=pnpm
 
+# Pi-hole DNS through Tailscale: turn it off while the Pi is down, on when it is back.
+alias dns-on="pi-dns on"
+alias dns-off="pi-dns off"
+alias dns-status="pi-dns status"
+
 # Unified quota table for installed coding agents.
 alias aiu="ai-usage"
 

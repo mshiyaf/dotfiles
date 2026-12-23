@@ -90,6 +90,7 @@ TARGET=/tmp/test ./bootstrap.sh     # link into another directory (testing)
 - **SDDM HiDPI:** `sddm/etc/sddm.conf.d/hidpi.conf` is tuned to one 2560x1600 panel.
   Copy it to `/etc/sddm.conf.d/` by hand if it fits.
 - **CUPS label printer:** see `cups/README.md`.
+- **Pi DNS watcher:** `sudo tailscale set --operator=$USER`, then `systemctl --user enable --now pi-dns-watch.timer`.
 - **DNS privacy (Wi-Fi fallback DNS, Mullvad Browser policy):** see `docs/DNS-PRIVACY.md`.
 
 ## Keeping it current
