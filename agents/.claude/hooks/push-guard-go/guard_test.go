@@ -1631,3 +1631,19 @@ func TestConstantsBesideUnknownWrites(t *testing.T) {
 		}
 	}
 }
+
+// runuser takes -u inside a cluster and long options by any unique prefix.
+func TestRunuserUserOption(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"runuser --user=root git push", "runuser --user root git push", "runuser --us root git push", "runuser --u=root git push",
+			"runuser -uroot git push", "runuser -pu root -- git push --force", "runuser -puroot git push",
+			"runuser --us root --gr wheel git push",
+		} {
+			expectRule(t, c, d, "push")
+		}
+		for _, c := range []string{"runuser --us root git status", "runuser -pu root ls push", "runuser -g u root", "runuser --us root"} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

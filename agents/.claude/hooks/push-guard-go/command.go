@@ -293,10 +293,14 @@ var runuserOptions = wrapper{short: "ugGwscC", long: set("user", "group", "supp-
 func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	ctx.uncertain = true // user, environment and cwd can change
 	userCommand := false
+	if prog == "runuser" {
+		args = runuserLongOptions(args)
+	}
 	for i, a := range args {
 		code, attached, found := suCode(a.prefix)
-		if a.known && prog == "runuser" && (strings.HasPrefix(a.text, "-u") || strings.HasPrefix(a.text, "--u")) {
-			userCommand = true
+		if a.known && prog == "runuser" && strings.HasPrefix(a.text, "-") {
+			name, _, _ := wrapperValueOption(a.text, runuserOptions)
+			userCommand = userCommand || name == "u" || name == "user"
 		}
 		if !found {
 			continue
@@ -330,6 +334,32 @@ func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gi
 		return f
 	}
 	return w.callWithContext(args[invocation.pos:], redirs, ctx, depth+1)
+}
+
+// runuserLongOptions spells out shortened long options that take a value.
+func runuserLongOptions(args []value) []value {
+	args = slices.Clone(args)
+	for i, a := range args {
+		short, isLong := strings.CutPrefix(a.text, "--")
+		name, val, attached := strings.Cut(short, "=")
+		if !a.known || !isLong || name == "" || runuserOptions.long[name] {
+			continue
+		}
+		var matches []string
+		for long := range runuserOptions.long {
+			if strings.HasPrefix(long, name) {
+				matches = append(matches, long)
+			}
+		}
+		if len(matches) == 1 {
+			full := "--" + matches[0]
+			if attached {
+				full += "=" + val
+			}
+			args[i] = knownValue(full)
+		}
+	}
+	return args
 }
 
 // suCode finds a -c or --command option in a word and the code attached to it.
