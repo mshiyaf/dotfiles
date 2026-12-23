@@ -1591,5 +1591,25 @@ func TestZshUnknownANSICEscapes(t *testing.T) {
 	for _, c := range []string{`grep $'\d+\\push' x`, `echo $'\git push'`, `git log --grep $'\push'`, `git $'\status'`} {
 		expectRule(t, c, "zsh", "")
 	}
-	expectRule(t, `$'\git' push`, "bash", "")
+	// The second reading of a bash command is zsh.
+	expectRule(t, `$'\git' push`, "bash", "push")
+}
+
+// The escapes are read as zsh reads them in every zsh reading, also the one
+// behind a wrapper, where the code need not parse as zsh.
+func TestZshUnknownANSICEscapesInWrapperCode(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			`su -s /usr/bin/zsh -c "git \$'\\push'"`, `su -c "\$'\\git' push"`, `runuser -c "git \$'\\push'"`,
+			`zsh -c "git \$'\\push'"`, `sudo zsh -c "git \$'\\push'"`,
+			"zsh <<'E'\ngit $'\\push'\nE",
+		} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{`zsh -c "git \$'\\status'"`, `zsh -c "grep \$'\\d' push"`, `bash -c "git \$'\\push'"`} {
+			expectRule(t, c, d, "")
+		}
+	}
 }
