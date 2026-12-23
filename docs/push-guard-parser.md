@@ -436,6 +436,7 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
   The Go reading also resolves Git aliases in every directory the payload names (`cwd`, `directory`, `dir`, `working_directory`, `workingDirectory`, `workdir`, `folder`).
   The key names follow Command Code 1.89.2 (`repairToolInput`); recheck them on upgrades.
   Without the flag, nothing changes for Claude Code, Codex or Pi.
+  `tests/push_guard_wrapper_parity.py SNAPSHOT` checks that: main's and the branch's whole wrapper must print the same bytes on the fixtures and the corpus.
   A Go binary built before the flag existed denies it, so run `make push-guard` with this change.
 - The destructive-command patterns (`sudo`, `rm -rf`, `git reset --hard` ...) are checked twice: by reading 1 on `command` or `shell_command`, and after it on every command field, alone and with each `args` field.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
