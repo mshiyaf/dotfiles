@@ -529,6 +529,94 @@ func ssh(args []string) {
 	runIn(loginShells, []string{"-c", strings.Join(args, " ")})
 }
 
+// runuserLong are runuser's long options and their short forms. C stands for
+// --session-command.
+var runuserLong = map[string]byte{
+	"command": 'c', "session-command": 'C', "fast": 'f', "login": 'l', "preserve-environment": 'p', "pty": 'P',
+	"no-pty": 'T', "shell": 's', "group": 'g', "supp-group": 'G', "user": 'u', "whitelist-environment": 'w',
+	"help": 'h', "version": 'V',
+}
+
+// runuser runs a command as sudo does when -u is among its options, and is su
+// otherwise. As in util-linux, options may follow operands up to --, long
+// names may be shortened, and an option it does not know, or one meant for a
+// shell together with -u, is an error.
+func runuser(args []string) {
+	const flags, valued = "flmpPThV", "cCgGsuw"
+	var command []string
+	var seen string
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a == "--" {
+			command = append(command, args[i+1:]...)
+			break
+		}
+		if len(a) < 2 || a[0] != '-' {
+			command = append(command, a)
+			continue
+		}
+		var letters string
+		var attached bool
+		if long, ok := strings.CutPrefix(a, "--"); ok {
+			long, _, attached = strings.Cut(long, "=")
+			letters = longOption(long)
+			if letters == "" || attached && !strings.Contains(valued, letters) {
+				os.Exit(1)
+			}
+		} else {
+			letters = a[1:]
+			if strings.ContainsRune(letters, 'C') {
+				os.Exit(1) // It has only a long name.
+			}
+		}
+		for j := range len(letters) {
+			seen += letters[j : j+1]
+			if strings.IndexByte(valued, letters[j]) >= 0 {
+				if j+1 == len(letters) && !attached {
+					if i++; i == len(args) {
+						os.Exit(1)
+					}
+				}
+				break // The rest of the word is the value.
+			}
+			if strings.IndexByte(flags, letters[j]) < 0 {
+				os.Exit(1)
+			}
+		}
+	}
+	switch {
+	case strings.ContainsAny(seen, "hV"):
+		os.Exit(0)
+	case !strings.Contains(seen, "u"):
+		su(args)
+	case strings.ContainsAny(seen, "sfcCl"), len(command) == 0:
+		os.Exit(1)
+	}
+	path, err := exec.LookPath(command[0])
+	if err != nil {
+		os.Exit(127)
+	}
+	syscall.Exec(path, command, os.Environ())
+	os.Exit(126)
+}
+
+// longOption returns the letter of a long option or of its only match.
+func longOption(name string) string {
+	if letter, ok := runuserLong[name]; ok {
+		return string(rune(letter))
+	}
+	found := ""
+	for long, letter := range runuserLong {
+		if strings.HasPrefix(long, name) {
+			if found != "" {
+				return ""
+			}
+			found = string(rune(letter))
+		}
+	}
+	return found
+}
+
 func main() {
 	r := record{Argv0: os.Args[0], Args: os.Args[1:]}
 	base := filepath.Base(os.Args[0])
@@ -539,11 +627,7 @@ func main() {
 	case "su":
 		su(os.Args[1:])
 	case "runuser":
-		// With -u it takes a command like sudo, otherwise it is su.
-		if slices.Contains(os.Args[1:], "-u") {
-			sudo(os.Args[1:], false)
-		}
-		su(os.Args[1:])
+		runuser(os.Args[1:])
 	case "watch":
 		watch(os.Args[1:])
 	case "ssh":

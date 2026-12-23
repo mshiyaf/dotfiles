@@ -411,6 +411,19 @@ SELF_TEST = [
     ("sleep 1 | su -c 'git push'", True),
     ("runuser -c 'git push'", True),
     ("runuser -u root -- git push", True),
+    ("runuser -u root git push", True),
+    ("runuser -uroot git push", True),
+    ("runuser --user=root git push", True),
+    ("runuser --us root git push", True),
+    ("runuser git -u root push", True),
+    ("runuser -pu root -- git push --force", True),
+    ("runuser -u root -- env -u X git push", True),
+    ("runuser -u root git push --force", False),  # runuser: unrecognized option
+    ("runuser -u root -c 'git push'", False),  # -c and -u exclude each other
+    ("runuser -u root -- git status", False),
+    ("runuser -l root -c 'git push'", True),
+    ("runuser -c 'git push' -- root -u", True),  # -u goes to the shell
+    ("runuser -g root -G root --shell /usr/bin/zsh -c 'git push' root", True),
     ("watch -n 1 'git push'", True),
     ("watch -x git push", True),
     ("watch -x 'git push'", False),
