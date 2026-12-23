@@ -1632,6 +1632,29 @@ describe("Command Code push guard: both readings", () => {
     expect(performance.now() - start).toBeLessThan(8000);
   }, 40_000);
 
+  test.each([
+    { command: "rm", args: ["-rf", "x"] },
+    { command: "rm", args: ["-rf", "my dir"] },
+    { command: "git", args: ["reset", "--hard"] },
+    { command: "git", args: ["clean", "-fdx"] },
+    { command: "git", "args*": '["reset","--hard"]' },
+    { command: "sudo", args: ["true"] },
+    { cmd: "git", args: ["reset", "--hard"] },
+    { command: "echo a", script: "rm -rf x" },
+    { command: "echo a", "shell?": ["git", "reset", "--hard"] },
+    { argv: ["rm", "-rf", "x"], command: "echo a" },
+  ])("denies the destructive %j", (tool_input) => {
+    expect(run(shell(tool_input))?.permissionDecisionReason).toContain("destructive");
+  });
+
+  test.each([
+    { command: "git", args: ["status"] },
+    { command: "rm", args: ["x"] },
+    { command: "git", args: ["reset", "--soft"] },
+  ])("allows %j", (tool_input) => {
+    expect(run(shell(tool_input))).toBeNull();
+  });
+
   test("passes stdin to the shared guard unchanged, with the client flag", () => {
     const seen = resolve(scratch, "cc-seen");
     const args = resolve(scratch, "cc-args");

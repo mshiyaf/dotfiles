@@ -93,6 +93,35 @@ if [ -n "$first" ]; then
 fi
 [ "$status" = 0 ] || refuse "the hook failed"
 
+# Main's patterns again, on what main does not read: every command field, alone
+# and with each of `args`. Plain words are unquoted, as the shell reads them alike.
+destructive='(^|[;&|[:space:]])sudo([[:space:]]|$)'
+destructive+='|git[[:space:]]+reset[[:space:]]+--hard'
+destructive+='|git[[:space:]]+clean'
+destructive+='|(^|[;&|[:space:]])rm[[:space:]]+-[a-zA-Z]*[rRf][a-zA-Z]*[[:space:]]'
+destructive+='|:\(\)[[:space:]]*\{'
+destructive+='|curl[^|]*\|[[:space:]]*(ba)?sh'
+# shellcheck disable=SC2016 # jq variables, not shell ones
+texts=$(/usr/bin/jq -r '
+	def bare: sub("[?*]\\z"; "");
+	def plain: if test("\\A[A-Za-z0-9_./:=-]+\\z") then . else @sh end;
+	def text: if type == "array" then map(strings | plain) | join(" ") else strings end;
+	[.tool_input | objects | to_entries[] | .key |= bare] as $fields
+	| [$fields[] | select(.key | IN("command", "cmd", "argv", "script", "shell_command", "bash", "shell", "commandLine"))
+		| .value | text] as $commands
+	| [$fields[] | select(.key == "args") | .value
+		| if type == "string" then . as $s | (try fromjson catch null) | if type == "array" then . else [$s] end
+		  else . end
+		| arrays | text] as $args
+	| $commands[] as $command
+	| $command, ($args[] | "\($command) \(.)")' "$scratch/payload") || refuse "could not list the commands"
+/usr/bin/grep -qE "$destructive" <<<"$texts"
+case $? in
+0) refuse "this command is outward or destructive" ;;
+1) ;;
+*) refuse "could not check for destructive commands" ;;
+esac
+
 # Reading 2. A name without a slash would be checked here and run from PATH.
 guard=${PUSH_GUARD_SH:-${HOME-}/.claude/hooks/push-guard.sh}
 # An empty executable runs as an empty script, which prints nothing.

@@ -437,7 +437,7 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
   The key names follow Command Code 1.89.2 (`repairToolInput`); recheck them on upgrades.
   Without the flag, nothing changes for Claude Code, Codex or Pi.
   A Go binary built before the flag existed denies it, so run `make push-guard` with this change.
-- Not covered for Command Code: the destructive-command patterns (`sudo`, `rm -rf`, `git reset --hard` ...) read only `command` or `shell_command`, not `args` or the aliases.
+- The destructive-command patterns (`sudo`, `rm -rf`, `git reset --hard` ...) are checked twice: by reading 1 on `command` or `shell_command`, and after it on every command field, alone and with each `args` field.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
 - Shadow log: `~/.local/state/push-guard/disagree.jsonl` (`XDG_STATE_HOME` is ignored, review 3), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
   It is written after the decision, only to a regular file owned by the user, with `O_NOFOLLOW` and `O_NONBLOCK`; every directory below `$HOME` is opened with `openat` and `O_NOFOLLOW` (created 0700 when missing) and must be owned by the user, so a symlinked `~/.local` or `~/.local/state` is refused; a missing or relative `HOME` logs nothing.
