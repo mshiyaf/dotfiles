@@ -1543,3 +1543,17 @@ func TestWrapperAssignmentOperands(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: an unknown word after env -- may be empty and vanish.
+func TestEnvUnknownOperandMayVanish(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{"env -- $g --x=y git push", "env -- $g --config-env=alias.p=V *", "env -- $g a-b=c git push"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{"env -- $x ls", "env -- $x $y", "env -- $x a-b=c ls push"} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

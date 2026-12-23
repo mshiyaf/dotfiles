@@ -564,7 +564,10 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 			if a.multi && !operands {
 				return wrapperFields("env")
 			}
-			return w.callWithContext(args[i:], redirs, ctx, depth+1)
+			if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil || !a.multi || !w.inference {
+				return f
+			}
+			continue // It can also be empty and vanish.
 		}
 		t := a.text
 		if !a.known {
