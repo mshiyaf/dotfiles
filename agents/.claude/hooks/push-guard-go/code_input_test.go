@@ -217,3 +217,20 @@ func TestShellCodeFromExpansions(t *testing.T) {
 		`sh -c "echo $((x+1))"`,
 	})
 }
+
+// zsh's emulate runs the code after -c.
+func TestEmulateCode(t *testing.T) {
+	expectCases(t, []string{
+		`emulate zsh -c 'git push'`,
+		`emulate -R sh -c 'git push'`,
+		`x='git push'; emulate zsh -c "$x"`,
+		`emulate sh -c "git $(echo push)"`,
+		`echo 'git push' | emulate sh -c sh`,
+		`builtin emulate zsh -c 'git push'`,
+		`emulate -R zsh -o extendedglob -c 'git push'`,
+	}, []string{
+		`emulate sh -c ls`,
+		`emulate -L zsh`,
+		`emulate -L zsh; git log --grep push`,
+	})
+}

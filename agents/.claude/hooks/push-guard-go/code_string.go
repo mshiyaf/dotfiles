@@ -2,9 +2,10 @@ package main
 
 import (
 	"slices"
+	"strings"
 )
 
-// Code given as a string: the -c argument of a shell.
+// Code given as a string: the -c argument of a shell and of emulate.
 
 // childContext passes the known variables on to code run by this shell or a
 // child of it.
@@ -69,4 +70,14 @@ func positionalValues(args []value) []value {
 		return nil
 	}
 	return slices.Clone(args)
+}
+
+// emulate reads the code of zsh's emulate MODE -c CODE.
+func (w *walker) emulate(args []value, ctx gitContext) *finding {
+	for i, a := range args {
+		if a.known && strings.HasPrefix(a.text, "-") && strings.HasSuffix(a.text, "c") && i+1 < len(args) {
+			return w.codeArgument(args[i+1], zsh, ctx)
+		}
+	}
+	return nil
 }
