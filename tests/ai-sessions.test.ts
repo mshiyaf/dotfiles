@@ -506,6 +506,29 @@ describe("ai-sessions agy summaries", () => {
     }
   });
 
+  test("reads the database it checked, not one swapped in afterwards", () => {
+    const space = workspace();
+    const other = path.join(space.root, "other.db");
+    const db = new Database(other, { create: true });
+    db.run("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)");
+    db.query("INSERT INTO conversation_summaries VALUES (?, ?)").run(ids.agy, JSON.stringify(["file:///swapped-in"]));
+    db.close();
+    const swap = path.join(space.root, "swap.ts");
+    write(swap, `
+      import fs from "node:fs";
+      const original = fs.readlinkSync;
+      (fs as any).readlinkSync = function (file: string, ...rest: any[]) {
+        const target = original.call(this, file, ...rest) as string;
+        // Right after the descriptor has been checked.
+        if (target === ${JSON.stringify(database(space))}) fs.renameSync(${JSON.stringify(other)}, target);
+        return target;
+      };
+    `);
+    const result = run(space, ["search", "narwhal", "--json"], {}, swap);
+    expect(fs.existsSync(other)).toBe(false);
+    expect(JSON.parse(result.out).results[0].cwd).not.toBe("/swapped-in");
+  });
+
   test("opens it only when agy is searched", () => {
     const space = workspace();
     const watch = spy(space);

@@ -537,7 +537,9 @@ function agyFolders(): Map<string, string> {
   if (!checked) return folders;
   try {
     // immutable: nothing is locked or written, and no journal files are opened beside it.
-    const db = new Database(`${pathToFileURL(file).href}?mode=ro&immutable=1`,
+    // Through the checked descriptor: whatever takes over the path since then is not read.
+    const source = process.platform === "linux" ? `/proc/self/fd/${checked.fd}` : file;
+    const db = new Database(`${pathToFileURL(source).href}?mode=ro&immutable=1`,
       constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
     try {
       const rows = db.query("SELECT conversation_id, workspace_uris FROM conversation_summaries").all() as
