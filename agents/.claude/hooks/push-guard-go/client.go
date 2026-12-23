@@ -14,6 +14,10 @@ import (
 // to the command.
 const commandCode = "commandcode"
 
+// clientAllow is what both this binary and push-guard.py print to allow when
+// there is a client, so that silence (a damaged guard) is not an allow.
+const clientAllow = `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`
+
 var (
 	commandCodeAliases = []string{"bash", "shell", "commandLine"}
 	commandCodeDirs    = []string{"cwd", "directory", "dir", "working_directory", "workingDirectory", "workdir", "folder"}

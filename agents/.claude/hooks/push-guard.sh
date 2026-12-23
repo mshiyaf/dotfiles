@@ -25,7 +25,8 @@
 # The first argument must be exactly ask or deny (none means ask), the others
 # only --dialect bash|zsh|both and --client commandcode; anything else denies,
 # with or without the binary. --client commandcode (Command Code's hook) makes both
-# readings also check that agent's `args` and key aliases.
+# readings also check that agent's `args` and key aliases, and an allow is then
+# one JSON line instead of no output.
 # Known limit: the path lookups here run before the binary's time budget, so a
 # hung filesystem (a stalled automount) can stall the hook until the agent's own
 # timeout (Pi: 5 s), as the old wrapper's python3 lookup could.

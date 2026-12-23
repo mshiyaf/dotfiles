@@ -15,7 +15,7 @@
 #   2. The wrapper Claude Code and Codex use (~/.claude/hooks/push-guard.sh, Go and
 #      Python), which with --client commandcode also reads Command Code's `args`
 #      and key aliases. A wrapper that is missing, unusable, fails, or prints
-#      anything but a denial denies. It prints nothing to allow.
+#      anything but its allow line or a denial denies, silence included.
 
 # Leave interactive CommandCode sessions alone.
 [ "${AGENT_WORKER:-}" = "1" ] || exit 0
@@ -100,7 +100,9 @@ guard=${PUSH_GUARD_SH:-${HOME-}/.claude/hooks/push-guard.sh}
 	refuse "the shared guard is not a usable file"
 "$guard" deny --dialect zsh --client commandcode <"$scratch/payload" >"$scratch/second" 2>/dev/null ||
 	refuse "the shared guard failed"
-[ -s "$scratch/second" ] || exit 0
+# An allow has to be said: silence is what a damaged guard prints too.
+/usr/bin/jq -es '. == [{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow"}}]' \
+	"$scratch/second" >/dev/null 2>&1 && exit 0
 /usr/bin/jq -es 'length == 1 and .[0].hookSpecificOutput.permissionDecision == "deny"' \
 	"$scratch/second" >/dev/null 2>&1 || refuse "unexpected output from the shared guard"
 /usr/bin/cat "$scratch/second"

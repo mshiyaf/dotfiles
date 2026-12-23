@@ -1539,6 +1539,8 @@ describe("Command Code push guard hook", () => {
   });
 });
 
+const allowMarker = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}';
+
 describe("Command Code push guard: both readings", () => {
   const hook = resolve(repo, "commandcode/.commandcode/hooks/push-guard.sh");
   const fs = require("node:fs");
@@ -1549,6 +1551,7 @@ describe("Command Code push guard: both readings", () => {
     return path;
   };
   const silent = () => fakeGuard("silent", "#!/bin/sh\ncat >/dev/null\n");
+  const allowing = () => fakeGuard("allowing", `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '${allowMarker}'\n`);
   const run = (payload: unknown, env: Record<string, string> = {}) => {
     const proc = spawnGuardFixture(["bash", hook], {
       stdin: new TextEncoder().encode(typeof payload === "string" ? payload : JSON.stringify(payload)),
@@ -1588,7 +1591,7 @@ describe("Command Code push guard: both readings", () => {
 
   test.skipIf(!hasGo)("denies a push only the Go reading sees", () => {
     const payload = shell({ command: "git @(push)" });
-    expect(run(payload, { PUSH_GUARD_SH: silent() })).toBeNull();
+    expect(run(payload, { PUSH_GUARD_SH: allowing() })).toBeNull();
     expect(run(payload)?.permissionDecisionReason).toContain("push guard");
   });
 
@@ -1602,14 +1605,20 @@ describe("Command Code push guard: both readings", () => {
     ["printing garbage", () => fakeGuard("garbage", "#!/bin/sh\necho nope\n")],
     ["printing a newline", () => fakeGuard("newline", "#!/bin/sh\necho\n")],
     ["printing an ask", () => fakeGuard("ask", `#!/bin/sh\necho '{"hookSpecificOutput":{"permissionDecision":"ask"}}'\n`)],
+    ["silent", () => silent()],
+    ["replaced by true", () => "/usr/bin/true"],
   ])("denies when the shared guard is %s", (_, guard) => {
     expect(run(shell({ command: "echo a" }), { PUSH_GUARD_SH: guard() })?.permissionDecision).toBe("deny");
+  });
+
+  test("a silent shared guard does not let an args push through", () => {
+    expect(run(shell({ command: "git", args: ["push"] }), { PUSH_GUARD_SH: silent() })?.permissionDecision).toBe("deny");
   });
 
   test("passes stdin to the shared guard unchanged, with the client flag", () => {
     const seen = resolve(scratch, "cc-seen");
     const args = resolve(scratch, "cc-args");
-    const guard = fakeGuard("record", `#!/bin/sh\nprintf '%s\\n' "$*" >'${args}'\ncat >'${seen}'\n`);
+    const guard = fakeGuard("record", `#!/bin/sh\nprintf '%s\\n' "$*" >'${args}'\ncat >'${seen}'\nprintf '%s\\n' '${allowMarker}'\n`);
     const payload = `${JSON.stringify(shell({ command: "echo a" }))}\n\n  `;
     expect(run(payload, { PUSH_GUARD_SH: guard })).toBeNull();
     expect(fs.readFileSync(seen, "utf8")).toBe(payload);
@@ -1627,6 +1636,9 @@ describe("shared wrapper --client commandcode", () => {
     });
     expect(proc.exitCode).toBe(0);
     const out = proc.stdout.toString().trim();
+    // With the flag an allow is said, never silent.
+    if (args.length && out === allowMarker) return null;
+    if (args.length && !out) return { permissionDecision: "silent" };
     return out ? JSON.parse(out).hookSpecificOutput : null;
   };
 
@@ -1670,6 +1682,19 @@ describe("shared wrapper --client commandcode", () => {
   test("changes nothing without the flag", () => {
     expect(wrapper(liveHook, { command: "git", args: ["push"] }, [])).toBeNull();
     expect(wrapper(liveHook, { command: "echo a", shell: "git push" }, [])).toBeNull();
+  });
+
+  test.skipIf(!hasGo).each([
+    ["a silent helper beside the Go reading", { bin: "built", helper: "" }],
+    ["a silent Go binary", { bin: "exit 0" }],
+    ["a silent helper alone", { helper: "" }],
+  ])("never says allow with %s", (name, opts) => {
+    const hook = hooksLayout(`cc-silent-${name.replaceAll(" ", "-")}`, opts);
+    const proc = Bun.spawnSync([hook, "deny", "--client", "commandcode"], {
+      env: withTestGit(),
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "shell", cwd: scratch, tool_input: { command: "echo a" } })),
+    });
+    expect(proc.stdout.toString()).not.toContain('"allow"');
   });
 
   test.each([[["--client"]], [["--client", "codex"]], [["--client="]]])("denies the arguments %p", (args) => {

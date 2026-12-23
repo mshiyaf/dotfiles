@@ -427,8 +427,9 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
   Reading 1 is the hook as it was before (Python guard alone, coarse fallback, destructive-command patterns), kept byte for byte in a function; a test pins its hash.
   It runs first, so its denial is not delayed.
   Reading 2 is `push-guard.sh deny --dialect zsh --client commandcode` (`PUSH_GUARD_SH` overrides the path in tests; it must be absolute).
-  A wrapper that is missing, not a non-empty executable file, exits non-zero or prints anything but one deny object denies; exit 0 with no output is the wrapper's allow.
-  A damaged wrapper that stays silent therefore loses only the Go reading and the `args` check; reading 1 still applies.
+  A wrapper that is missing, not a non-empty executable file, exits non-zero or prints anything but its allow line or one deny object denies; silence denies.
+  With `--client` the allow is `{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}`: `push-guard.py` prints it, the Go binary requires it from Python and prints it only after its own reading also allows.
+  Without a Go binary the wrapper passes Python's line through.
 - `--client commandcode` (or `--client=commandcode`) makes both readings check more, after the unchanged check, so it can only add denials.
   Every command field (`command`, `cmd`, `argv`, `script`, `shell_command`, and Command Code's `bash`, `shell`, `commandLine`, each also with a trailing `?` or `*`) is checked on its own and followed by each `args` field, single-quoted as Command Code runs it (argv arrays are concatenated).
   `args` is a list of words, one word, or a string holding a JSON list; any other value in these fields denies.

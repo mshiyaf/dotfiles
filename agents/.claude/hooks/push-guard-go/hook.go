@@ -192,7 +192,11 @@ func runHook(args []string, stdin io.Reader) {
 		return
 	}
 	r := <-goCh
-	out.print(goLine(r))
+	line := goLine(r)
+	if r.f == nil && o.client != "" {
+		line = clientAllow
+	}
+	out.print(line)
 	shadowLog(r.shown, "allow", r.f)
 }
 
@@ -292,6 +296,15 @@ func runPython(mode, client, helper string, raw []byte, deadline time.Time) pyRe
 	}
 	if len(got.b) > maxPythonOutput {
 		return fail("helper printed invalid output")
+	}
+	// With a client Python says when it allows; silence is then invalid.
+	if client != "" {
+		if string(got.b) == clientAllow+"\n" {
+			return pyResult{"allow", ""}
+		}
+		if len(got.b) == 0 {
+			return fail("helper printed invalid output")
+		}
 	}
 	verdict, line, ok := parsePythonOutput(got.b, mode)
 	if !ok {

@@ -42,6 +42,9 @@ SHELL_TOOL_NAME = re.compile(r"bash|shell|exec|command|terminal", re.I)
 COMMAND_FIELDS = ("command", "cmd", "argv", "script", "shell_command")
 # Command keys Command Code also accepts, read only with --client commandcode.
 COMMANDCODE_ALIASES = ("bash", "shell", "commandLine")
+# Printed to allow with --client commandcode, so that silence (a damaged guard)
+# is not an allow. The Go binary and Command Code's hook expect these bytes.
+CLIENT_ALLOW = '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"allow"}}'
 # Codex's file-edit tool: Codex runs PreToolUse hooks for it too (no matcher in
 # agents/.codex/hooks.json), with the patch text, not a shell command, in
 # tool_input.command. Only a tool_name exactly equal to this string is skipped;
@@ -1127,13 +1130,16 @@ def main():
     try:
         payload = json.loads(sys.stdin.read())
         commands = payload_commands(payload)
-        if sys.argv[2:] == ["--client=commandcode"]:
+        client = sys.argv[2:] == ["--client=commandcode"]
+        if client:
             commands = commands + commandcode_commands(payload)
         for value in commands:
             if is_push(value):
                 shown = value if isinstance(value, str) else " ".join(value)
                 emit(decision, "push guard: this command publishes commits to a remote: " + shown[:100])
                 return
+        if client:
+            print(CLIENT_ALLOW)
     except Exception as error:  # fail closed
         emit(decision, "push guard: could not check this command (%s) - stopping to stay safe" % type(error).__name__)
 
