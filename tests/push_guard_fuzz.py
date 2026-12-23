@@ -51,6 +51,10 @@ SYNTAX_CHECKS = [
     ["/usr/bin/zsh", "-f", "-o", "extendedglob", "-n"],
 ]
 
+# zsh -n still expands =cmd and looks up builtin's argument. These messages come
+# from text it parsed.
+NOT_SYNTAX = re.compile(r"zsh: (?:no such builtin: .*|.* not found)$")
+
 
 # ---------------------------------------------------------------------------
 # Atoms. Each list is drawn from tests/push-guard.test.ts (pushCommands,
@@ -296,8 +300,9 @@ def all_shells_reject(command):
         except subprocess.TimeoutExpired:
             return False
         # zsh -n exits 1 for a command starting with ! (the negated status of
-        # the command it did not run); only an error message is a rejection.
-        if check.returncode == 0 or not check.stderr.strip():
+        # the command it did not run); only a syntax error is a rejection.
+        messages = check.stderr.decode(errors="replace").splitlines()
+        if check.returncode == 0 or all(not m.strip() or NOT_SYNTAX.match(m) for m in messages):
             return False
     return True
 
