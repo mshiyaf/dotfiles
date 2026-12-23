@@ -240,7 +240,7 @@ func (w *walker) redirectText(r *syntax.Redirect) []string {
 }
 
 func (w *walker) partsText(parts []syntax.WordPart, fields func(syntax.WordPart) ([][]fieldPart, bool), heredoc bool) []string {
-	texts := []string{""}
+	texts := [][]byte{nil}
 	for _, part := range parts {
 		alts := []string{unknownField}
 		if lit, ok := part.(*syntax.Lit); ok {
@@ -268,15 +268,26 @@ func (w *walker) partsText(parts []syntax.WordPart, fields func(syntax.WordPart)
 		if len(texts)*len(alts) > maxFieldChoices {
 			alts = []string{unknownField}
 		}
-		next := make([]string, 0, len(texts)*len(alts))
+		if len(alts) == 1 {
+			// In place: a here-document can have very many parts.
+			for i := range texts {
+				texts[i] = append(texts[i], alts[0]...)
+			}
+			continue
+		}
+		next := make([][]byte, 0, len(texts)*len(alts))
 		for _, t := range texts {
 			for _, a := range alts {
-				next = append(next, t+a)
+				next = append(next, slices.Concat(t, []byte(a)))
 			}
 		}
 		texts = next
 	}
-	return texts
+	result := make([]string, len(texts))
+	for i, t := range texts {
+		result[i] = string(t)
+	}
+	return result
 }
 
 func unescapeHeredoc(s string) string {
@@ -541,29 +552,38 @@ func (w *walker) mentions(nodes ...syntax.Node) bool {
 }
 
 // assignments returns the assignments and loops that give a variable a value.
+// The first call indexes the whole file.
 func (w *walker) assignments(name string) []syntax.Node {
-	var nodes []syntax.Node
-	syntax.Walk(w.file, func(n syntax.Node) bool {
-		switch x := n.(type) {
-		case *syntax.Assign:
-			if x.Name != nil && x.Name.Value == name && !x.Naked {
+	if w.assigned == nil {
+		return nil
+	}
+	if *w.assigned == nil {
+		index := map[string][]syntax.Node{}
+		syntax.Walk(w.file, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.Assign:
+				if x.Name == nil || x.Naked {
+					break
+				}
 				if x.Value != nil {
-					nodes = append(nodes, x.Value)
+					index[x.Name.Value] = append(index[x.Name.Value], x.Value)
 				}
 				if x.Array != nil {
-					nodes = append(nodes, x.Array)
+					index[x.Name.Value] = append(index[x.Name.Value], x.Array)
 				}
-			}
-		case *syntax.WordIter:
-			if x.Name != nil && x.Name.Value == name {
+			case *syntax.WordIter:
+				if x.Name == nil {
+					break
+				}
 				for _, item := range x.Items {
-					nodes = append(nodes, item)
+					index[x.Name.Value] = append(index[x.Name.Value], item)
 				}
 			}
-		}
-		return true
-	})
-	return nodes
+			return true
+		})
+		*w.assigned = index
+	}
+	return (*w.assigned)[name]
 }
 
 // possibleShell reads an unknown command word that can name a shell.

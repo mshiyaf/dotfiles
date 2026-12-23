@@ -165,7 +165,8 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
-		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, positionals: args, file: file,
+		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, positionals: args,
+		file: file, assigned: new(map[string][]syntax.Node),
 	}
 	if in.inference {
 		if redirs := execRedirects(file); len(redirs) > 0 {
@@ -202,7 +203,8 @@ type walker struct {
 	stdin         value
 	initEval      *syntax.CallExpr
 	file          *syntax.File
-	current       *syntax.Stmt // the statement being walked
+	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed
+	current       *syntax.Stmt              // the statement being walked
 }
 
 func unsupported(n any) *finding {
