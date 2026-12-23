@@ -14,7 +14,7 @@ type Parsed = { id: string; cwd: string | null; messages: { role: string; text: 
 type Source = { tool: Tool; file: string; real: string; sub: boolean; id?: string; account: string | null };
 type FileRow = { path: string; tool: Tool; id: string; sub: number; cwd: string | null; first: string; last: number };
 type Session = {
-  tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; matched: string;
+  tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; files: string[]; matched: string;
   // The login folder, when no copy of the session is in the shared history.
   onlyIn: string | null;
 };
@@ -580,8 +580,8 @@ function agyFolders(): Map<string, string> {
   return folders;
 }
 
-// All sessions, or those for which some file is in `matches`.
-function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): Session[] {
+// All sessions, newest first.
+function sessions(db: Database, withAgy: boolean): Session[] {
   const rows = db.query("SELECT path, tool, id, sub, cwd, first, last, account FROM files WHERE body != '' ORDER BY sub, path")
     .all() as (FileRow & { account: string | null })[];
   const markers = new Map(
@@ -598,7 +598,7 @@ function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): 
     if (!session) {
       session = {
         tool: row.tool, id: row.id, account: row.account ?? markers.get(key) ?? "default",
-        cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: row.last, matched: "",
+        cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: row.last, files: [], matched: "",
         onlyIn: folders.get(`${row.tool}:${row.account}`) ?? null,
       };
       found.set(key, session);
@@ -607,9 +607,9 @@ function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): 
     session.cwd ??= row.cwd;
     session.first ||= row.first;
     if (!row.account) session.onlyIn = null;
-    if (!session.matched && (!matches || matches.has(row.path))) session.matched = row.path;
+    session.files.push(row.path);
   }
-  return [...found.values()].filter((session) => session.matched).sort((a, b) => b.last - a.last);
+  return [...found.values()].sort((a, b) => b.last - a.last);
 }
 
 function matcher(query: string, regex: boolean): RegExp {
@@ -637,11 +637,18 @@ function oneLine(text: string, length: number): string {
   return flat.length > length ? `${flat.slice(0, length - 3)}...` : flat;
 }
 
+// The engine stops a runaway match after about a second and reports none, so a slow miss is suspect.
+const gaveUpAfterMs = 500;
+
 // The first matching message around its match, or "" when none matches.
-function snippet(body: string, pattern: RegExp): string {
+function snippet(body: string, pattern: RegExp, gaveUp?: () => void): string {
   for (const message of body.split(separator)) {
+    const started = performance.now();
     const match = pattern.exec(message);
-    if (!match) continue;
+    if (!match) {
+      if (performance.now() - started > gaveUpAfterMs) gaveUp?.();
+      continue;
+    }
     const start = Math.max(0, match.index - 60);
     return `${start ? "..." : ""}${oneLine(message.slice(start, match.index + 400), 160) || "(blank)"}`;
   }
@@ -654,24 +661,33 @@ function regexWorker(query: string) {
   const db = new Database(path.join(cacheHome, "index.sqlite"), { readonly: true });
   db.run("PRAGMA busy_timeout = 120000");
   const found: [string, string][] = [];
-  for (const row of db.query("SELECT path, body FROM files").iterate() as Iterable<{ path: string; body: string }>) {
-    const text = snippet(row.body, pattern);
-    if (text) found.push([row.path, text]);
+  let incomplete = 0;
+  const select = db.query("SELECT body FROM files WHERE path = ?");
+  for (const file of JSON.parse(fs.readFileSync(0, "utf8")) as string[]) {
+    const row = select.get(file) as { body: string } | null;
+    let gaveUp = false;
+    const text = row ? snippet(row.body, pattern, () => (gaveUp = true)) : "";
+    if (text) found.push([file, text]);
+    else if (gaveUp) incomplete++;
   }
-  process.stdout.write(JSON.stringify(found));
+  process.stdout.write(JSON.stringify({ found, incomplete }));
 }
 
-// The files that match a regular expression, each with its snippet.
-function regexMatches(query: string): Map<string, string> {
+class SearchIncomplete extends Error {}
+
+// Which of `files` match a regular expression, each with its snippet.
+function regexMatches(query: string, files: string[]): { found: Map<string, string>; incomplete: number } {
   const limit = Number(process.env.AI_SESSIONS_REGEX_TIMEOUT_MS) || regexTimeoutMs;
   const worker = Bun.spawnSync([process.execPath, import.meta.path, "__regex", query], {
+    stdin: new TextEncoder().encode(JSON.stringify(files)),
     stdout: "pipe", stderr: "inherit", timeout: limit, killSignal: "SIGKILL",
   });
   if (worker.signalCode) {
-    throw new Error(`The regular expression search took longer than ${limit / 1000} s; use a simpler pattern.`);
+    throw new SearchIncomplete(`The regular expression search took longer than ${limit / 1000} s; use a simpler pattern.`);
   }
   if (worker.exitCode !== 0) throw new Error("The regular expression search failed.");
-  return new Map(JSON.parse(worker.stdout.toString()));
+  const { found, incomplete } = JSON.parse(worker.stdout.toString());
+  return { found: new Map(found), incomplete };
 }
 
 // The command that reopens a session under the login that used it.
@@ -762,14 +778,34 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
 
   const db = openCache();
   refresh(db);
-  const byRegex = regex ? regexMatches(query) : null;
-  const matches = byRegex ? new Set(byRegex.keys()) : matchingFiles(db, query);
-  const textOf = (file: string) => (db.query("SELECT body FROM files WHERE path = ?").get(file) as { body: string }).body;
-  const results = sessions(db, matches, !tool || tool === "agy")
+  // Filtered first, so a regular expression only scans what can be listed.
+  const candidates = sessions(db, !tool || tool === "agy")
     .filter((session) => (!tool || session.tool === tool) && session.last >= since &&
-      (!account || session.account.toLowerCase() === account))
+      (!account || session.account.toLowerCase() === account));
+
+  let matches = new Set<string>();
+  let snippets: Map<string, string> | null = null;
+  let error: string | null = null;
+  if (!regex) matches = matchingFiles(db, query);
+  else {
+    try {
+      const { found, incomplete } = regexMatches(query, candidates.flatMap((session) => session.files));
+      snippets = found;
+      matches = new Set(found.keys());
+      if (incomplete) error = `The pattern was too slow on ${incomplete} transcripts, so the results are incomplete; use a simpler pattern.`;
+    } catch (failure) {
+      if (!(failure instanceof SearchIncomplete)) throw failure;
+      error = failure.message;
+    }
+  }
+  if (error) process.exitCode = 1;
+
+  const textOf = (file: string) => (db.query("SELECT body FROM files WHERE path = ?").get(file) as { body: string }).body;
+  const results = candidates
+    .map((session) => ({ ...session, matched: session.files.find((file) => matches.has(file)) ?? "" }))
+    .filter((session) => session.matched)
     .slice(0, limit)
-    .map((session) => ({ session, snippet: byRegex?.get(session.matched) ?? snippet(textOf(session.matched), pattern) }));
+    .map((session) => ({ session, snippet: snippets?.get(session.matched) ?? snippet(textOf(session.matched), pattern) }));
 
   const skipped = (db.query("SELECT tool, path, skipped AS reason FROM files WHERE skipped IS NOT NULL ORDER BY path")
     .all() as { tool: Tool; path: string; reason: string }[]).filter((entry) => !tool || entry.tool === tool);
@@ -786,13 +822,14 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
       resume: resumeCommand(session),
       resumeShell: shellResume(session),
     }));
-    console.log(json({ results: found, stats: { skipped } }));
+    console.log(json({ results: found, stats: { skipped }, ...(error && { error }) }));
     return;
   }
   if (skipped.length) {
     console.error(`ai-sessions: ${skipped.length} transcripts over ${maxTranscriptMiB} MiB were not searched (--json lists them).`);
   }
-  if (!results.length) console.log("No matching sessions.");
+  if (error) console.error(`ai-sessions: ${error}`);
+  else if (!results.length) console.log("No matching sessions.");
   for (const { session, snippet } of results) {
     const cwd = session.cwd?.startsWith(`${home}/`) ? `~${session.cwd.slice(home.length)}` : session.cwd ?? "(unknown folder)";
     console.log(`${session.tool}  ${session.account}  ${when(session.last)}  ${printable(cwd)}  ${session.id}
@@ -806,7 +843,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
 function open(tool: Tool, id: string, inHc: boolean) {
   const db = openCache();
   refresh(db);
-  const session = sessions(db, null, tool === "agy").find((entry) => entry.tool === tool && entry.id === id);
+  const session = sessions(db, tool === "agy").find((entry) => entry.tool === tool && entry.id === id);
   if (!session) throw new Error(`No ${tool} session with id ${id}.`);
   console.log(`folder: ${printable(session.cwd ?? "(unknown)")}\nresume: ${shellResume(session)}`);
   if (!inHc) return;

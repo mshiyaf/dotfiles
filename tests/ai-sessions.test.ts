@@ -255,6 +255,41 @@ describe("ai-sessions search", () => {
     expect(run(space, ["search", "faraway-marker"]).code).toBe(0);
   });
 
+  const slowSession = (space: Workspace, messages: number) =>
+    write(path.join(space.home, ".pi/agent/sessions/slow.jsonl"), lines(
+      { type: "session", id: "slow" },
+      ...Array.from({ length: messages }, () => ({ type: "message", message: { role: "user", content: `${"a".repeat(40)}!` } })),
+    ));
+
+  test("applies the filters before the regular expression scans anything", () => {
+    const space = workspace();
+    slowSession(space, 30);
+    const result = run(space, ["search", "(a+)+$|zebra", "--regex", "--tool", "claude", "--json"],
+      { AI_SESSIONS_REGEX_TIMEOUT_MS: "3000" });
+    expect(result.code).toBe(0);
+    expect(JSON.parse(result.out).results.length).toBeGreaterThan(0);
+  }, 90_000);
+
+  test("reports a search that did not finish as an error, in text and JSON", () => {
+    const space = workspace();
+    slowSession(space, 30);
+    const timedOut = run(space, ["search", "(a+)+$", "--regex", "--json"], { AI_SESSIONS_REGEX_TIMEOUT_MS: "2000" });
+    expect(timedOut.code).toBe(1);
+    expect(JSON.parse(timedOut.out).error).toContain("took longer than 2 s");
+  }, 90_000);
+
+  test("does not report a clean no-match when the engine gives up on a message", () => {
+    const space = workspace();
+    slowSession(space, 1);
+    const text = run(space, ["search", "(a+)+$", "--regex"]);
+    expect(text.code).toBe(1);
+    expect(text.err).toContain("incomplete");
+    expect(text.out).not.toContain("No matching sessions");
+    const json = run(space, ["search", "(a+)+$", "--regex", "--json"]);
+    expect(json.code).toBe(1);
+    expect(JSON.parse(json.out).error).toContain("incomplete");
+  }, 60_000);
+
   test("keeps terminal escapes out of the text output", () => {
     const space = workspace();
     const result = run(space, ["search", "stripes"]);
