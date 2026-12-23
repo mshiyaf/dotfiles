@@ -161,7 +161,7 @@ func (w *walker) checkCode(c *codeText, d dialect, ctx gitContext) *finding {
 	}
 	ctx.generated = true
 	for _, text := range c.texts {
-		if f := w.inspection.parseAndWalk(text, d, false, w.depth+1, ctx); f != nil {
+		if f := w.inspection.parseAndWalk(text, d, false, w.depth+1, w.childContext(ctx)); f != nil {
 			return f
 		}
 	}
@@ -455,6 +455,10 @@ func printfText(format string, args []value) string {
 			return b.String()
 		}
 	}
+}
+
+func (w *walker) wordMentions(word *syntax.Word) bool {
+	return word != nil && w.mentions(word)
 }
 
 // mentions reports a push in the literal text of the nodes, of the functions

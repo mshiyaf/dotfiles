@@ -126,6 +126,12 @@ func collectConstants(file *syntax.File, inference bool) (constants, map[string]
 					option := evalWord(args[0])
 					if !option.known || strings.HasPrefix(option.text, "-v") {
 						add("", value{})
+						if target := strings.TrimPrefix(option.text, "-v"); inference && option.known {
+							if target == "" && len(args) > 1 {
+								target = evalWord(args[1]).text
+							}
+							add(target, value{})
+						}
 					}
 				}
 			case "read", "mapfile", "readarray", "getopts", "unset":
@@ -520,7 +526,10 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 			}
 			if name != "" {
 				_, changedIFS := w.constants["IFS"]
+				// Every use keeps its unknown reading as well, so an unknown
+				// write need not hide the literal values.
 				_, unknownWrites := w.constants[""]
+				unknownWrites = unknownWrites && !w.inference
 				if w.inference && !unknownWrites && !quoted && changedIFS {
 					// IFS may leave an unquoted value whole.
 					for _, s := range w.constants[name] {

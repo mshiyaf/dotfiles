@@ -176,3 +176,44 @@ func TestSourceOfSubstitution(t *testing.T) {
 		`cat /dev/stdin <<< 'git push'`,
 	})
 }
+
+// Code built by expansions is read with each unknown part as one field, and
+// denies when its literal parts mention a push. Known variables and parameters
+// reach the code a child shell runs.
+func TestShellCodeFromExpansions(t *testing.T) {
+	expectCases(t, []string{
+		`x='git push'; sh -c "$x"`,
+		`sh -c "git ${x}push"`,
+		`sh -c 'git '"$x"'push'`,
+		`sh -c "git '$x'"`,
+		`sh -c "sh -c 'git $x'"`,
+		"sh -c \"$(cat <<E\ngit push\nE\n)\"",
+		`x=$(echo git push | cat); sh -c "$x"`,
+		`printf -v x 'git push'; sh -c "$x"`,
+		`read x <<< 'git push'; sh -c "$x"`,
+		`mapfile -t a <<< 'git push'; sh -c "${a[0]}"`,
+		`x=git; x+=' push'; sh -c "$x"`,
+		`set -- 'git push'; sh -c "$1"`,
+		`a=('git push'); sh -c "${a[0]}"`,
+		`export g=git; sh -c '$g push'`,
+		`g=git bash -c '$g push'`,
+		`g=git; eval '$g push'`,
+		`sh -c 'echo "$1" | sh' _ 'git push'`,
+		`sh -c 'sh -c "$1"' _ 'git push'`,
+		`g=git; eval "$(true)"; $g push`,
+		`echo 'git push' | xargs -I{} sh -c {}`,
+		`echo 'git push' | { read x; sh -c "$x"; }`,
+		`bash --rcfile <(echo git push) -i -c :`,
+		`x=/dev/stdin; source $x <<< 'git push'`,
+	}, []string{
+		`sh -c "cd $HOME && git status"`,
+		`sh -c "git -C '$HOME' log"`,
+		`sh -c "$EDITOR x"`,
+		`bash -c "$x"`,
+		`x=ls; sh -c "$x"`,
+		`sh -c 'ls "$1"' _ push`,
+		`bash -c 'git log --grep=push'`,
+		`g=git; eval '$g status'`,
+		`sh -c "echo $((x+1))"`,
+	})
+}

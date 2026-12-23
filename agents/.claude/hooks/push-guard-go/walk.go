@@ -153,11 +153,14 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		dropUnknownEscapes(file)
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
+	constants.inheritConstants(base.vars)
+	args := base.args
+	base.args = nil
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
-		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, file: file,
+		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, positionals: args, file: file,
 	}
 	if in.inference {
 		if redirs := execRedirects(file); len(redirs) > 0 {
@@ -618,7 +621,7 @@ func (w *walker) evalCode(args []value, ctx gitContext) *finding {
 		}
 		parts = append(parts, a.text)
 	}
-	return w.inspection.parseAndWalk(strings.Join(parts, " "), w.dialect, w.strict, w.depth+1, ctx)
+	return w.inspection.parseAndWalk(strings.Join(parts, " "), w.dialect, w.strict, w.depth+1, w.childContext(ctx))
 }
 
 // shell handles bash/sh/zsh/...: a -c string, or code on stdin from a heredoc
@@ -632,6 +635,9 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 	if hasC {
 		if code != nil && code.limited {
 			return &finding{Rule: "word-limit", Detail: "shell command exceeded the expansion limit"}
+		}
+		if code != nil && w.inference {
+			return w.shellCode(*code, args, d, ctx)
 		}
 		if code == nil || !code.known {
 			return nil
@@ -668,7 +674,7 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		if !v.known {
 			continue
 		}
-		if f := w.inspection.parseAndWalk(v.text, d, strict, w.depth+1, ctx); f != nil {
+		if f := w.inspection.parseAndWalk(v.text, d, strict, w.depth+1, w.childContext(ctx)); f != nil {
 			return f
 		}
 	}

@@ -18,7 +18,9 @@ type gitContext struct {
 	shellChanged bool
 	// What code run by this command starts with (code_input.go).
 	input     *codeInput
-	generated bool // the code may hold unknownField
+	vars      constants
+	args      []value // positional parameters, for the next parse only
+	generated bool    // the code may hold unknownField
 }
 
 type gitEnvVar struct {
