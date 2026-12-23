@@ -67,32 +67,44 @@ function realPath(file: string): string | null {
   }
 }
 
-// Regular files under root that look like transcripts. Links are followed, each real path once.
+// Regular files under root that look like transcripts. The root may be a link (login folders share
+// histories that way); links inside it are not followed.
 function* walk(root: string, wanted: (name: string) => boolean, seen: Set<string>, depth = 8): Generator<[string, string]> {
   const realRoot = realPath(root);
   if (!realRoot || seen.has(realRoot)) return;
   seen.add(realRoot);
-  for (const entry of listDirectory(root)) {
+  for (const entry of listDirectory(realRoot)) {
     const file = path.join(root, entry.name);
-    const real = entry.isSymbolicLink() ? realPath(file) : path.join(realRoot, entry.name);
-    if (!real) continue;
-    let stat: fs.Stats | fs.Dirent = entry;
-    if (entry.isSymbolicLink()) {
-      try {
-        stat = fs.statSync(real);
-      } catch {
-        continue;
-      }
-    }
-    if (stat.isDirectory()) {
+    const real = path.join(realRoot, entry.name);
+    if (entry.isDirectory()) {
       if (depth > 0) yield* walk(file, wanted, seen, depth - 1);
-    } else if (stat.isFile() && !seen.has(real)) {
-      const names = [entry.name, path.basename(real)];
-      if (names.some((name) => forbiddenName.test(name)) || !names.every(wanted)) continue;
+    } else if (entry.isFile() && !seen.has(real)) {
+      if (forbiddenName.test(entry.name) || !wanted(entry.name)) continue;
       seen.add(real);
       yield [file, real];
     }
   }
+}
+
+// Opens `real` (a resolved path) and checks what was actually opened: a plain file with one name,
+// reached without links, and not named like a credential. Callers read from the descriptor only.
+function openChecked(real: string): { fd: number; stat: fs.Stats } | null {
+  const { O_RDONLY, O_NOFOLLOW, O_NONBLOCK } = fs.constants;
+  let fd: number;
+  try {
+    fd = fs.openSync(real, O_RDONLY | O_NOFOLLOW | O_NONBLOCK);
+  } catch {
+    return null;
+  }
+  try {
+    const stat = fs.fstatSync(fd);
+    const opened = process.platform === "linux" ? fs.readlinkSync(`/proc/self/fd/${fd}`) : fs.realpathSync(real);
+    if (stat.isFile() && stat.nlink === 1 && opened === real && !forbiddenName.test(path.basename(opened))) {
+      return { fd, stat };
+    }
+  } catch {}
+  fs.closeSync(fd);
+  return null;
 }
 
 // The login folders ai-launch keeps, e.g. claude-work -> ["Work", path].
@@ -146,12 +158,14 @@ function discover(): Source[] {
 
   // brain/ also holds scratch files and uploads, so only the transcript itself is looked at.
   const brain = path.join(agyHome, "brain");
+  const realBrain = realPath(brain);
   for (const entry of listDirectory(brain)) {
     const logs = path.join(brain, entry.name, ".system_generated", "logs");
     for (const name of ["transcript_full.jsonl", "transcript.jsonl"]) {
       const file = path.join(logs, name);
       const real = realPath(file);
-      if (!real || path.basename(real) !== name || seen.has(real)) continue;
+      // Any link below brain/ changes the resolved path.
+      if (!real || real !== path.join(realBrain!, entry.name, ".system_generated", "logs", name) || seen.has(real)) continue;
       seen.add(real);
       sources.push({ tool: "agy", file, real, sub: false, id: entry.name, account: null });
       break;
@@ -365,22 +379,22 @@ function refresh(db: Database) {
     );
     const insert = db.query("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
     for (const source of sources) {
-      let stat: fs.Stats;
-      try {
-        stat = fs.statSync(source.real);
-      } catch {
-        continue;
-      }
-      const old = cached.get(source.real);
-      cached.delete(source.real);
-      if (old && old.mtime === stat.mtimeMs && old.size === stat.size) continue;
+      const opened = openChecked(source.real);
+      // A file that is no longer acceptable also leaves the index.
+      if (!opened) continue;
+      const { fd, stat } = opened;
       let parsed: Parsed;
       try {
-        const raw = fs.readFileSync(source.real);
+        const old = cached.get(source.real);
+        cached.delete(source.real);
+        if (old && old.mtime === stat.mtimeMs && old.size === stat.size) continue;
+        const raw = fs.readFileSync(fd);
         const text = (source.real.endsWith(".zst") ? Bun.zstdDecompressSync(raw) : raw).toString("utf8");
         parsed = parsers[source.tool](text, source);
       } catch {
         continue;
+      } finally {
+        fs.closeSync(fd);
       }
       // The id ends up on a command line, so anything unusual is left out.
       if (!validId.test(parsed.id)) parsed.messages = [];

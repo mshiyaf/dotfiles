@@ -263,7 +263,7 @@ describe("ai-sessions credential files", () => {
       for (const name of ["openSync", "readFileSync", "createReadStream", "open", "readFile"]) {
         const original = (fs as any)[name];
         (fs as any)[name] = function (file: unknown, ...rest: unknown[]) {
-          fs.appendFileSync(${JSON.stringify(log)}, String(file) + "\\n");
+          if (typeof file === "string") fs.appendFileSync(${JSON.stringify(log)}, file + "\\n");
           return original.call(this, file, ...rest);
         };
       }
@@ -276,6 +276,25 @@ describe("ai-sessions credential files", () => {
     expect(opened).toContain(space.claudeFile);
     const names = opened.map((file) => path.basename(fs.realpathSync(file)));
     expect(names.filter((name) => /auth|credential|secret|token|\.key$/i.test(name))).toEqual([]);
+  });
+});
+
+describe("ai-sessions transcript files", () => {
+  test("does not read through links inside a history or from hard-linked files", () => {
+    const space = workspace();
+    const sessions = path.join(space.home, ".pi/agent/sessions");
+    const leak = (id: string) => lines(
+      { type: "session", id, cwd: space.work },
+      { type: "message", message: { role: "user", content: "leaked-marker" } },
+    );
+    write(path.join(space.home, ".pi/agent/auth.json"), leak("hard"));
+    fs.linkSync(path.join(space.home, ".pi/agent/auth.json"), path.join(sessions, "notes.jsonl"));
+    write(path.join(space.root, "outside/file.jsonl"), leak("soft"));
+    link(path.join(space.root, "outside/file.jsonl"), path.join(sessions, "linked.jsonl"));
+    link(path.join(space.root, "outside"), path.join(sessions, "linked-folder"));
+    link(path.join(space.root, "outside/file.jsonl"),
+      path.join(space.home, ".gemini/antigravity-cli/brain/y/.system_generated/logs/transcript.jsonl"));
+    expect(search(space, "leaked-marker")).toEqual([]);
   });
 });
 
