@@ -1,10 +1,10 @@
 #!/usr/bin/env bun
 
-import { Database } from "bun:sqlite";
+import { Database, constants } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
-import { fileURLToPath } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 
 const tools = ["claude", "codex", "pi", "agy", "amp"] as const;
 type Tool = (typeof tools)[number];
@@ -416,10 +416,15 @@ function refresh(db: Database) {
 // agy keeps the folder of each conversation in its summary database, not in the transcript.
 function agyFolders(): Map<string, string> {
   const folders = new Map<string, string>();
-  const file = path.join(agyHome, "conversation_summaries.db");
-  if (!fs.existsSync(file)) return folders;
+  const home_ = realPath(agyHome);
+  if (!home_) return folders;
+  const file = path.join(home_, "conversation_summaries.db");
+  const checked = openChecked(file);
+  if (!checked) return folders;
   try {
-    const db = new Database(file, { readonly: true });
+    // immutable: nothing is locked or written, and no journal files are opened beside it.
+    const db = new Database(`${pathToFileURL(file).href}?mode=ro&immutable=1`,
+      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
     try {
       const rows = db.query("SELECT conversation_id, workspace_uris FROM conversation_summaries").all() as
         { conversation_id: string; workspace_uris: string }[];
@@ -434,19 +439,21 @@ function agyFolders(): Map<string, string> {
     }
   } catch {
     // Sessions are still searchable without their folder.
+  } finally {
+    fs.closeSync(checked.fd);
   }
   return folders;
 }
 
 // All sessions, or those for which some file is in `matches`.
-function sessions(db: Database, matches: Set<string> | null): Session[] {
+function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): Session[] {
   const rows = db.query("SELECT path, tool, id, sub, cwd, first, last, account FROM files WHERE body != '' ORDER BY sub, path")
     .all() as (FileRow & { account: string | null })[];
   const markers = new Map(
     (db.query("SELECT key, account FROM accounts").all() as { key: string; account: string }[])
       .map((row) => [row.key, row.account]),
   );
-  const agy = agyFolders();
+  const agy = withAgy ? agyFolders() : new Map<string, string>();
   const found = new Map<string, Session>();
   for (const row of rows) {
     const key = `${row.tool}:${row.id}`;
@@ -575,7 +582,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
 
   const db = openCache();
   refresh(db);
-  const results = sessions(db, matchingFiles(db, query, pattern, regex))
+  const results = sessions(db, matchingFiles(db, query, pattern, regex), !tool || tool === "agy")
     .filter((session) => (!tool || session.tool === tool) && session.last >= since &&
       (!account || session.account.toLowerCase() === account))
     .slice(0, limit)
@@ -609,7 +616,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
 function open(tool: Tool, id: string, inHc: boolean) {
   const db = openCache();
   refresh(db);
-  const session = sessions(db, null).find((entry) => entry.tool === tool && entry.id === id);
+  const session = sessions(db, null, tool === "agy").find((entry) => entry.tool === tool && entry.id === id);
   if (!session) throw new Error(`No ${tool} session with id ${id}.`);
   console.log(`folder: ${session.cwd ?? "(unknown)"}\nresume: ${shellResume(session)}`);
   if (!inHc) return;

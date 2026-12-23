@@ -124,6 +124,26 @@ function run(space: Workspace, args: string[], env: Record<string, string> = {},
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
 
+// Logs every path the script opens through node:fs, and can run code on each of them.
+function spy(space: Workspace, onOpen = "") {
+  const log = path.join(space.root, "opened.log");
+  const file = path.join(space.root, "spy.ts");
+  write(file, `
+    import fs from "node:fs";
+    for (const name of ["openSync", "readFileSync", "createReadStream", "open", "readFile"]) {
+      const original = (fs as any)[name];
+      (fs as any)[name] = function (file: unknown, ...rest: unknown[]) {
+        if (typeof file === "string") {
+          fs.appendFileSync(${JSON.stringify(log)}, file + "\\n");
+          ${onOpen}
+        }
+        return original.call(this, file, ...rest);
+      };
+    }
+  `);
+  return { file, opened: () => fs.readFileSync(log, "utf8").split("\n").filter(Boolean), clear: () => fs.rmSync(log, { force: true }) };
+}
+
 function search(space: Workspace, query: string, ...flags: string[]) {
   const result = run(space, ["search", query, "--json", ...flags]);
   expect(result.err).toBe("");
@@ -256,22 +276,11 @@ describe("ai-sessions credential files", () => {
     link(path.join(space.home, ".claude/.credentials.json"),
       path.join(space.home, ".gemini/antigravity-cli/brain/x/.system_generated/logs/transcript.jsonl"));
 
-    const log = path.join(space.root, "opened.log");
-    const spy = path.join(space.root, "spy.ts");
-    write(spy, `
-      import fs from "node:fs";
-      for (const name of ["openSync", "readFileSync", "createReadStream", "open", "readFile"]) {
-        const original = (fs as any)[name];
-        (fs as any)[name] = function (file: unknown, ...rest: unknown[]) {
-          if (typeof file === "string") fs.appendFileSync(${JSON.stringify(log)}, file + "\\n");
-          return original.call(this, file, ...rest);
-        };
-      }
-    `);
-    const result = run(space, ["search", "leaked-marker", "--json"], {}, spy);
+    const watch = spy(space);
+    const result = run(space, ["search", "leaked-marker", "--json"], {}, watch.file);
     expect(result.err).toBe("");
     expect(JSON.parse(result.out)).toEqual([]);
-    const opened = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+    const opened = watch.opened();
     // The spy does see transcript reads.
     expect(opened).toContain(space.claudeFile);
     const names = opened.map((file) => path.basename(fs.realpathSync(file)));
@@ -295,6 +304,30 @@ describe("ai-sessions transcript files", () => {
     link(path.join(space.root, "outside/file.jsonl"),
       path.join(space.home, ".gemini/antigravity-cli/brain/y/.system_generated/logs/transcript.jsonl"));
     expect(search(space, "leaked-marker")).toEqual([]);
+  });
+});
+
+describe("ai-sessions agy summaries", () => {
+  const database = (space: Workspace) => path.join(space.home, ".gemini/antigravity-cli/conversation_summaries.db");
+
+  test("ignores a summaries database that is a link or has a second name", () => {
+    for (const make of [fs.symlinkSync, fs.linkSync]) {
+      const space = workspace();
+      const elsewhere = path.join(space.root, "elsewhere.db");
+      fs.renameSync(database(space), elsewhere);
+      make(elsewhere, database(space));
+      expect(search(space, "narwhal")[0]).toMatchObject({ sessionId: ids.agy, cwd: null });
+    }
+  });
+
+  test("opens it only when agy is searched", () => {
+    const space = workspace();
+    const watch = spy(space);
+    expect(run(space, ["search", "a", "--json"], {}, watch.file).code).toBe(0);
+    expect(watch.opened()).toContain(database(space));
+    watch.clear();
+    expect(run(space, ["search", "a", "--tool", "pi", "--json"], {}, watch.file).code).toBe(0);
+    expect(watch.opened()).not.toContain(database(space));
   });
 });
 
