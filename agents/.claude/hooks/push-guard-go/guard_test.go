@@ -1613,3 +1613,21 @@ func TestZshUnknownANSICEscapesInWrapperCode(t *testing.T) {
 		}
 	}
 }
+
+// A write whose value is not known leaves the literal values of the same name
+// possible, whichever comes first.
+func TestConstantsBesideUnknownWrites(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"read g </dev/null; g=git; $g push", "g=$(cat x); g=git; $g push", "g=git; read g </dev/null; $g push",
+			"for g in $x git; do $g push; done", "read s; s=push; git $s",
+		} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{"read g; $g push", "read g; g=ls; $g push", "g=$(cat x); g=git; $g status", "read g; g=git; echo $g push"} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

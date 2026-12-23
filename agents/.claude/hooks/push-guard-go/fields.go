@@ -36,6 +36,15 @@ func collectConstants(file *syntax.File, inference bool) (constants, map[string]
 			written[name] = true
 		}
 		old, seen := values[name]
+		if inference && name != "" && len(old) < maxFieldChoices {
+			// Every use also keeps its unknown reading, so an unknown write
+			// need not hide the literal ones.
+			if !v.known {
+				values[name] = old
+				return
+			}
+			seen = false
+		}
 		if !v.known || seen && old == nil || len(old) >= maxFieldChoices {
 			values[name] = nil
 			return
