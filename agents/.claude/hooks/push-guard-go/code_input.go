@@ -206,7 +206,7 @@ func (in *codeInput) content() *codeText {
 			continue
 		}
 		texts := in.w.redirectText(r)
-		c.texts = append(c.texts, texts...)
+		c.texts = append(append(c.texts, texts...), in.w.substTexts(r)...)
 		if slices.ContainsFunc(texts, func(s string) bool { return strings.Contains(s, unknownField) }) {
 			c.uncertain = true
 		}
@@ -288,6 +288,33 @@ func (w *walker) partsText(parts []syntax.WordPart, fields func(syntax.WordPart)
 		result[i] = string(t)
 	}
 	return result
+}
+
+// substTexts is what the command substitutions in a node can print, also those
+// in the values of the variables it uses.
+func (w *walker) substTexts(root syntax.Node) []string {
+	var texts []string
+	seen := map[string]bool{}
+	var look func(syntax.Node)
+	look = func(root syntax.Node) {
+		syntax.Walk(root, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.CmdSubst:
+				texts = append(texts, w.printedCode(stmtNodes(x.Stmts))...)
+				return false
+			case *syntax.ParamExp:
+				if x.Param != nil && !seen[x.Param.Value] {
+					seen[x.Param.Value] = true
+					for _, value := range w.assignments(x.Param.Value) {
+						look(value)
+					}
+				}
+			}
+			return true
+		})
+	}
+	look(root)
+	return texts
 }
 
 func unescapeHeredoc(s string) string {

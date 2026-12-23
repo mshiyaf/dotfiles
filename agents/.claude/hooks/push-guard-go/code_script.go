@@ -12,7 +12,8 @@ import (
 // substCode checks the output of a process substitution read as a script.
 func (w *walker) substCode(x *syntax.ProcSubst, d dialect, ctx gitContext) *finding {
 	in := &codeInput{w: w, stmts: x.Stmts}
-	return w.checkCode(in.content(), d, ctx)
+	// The substitution can pass the input on, as in bash <(cat).
+	return first(w.checkCode(in.content(), d, ctx), w.inputCode(d, ctx))
 }
 
 // scriptArgument checks a script file name that stands for text in this

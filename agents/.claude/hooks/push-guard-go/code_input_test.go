@@ -221,6 +221,27 @@ func TestShellCodeFromExpansions(t *testing.T) {
 	})
 }
 
+// The output of a substitution is read as code where a shell runs it, and a
+// substitution can pass the shell's own input on.
+func TestCodeFromSubstitutionOutput(t *testing.T) {
+	expectCases(t, []string{
+		`sh -c "$(cat <<< 'git p${y}ush')"`,
+		`sh -c "$(printf 'g=git; $\x67 \x70ush\n')"`,
+		`sh -c "$({ printf %s 'git p'; printf %s '${y}ush'; })"`,
+		`x=$(cat <<< 'git p${y}ush'); sh -c "$x"`,
+		`sh <<< "$(cat <<< 'git p${y}ush')"`,
+		`echo 'git p${y}ush' | sh <(cat)`,
+		`exec < <(echo 'git p${y}ush'); sh <(cat)`,
+		`echo 'git p${y}ush' | bash -c "$(cat)"`,
+		`printf '\x67it p\x75sh\n' | { read -r l; sh -c "$l"; }`,
+	}, []string{
+		`sh -c "$(cat <<< 'git status')"`,
+		`echo 'git status' | sh <(cat)`,
+		`echo 'git status' | bash -c "$(cat)"`,
+		`echo "$(cat <<< 'git push')"`,
+	})
+}
+
 // zsh's emulate runs the code after -c.
 func TestEmulateCode(t *testing.T) {
 	expectCases(t, []string{

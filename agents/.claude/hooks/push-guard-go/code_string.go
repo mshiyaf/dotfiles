@@ -36,7 +36,11 @@ func (c constants) inheritConstants(outer constants) {
 func (w *walker) unknownCode(v value, d dialect, ctx gitContext) *finding {
 	c := &codeText{texts: []string{v.code()}, uncertain: true}
 	c.mentions = mentionsPush(v.text) || w.wordMentions(v.word) || ctx.inputMentions()
-	return w.checkCode(c, d, ctx)
+	if v.word != nil {
+		c.texts = append(c.texts, w.substTexts(v.word)...)
+	}
+	// The unknown part can be the input, as in sh -c "$(cat)".
+	return first(w.checkCode(c, d, ctx), w.inputCode(d, ctx))
 }
 
 func (w *walker) codeArgument(v value, d dialect, ctx gitContext) *finding {
