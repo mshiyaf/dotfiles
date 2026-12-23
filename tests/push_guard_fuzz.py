@@ -8,8 +8,8 @@ configuration in an empty directory):
 
 - Every command where Python denies and Go allows runs through the bwrap
   execution oracle (tests/push_guard_oracle.py). A hit is a gate failure, and
-  so is a command the oracle could not check (no start marker from the
-  target shell itself, or no recorded exit status).
+  so is a command the oracle could not check (it did not start, or
+  did not finish within the timeout).
 - Every command Go allows is checked with `bash -n`, `bash -O extglob -n`,
   `zsh -n` and `zsh -o extendedglob -n`; one that all four reject is a gate
   failure.
@@ -370,7 +370,7 @@ def run_gate(args, destination):
                     if found:
                         hits.append({"command": command, "variants": sorted(found)})
                     elif missed:
-                        # No sandbox evidence: the command was not checked.
+                        # It did not run to its end: the command was not checked.
                         unchecked.append({"command": command, "variants": missed})
                 oracle_runs, oracle_timeouts = oracle.runs, oracle.timeouts
     summary = {

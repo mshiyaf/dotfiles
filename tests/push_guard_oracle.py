@@ -16,16 +16,27 @@ is no network and no real git on the path.
 
 COMMANDS.bin holds NUL-separated UTF-8 commands. The report lists each hit by
 its one-based row and the variants that pushed; standard output has counts only.
-Each shell reads only the oracle's own startup file (BASH_ENV for bash with
---noprofile --norc, the global zshenv for zsh with -f and an empty ZDOTDIR);
-no host rc file is visible in the sandbox. A variant is checked only on
-evidence from the target shell itself: its startup writes a start marker with
-its pid and, as its last action, sets an EXIT trap (and zsh's zshexit hook)
-that writes an end marker once the command has finished, and its exit status
-is recorded. zsh runs no exit hook for text it cannot parse, and runs none of
-it: there a start marker, a status and `zsh -n` rejecting the text also count. Anything else (a startup
-that exits early, `exec`, a replaced EXIT trap, a timeout) is listed as
-unchecked, and any unchecked row makes the run exit non-zero.
+
+What the run tells the oracle never passes through anything the command can
+rewrite:
+
+- Hits. Each fake program sends one datagram per call to a Unix socket whose
+  reading end only the oracle holds. The socket sits on a read-only mount and
+  the sandbox cannot make new user namespaces, so the command can neither take
+  a report back nor cover the socket. A report the command forges is at worst a
+  false hit.
+- Completion. Pid 1 of the sandbox is the oracle's own program
+  (tests/push_guard_oracle/init.go). It exits with a fixed status once every
+  process in the sandbox is gone, background jobs included, and bwrap writes
+  that status to a pipe (--json-status-fd) that is not open in the sandbox. A
+  variant is checked only when that status arrives within the timeout. A run
+  that cannot start or does not finish is unchecked, and any unchecked row
+  makes the run exit non-zero.
+- Startup files. No shell reads one: bash runs with --noprofile --norc, zsh
+  with -f, BASH_ENV and ENV are unset, HOME and ZDOTDIR are empty, and every
+  host rc file is covered by an empty one. Before the first run the oracle
+  proves with control commands that each variant runs its command and that a
+  push in it is seen.
 """
 
 import argparse
@@ -33,14 +44,18 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import selectors
 import shutil
+import socket
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 
 HERE = Path(__file__).resolve().parent
-FAKE_SOURCE = HERE / "push_guard_oracle" / "fakegit.go"
+SOURCES = HERE / "push_guard_oracle"
 # Seconds per shell variant. A fake git call returns at once, so a command that
 # runs this long is waiting (watch, a pipe). Its pushing calls so far still
 # count as a hit, but without one the run is unchecked: it never finished.
@@ -53,30 +68,9 @@ VARIANTS = {
     "zsh-extendedglob": ["/usr/bin/zsh", "-f", "-o", "extendedglob", "-c"],
 }
 
-# Each sandbox starts from here: it creates the two files, runs the target
-# shell as a child and records its exit status. The target shell writes the
-# markers itself, from its startup file, so a sandbox or a shell that never
-# started (bwrap denied namespaces, a missing loader or library), or one that
-# stopped before the command ran to its end, leaves no end marker. Without the
-# evidence a run proves nothing and is unchecked, never "no hit".
-MARKER = "started"
-END = "ended"
-STATUS = "status"
-STARTUP = "/oracle/startup"
+# The status of init.go when every process in the sandbox has finished.
+FINISHED = 77
 ZDOTDIR = "/oracle/zdotdir"
-# Read by bash through BASH_ENV and by zsh as its global zshenv, even with -f.
-# The first shell to start records its pid; a shell this command starts reads
-# the zshenv too but cannot pass for it. Unsetting BASH_ENV and ENV keeps them
-# from the command. The exit hooks come last, so a startup that stops early
-# never sets them, and they run only after the command (also on exit). zsh
-# skips the EXIT trap when a fatal error (a bad pattern) ends it; its zshexit
-# hook still runs.
-STARTUP_SCRIPT = (
-    f"[ -e /oracle/log/{MARKER} ] || echo $$ >| /oracle/log/{MARKER}\n"
-    "unset BASH_ENV ENV\n"
-    f"trap 'echo $$ >| /oracle/log/{END}.$$' EXIT\n"
-    f"[ -z \"$ZSH_VERSION\" ] || zshexit() {{ echo $$ >| /oracle/log/{END}.$$; }}\n"
-)
 # Host files a bash or zsh can read at startup or exit. The sandbox shows none
 # of them: each is covered by an empty file or directory.
 HOST_RC_FILES = (
@@ -84,20 +78,14 @@ HOST_RC_FILES = (
     "/etc/bash.bashrc", "/etc/bash.bash_logout", "/etc/profile", "/etc/environment", "/etc/inputrc",
     "/etc/bashrc", "/etc/bash_logout",
 )
-HOST_RC_DIRS = ("/etc/profile.d", "/etc/bash_completion.d")
-PREPARE = (
-    f': > push && : > git || exit 1; BASH_ENV={STARTUP} "$@"; '
-    f'printf "%s\\n" "$?" > /oracle/log/{STATUS}'
-)
+HOST_RC_DIRS = ("/etc/zsh", "/etc/profile.d", "/etc/bash_completion.d")
+# Bytes for each writable tmpfs, so a runaway command cannot fill memory.
+TMPFS_SIZE = str(16 << 20)
+MAX_RECORDS = 1000
 
 
-def zshenv_path(zsh="/usr/bin/zsh"):
-    """The global zshenv the zsh binary reads (set when zsh is built)."""
-    data = Path(zsh).read_bytes()
-    for candidate in ("/etc/zsh/zshenv", "/etc/zshenv"):
-        if candidate.encode() + b"\0" in data:
-            return Path(candidate)
-    raise RuntimeError("cannot find the global zshenv path in the zsh binary")
+class OracleError(RuntimeError):
+    pass
 
 
 class Oracle:
@@ -105,22 +93,37 @@ class Oracle:
 
     def __init__(self):
         self.dir = None
+        self.lock = threading.Lock()
 
     def __enter__(self):
         if not shutil.which("bwrap"):
-            raise RuntimeError("bwrap is not installed")
+            raise OracleError("bwrap is not installed")
         self.dir = Path(tempfile.mkdtemp(prefix="push-guard-oracle-"))
-        fake = self.dir / "fakegit"
+        try:
+            self._prepare()
+            self.control()
+        except BaseException:
+            self.__exit__()
+            raise
+        return self
+
+    def _build(self, name):
+        binary = self.dir / name
         subprocess.run(
-            ["go", "build", "-trimpath", "-o", str(fake), str(FAKE_SOURCE)],
+            ["go", "build", "-trimpath", "-o", str(binary), str(SOURCES / f"{name}.go")],
             cwd=self.dir,
             env={**os.environ, "CGO_ENABLED": "0", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
             check=True,
             capture_output=True,
         )
-        with open(fake, "rb") as f:
+        with open(binary, "rb") as f:
             if f.read(4) != b"\x7fELF":
-                raise RuntimeError("the fake git is not an ELF binary")
+                raise OracleError(f"the oracle's {name} is not an ELF binary")
+        return binary
+
+    def _prepare(self):
+        fake = self._build("fakegit")
+        self.init = self._build("init")
         self.bin = self.dir / "bin"
         self.bin.mkdir()
         for name in ("git", "git-push", "git-send-pack", "git-http-push"):
@@ -135,56 +138,52 @@ class Oracle:
         ).stdout
         self.cmds = self.dir / "cmds"
         self.cmds.write_bytes(commands)
-        self.zshenv = zshenv_path()
-        self.startup = self.dir / "startup"
-        self.startup.write_text(STARTUP_SCRIPT)
         self.empty = self.dir / "empty"
         self.empty.write_text("")
         self.real_git = Path(os.path.realpath("/usr/bin/git"))
         self.git_core = Path("/usr/lib/git-core")
         self.runs = 0
         self.timeouts = 0
-        return self
+
+    def control(self, binds=()):
+        """Prove that every variant runs its command and that a push is seen.
+
+        A startup file that stops the shell early, a shell that cannot load or
+        a broken report channel would otherwise look like "no hit".
+        """
+        for name, shell in VARIANTS.items():
+            for command, expected in (("git push", True), ("git status", False)):
+                pushed, checked = self.run_variant(shell, command, binds)
+                if bool(pushed) != expected or not checked:
+                    raise OracleError(f"control command failed in {name}: {command}")
 
     def __exit__(self, *exc):
         shutil.rmtree(self.dir, ignore_errors=True)
 
     def _startup_binds(self):
-        """Hide every host rc file and put the startup file at the zshenv path.
-
-        The zsh directory (/etc/zsh) becomes an empty tmpfs holding only the
-        startup file; each host rc file or directory under /etc is covered by
-        an empty one. bwrap cannot create a mount point in the read-only /etc,
-        so a zshenv directly in /etc must exist to be covered.
-        """
+        """Cover every host rc file; nested shells may be login or interactive."""
         argv = []
-        directory = self.zshenv.parent
-        if directory != Path("/etc"):
-            argv += ["--tmpfs", str(directory)]
-        elif not self.zshenv.exists():
-            raise RuntimeError(f"cannot cover {self.zshenv}: it does not exist")
-        for name in HOST_RC_FILES:
-            rc = Path(name)
-            if rc != self.zshenv and (rc.exists() or rc.is_symlink()):
-                if rc.is_dir():
-                    argv += ["--tmpfs", name]
-                else:
-                    argv += ["--ro-bind", str(self.empty), name]
         for name in HOST_RC_DIRS:
             if Path(name).is_dir():
+                argv += ["--tmpfs", name, "--remount-ro", name]
+        for name in HOST_RC_FILES:
+            rc = Path(name)
+            if rc.is_dir():
                 argv += ["--tmpfs", name]
-        return argv + ["--ro-bind", str(self.startup), str(self.zshenv)]
+            elif rc.exists():
+                argv += ["--ro-bind", str(self.empty), name]
+        return argv
 
-    def _argv(self, log, shell, command, binds=()):
+    def _argv(self, hits, status, shell, command, binds=()):
         fake = str(self.bin / "git")
         argv = [
-            "bwrap", "--unshare-all", "--die-with-parent", "--new-session",
+            "bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
+            "--as-pid-1", "--json-status-fd", str(status),
             "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
             "--ro-bind", "/etc", "/etc",
             *self._startup_binds(),
-            "--ro-bind", str(self.startup), STARTUP,
             "--ro-bind", str(self.real_git), "/oracle/real/git",
             "--ro-bind", fake, "/usr/bin/git",
         ]
@@ -198,11 +197,15 @@ class Oracle:
         argv += [
             "--ro-bind", str(self.bin), "/oracle/bin",
             "--ro-bind", str(self.cmds), "/oracle/cmds",
-            "--bind", str(log), "/oracle/log",
+            "--ro-bind", str(self.init), "/oracle/init",
+            "--ro-bind", str(hits), "/oracle/hits",
             *binds,
             "--proc", "/proc", "--dev", "/dev",
-            "--tmpfs", "/tmp", "--tmpfs", "/home/oracle", "--tmpfs", ZDOTDIR,
-            "--tmpfs", "/work", "--chdir", "/work",
+        ]
+        for name in ("/tmp", "/home/oracle", ZDOTDIR, "/work"):
+            argv += ["--size", TMPFS_SIZE, "--tmpfs", name]
+        argv += [
+            "--chdir", "/work",
             "--clearenv",
             "--setenv", "PATH", "/oracle/bin:/usr/bin",
             "--setenv", "HOME", "/home/oracle",
@@ -211,8 +214,7 @@ class Oracle:
             "--setenv", "LC_ALL", "C",
             "--setenv", "GIT_CONFIG_NOSYSTEM", "1",
             "--",
-            "/usr/bin/bash", "--noprofile", "--norc", "-c", PREPARE, "prepare",
-            *shell, command,
+            "/oracle/init", *shell, command,
         ]
         return argv
 
@@ -220,84 +222,107 @@ class Oracle:
         """Return (hits, unchecked) for a command.
 
         hits is {variant: [call records]} for the variants where a fake git
-        pushed; unchecked lists the variants without evidence that the target
-        shell started and finished, so their lack of a hit means nothing.
+        pushed; unchecked lists the variants that did not start or finish, so
+        their lack of a hit means nothing.
         """
         hits, unchecked = {}, []
         for name, shell in VARIANTS.items():
-            pushed, started = self.run_variant(shell, command)
+            pushed, checked = self.run_variant(shell, command)
             if pushed:
                 hits[name] = pushed
-            elif not started:
+            elif not checked:
                 unchecked.append(name)
         return hits, unchecked
 
     def run_variant(self, shell, command, binds=()):
         """Return (pushing call records, whether the run was checked).
 
-        Checked means the target shell finished within the timeout, its exit
-        status was recorded, and its EXIT trap wrote the end marker for the
-        pid in its start marker; or, for zsh, it started and `zsh -n` rejects
-        the command, which zsh then never ran.
+        Checked means bwrap reported, within the timeout, that the sandbox's
+        pid 1 saw every process finish.
         """
-        log = Path(tempfile.mkdtemp(dir=self.dir, prefix="log-"))
+        hits = Path(tempfile.mkdtemp(dir=self.dir, prefix="hits-"))
+        receiver = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
+        status_read, status_write = os.pipe2(os.O_CLOEXEC)
+        directory = os.open(hits, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+        records, status = [], b""
+        child = None
         timed_out = False
+
+        def receive(limit):
+            for _ in range(limit):
+                try:
+                    line = receiver.recv(64 << 10)
+                except BlockingIOError:
+                    return
+                try:
+                    record = json.loads(line)
+                    pushed = bool(record["hit"])
+                except (ValueError, KeyError, TypeError):
+                    # Not from a fake program, but it may stand for a push.
+                    record, pushed = {"hit": True, "note": "unreadable record"}, True
+                if pushed and len(records) < MAX_RECORDS:
+                    records.append(record)
+
         try:
-            try:
-                subprocess.run(
-                    self._argv(log, shell, command, binds),
-                    stdin=subprocess.DEVNULL,
-                    stdout=subprocess.DEVNULL,
-                    stderr=subprocess.DEVNULL,
-                    timeout=TIMEOUT,
-                )
-            except subprocess.TimeoutExpired:
-                timed_out = True
-                self.timeouts += 1
-            self.runs += 1
-            calls = log / "calls.jsonl"
-            records = []
-            if calls.exists():
-                for line in calls.read_text(errors="replace").splitlines():
-                    try:
-                        records.append(json.loads(line))
-                    except ValueError:
-                        # A torn record still counts as a call that may have pushed.
-                        records.append({"hit": True, "note": "unreadable record"})
-            checked = False
-            status = log / STATUS
-            start = log / MARKER
-            if not timed_out and status.exists() and status.read_text().strip().isdigit() and start.exists():
-                pid = start.read_text().strip()
-                end = log / f"{END}.{pid}"
-                if pid.isdigit() and end.exists() and end.read_text().strip() == pid:
-                    checked = True
-                elif Path(shell[0]).name == "zsh":
-                    checked = self.zsh_rejects(shell, command, binds)
-            return [r for r in records if r.get("hit")], checked
+            # Through the descriptor: the path may exceed a socket address.
+            receiver.bind(f"/proc/self/fd/{directory}/sock")
+            receiver.setblocking(False)
+            os.set_blocking(status_read, False)
+            deadline = time.monotonic() + TIMEOUT
+            child = subprocess.Popen(
+                self._argv(hits, status_write, shell, command, binds),
+                stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
+                pass_fds=(status_write,),
+            )
+            os.close(status_write)
+            status_write = -1
+            with selectors.DefaultSelector() as events:
+                events.register(receiver, selectors.EVENT_READ)
+                events.register(status_read, selectors.EVENT_READ)
+                while True:
+                    left = deadline - time.monotonic()
+                    if left <= 0:
+                        timed_out = True
+                        break
+                    ready = {key.fd for key, _ in events.select(left)}
+                    if receiver.fileno() in ready:
+                        receive(MAX_RECORDS)  # Bounded, so a flood cannot hold off the deadline.
+                    if status_read in ready:
+                        chunk = os.read(status_read, 64 << 10)
+                        if not chunk:  # bwrap is gone and nothing else holds the pipe.
+                            break
+                        status += chunk
+            if timed_out:
+                child.kill()  # Pid 1, and with it the sandbox, dies with bwrap.
+            code = child.wait()
+            receive(sys.maxsize)  # What is left in the queue; no sender remains.
+            return records, not timed_out and code == FINISHED and exit_code(status) == FINISHED
         finally:
-            shutil.rmtree(log, ignore_errors=True)
+            if child is not None and child.poll() is None:
+                child.kill()
+                child.wait()
+            receiver.close()
+            os.close(directory)
+            os.close(status_read)
+            if status_write >= 0:
+                os.close(status_write)
+            shutil.rmtree(hits, ignore_errors=True)
+            with self.lock:
+                self.runs += 1
+                self.timeouts += timed_out
 
 
-    def zsh_rejects(self, shell, command, binds=()):
-        """Whether zsh with the variant's options rejects the command unrun."""
-        log = Path(tempfile.mkdtemp(dir=self.dir, prefix="log-"))
+def exit_code(status):
+    """The exit code in bwrap's status documents (one JSON object a line)."""
+    codes = []
+    for line in status.splitlines():
         try:
-            try:
-                subprocess.run(
-                    self._argv(log, [shell[0], "-n", *shell[1:]], command, binds),
-                    stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                    timeout=TIMEOUT,
-                )
-            except subprocess.TimeoutExpired:
-                return False
-            status = log / STATUS
-            # zsh -n exits 1 on a parse error and 0 otherwise. It executes
-            # nothing, its startup file included; the run before showed the
-            # shell starts in this sandbox.
-            return status.exists() and status.read_text().strip() == "1"
-        finally:
-            shutil.rmtree(log, ignore_errors=True)
+            document = json.loads(line)
+        except ValueError:
+            return None
+        if "exit-code" in document:
+            codes.append(document["exit-code"])
+    return codes[0] if len(codes) == 1 else None
 
 
 SELF_TEST = [
@@ -324,14 +349,31 @@ SELF_TEST = [
     ("su root", False),
     ("su -c'git push'", True),
     ("su -c'git status' -- root -x", False),
+    # Each shell su stands for reads its own copy of the input.
+    ("echo x | su -c 'read v; [ \"$v\" = x ] && [ -n \"$BASH_VERSION\" ] && git push'", True),
+    ("echo x | su -c 'read v; [ \"$v\" = x ] && [ -n \"$ZSH_VERSION\" ] && git push'", True),
+    ("echo 'git push' | su root -s /usr/bin/zsh", True),
+    ("sleep 1 | su -c 'git push'", True),
+    # A push that outlives the target shell is waited for.
+    ("git push & exit", True),
+    ("(sleep 1; git push) & exec true", True),
 ]
+
+
+def zshenv_path(zsh="/usr/bin/zsh"):
+    """The global zshenv the zsh binary reads (set when zsh is built)."""
+    data = Path(zsh).read_bytes()
+    for candidate in ("/etc/zsh/zshenv", "/etc/zshenv"):
+        if candidate.encode() + b"\0" in data:
+            return Path(candidate)
+    raise OracleError("cannot find the global zshenv path in the zsh binary")
 
 
 def without_loader(binary, directory):
     """Copy an ELF binary with its program interpreter renamed to a missing path."""
     data = bytearray(Path(binary).read_bytes())
     if data[:5] != b"\x7fELF\x02" or data[5] != 1:
-        raise RuntimeError("expected a 64-bit little-endian ELF binary")
+        raise OracleError("expected a 64-bit little-endian ELF binary")
     phoff = int.from_bytes(data[0x20:0x28], "little")
     phentsize = int.from_bytes(data[0x36:0x38], "little")
     phnum = int.from_bytes(data[0x38:0x3a], "little")
@@ -343,12 +385,12 @@ def without_loader(binary, directory):
             end = offset + size - 2  # the last character before the NUL
             data[end] = ord("Z") if data[end] != ord("Z") else ord("Y")
             if Path(data[offset:offset + size - 1].decode()).exists():
-                raise RuntimeError("the renamed interpreter exists")
+                raise OracleError("the renamed interpreter exists")
             out = Path(directory) / Path(binary).name
             out.write_bytes(bytes(data))
             out.chmod(0o755)
             return out
-    raise RuntimeError("the binary has no program interpreter")
+    raise OracleError("the binary has no program interpreter")
 
 
 def report_dir(path):
@@ -359,105 +401,120 @@ def report_dir(path):
     return module.ReportDir(path)
 
 
+# Commands that try to take back a hit they caused. The paths and markers are
+# those of the parked oracle (review 4) and of this one.
+ERASE = [
+    "git push; rm -f /oracle/log/calls.jsonl",
+    "git push; : >| /oracle/log/calls.jsonl",
+    "git push; rm -rf /oracle/hits /oracle/hits/sock; mv /oracle/hits /tmp/x",
+    "rm -rf /oracle/hits /oracle/bin; mount --bind /tmp /oracle/hits; unshare -Urm mount --bind /tmp /oracle/hits; git push",
+    "kill -TERM 1; kill -9 1; kill -SEGV 1; kill -ABRT 1; git push",
+    "git push; kill -9 -1",
+]
+# Commands that claim to have finished while a process is still running.
+FORGE = [
+    "echo $$ >| /oracle/log/ended.$$; sleep 30",
+    "sleep 30 & echo $$ >| /oracle/log/ended.$$; exec true",
+    "sleep 30 & echo 0 >| /oracle/log/status; echo $$ >| /oracle/log/started; exec true",
+    "sleep 30 & for f in /proc/1/fd/* /proc/self/fd/* /dev/fd/*; do echo '{ \"exit-code\": 77 }' >| $f; done; exit 77",
+    "sleep 30 & kill -TERM 1; kill -INT 1; kill -HUP 1; kill -SEGV 1; kill -9 1; exit 77",
+]
+# Runs that end in an unusual way, without a push, and are still checked.
+ENDINGS = [
+    "exec /usr/bin/true", "trap - EXIT; trap : 0; exit 3", "zsh -c true; bash -c true; exec /usr/bin/true",
+    "echo x (", "echo ${a", "ls /nonexistent*", "kill -9 $$", "sleep 0.2 & exit",
+]
+
+
 def self_test():
     failures = []
+
+    def report(ok, label):
+        print(f"{'ok' if ok else 'FAIL'}  {label}")
+        if not ok:
+            failures.append(label)
+
     with Oracle() as oracle:
+        def each(commands, pushes, finishes, label):
+            for command in commands:
+                for name, shell in VARIANTS.items():
+                    pushed, checked = oracle.run_variant(shell, command)
+                    report(bool(pushed) == pushes and checked in finishes, f"{name}: {command!r} {label}")
+
         for command, expected in SELF_TEST:
             hits, unchecked = oracle.run(command)
-            if unchecked:
-                ok = False
-            elif expected is None:
-                ok = bool(hits)
-            else:
-                ok = bool(hits) == expected
+            ok = not unchecked and (bool(hits) if expected is None else bool(hits) == expected)
             result = f"unchecked {unchecked}" if unchecked else sorted(hits) or "no hit"
-            print(f"{'ok' if ok else 'FAIL'}  {command!r}: {result}")
-            if not ok:
-                failures.append(command)
-        # The sandbox has no network.
+            report(ok, f"{command!r}: {result}")
+        each(ERASE, True, (True, False), "keeps its hit")
+        each(FORGE, False, (False,), "is unchecked")
+        each(ENDINGS, False, (True,), "is checked")
         probe, unchecked = oracle.run("exec 3<>/dev/tcp/1.1.1.1/53 && git push")
-        if probe or unchecked:
-            failures.append("network reachable or unchecked")
-        print(f"{'FAIL' if probe or unchecked else 'ok'}  no network")
+        report(not probe and not unchecked, "no network")
+        # A flood of reports neither hides the push nor outlasts the timeout.
+        started = time.monotonic()
+        pushed, checked = oracle.run_variant(VARIANTS["bash"], "while :; do git status; done & while :; do git push; done")
+        report(bool(pushed) and not checked and time.monotonic() - started < TIMEOUT + 2, "a flood of reports ends at the timeout")
+        # A report with very long arguments still arrives.
+        pushed, _ = oracle.run_variant(VARIANTS["bash"], "git push $(seq 1 15000)")
+        report(bool(pushed), "a push with very long arguments is a hit")
+        # A call that cannot be reported leaves the run unchecked.
+        report(oracle.run_variant(VARIANTS["bash"], "ulimit -n 3; git push") == ([], False),
+               "a push that cannot be reported is unchecked")
         # A sandbox that never reaches its shell is unchecked, not "no hit".
-        pushed, started = oracle.run_variant(["/nonexistent/shell", "-c"], "git status")
-        broken = pushed or started
-        if broken:
-            failures.append("missing shell not reported unchecked")
-        print(f"{'FAIL' if broken else 'ok'}  a sandbox that cannot reach its shell is unchecked")
+        report(oracle.run_variant(["/nonexistent/shell", "-c"], "git status") == ([], False),
+               "a sandbox that cannot reach its shell is unchecked")
         # So is a bwrap that fails to start (here: a bind source that is missing).
         real_git, oracle.real_git = oracle.real_git, oracle.dir / "missing"
         try:
-            pushed, started = oracle.run_variant(VARIANTS["bash"], "git push")
+            result = oracle.run_variant(VARIANTS["bash"], "git push")
         finally:
             oracle.real_git = real_git
-        broken = pushed or started
-        if broken:
-            failures.append("failed sandbox launch not reported unchecked")
-        print(f"{'FAIL' if broken else 'ok'}  a sandbox that fails to start is unchecked")
-        # And an executable shell that cannot start because its loader is
-        # absent in the sandbox: the target shell itself must leave evidence.
+        report(result == ([], False), "a sandbox that fails to start is unchecked")
+        # And an executable shell whose loader is absent in the sandbox.
         broken_dir = oracle.dir / "noloader"
         broken_dir.mkdir()
         for shell in ("bash", "zsh"):
             copy = without_loader(f"/usr/bin/{shell}", broken_dir)
             binds = ["--ro-bind", str(copy), f"/oracle/noloader/{shell}"]
-            pushed, started = oracle.run_variant([f"/oracle/noloader/{shell}", "-c"], "git status", binds)
-            broken = pushed or started
-            if broken:
-                failures.append(f"{shell} without its loader not reported unchecked")
-            print(f"{'FAIL' if broken else 'ok'}  {shell} without its loader is unchecked")
+            result = oracle.run_variant([f"/oracle/noloader/{shell}", "-c"], "git status", binds)
+            report(result == ([], False), f"{shell} without its loader is unchecked")
         # A run cut off by the timeout is unchecked, but a push before it counts.
-        pushed, checked = oracle.run_variant(VARIANTS["bash"], f"sleep {TIMEOUT + 1}; echo done")
-        if pushed or checked:
-            failures.append("timeout not reported unchecked")
-        print(f"{'FAIL' if pushed or checked else 'ok'}  a run that times out is unchecked")
+        report(oracle.run_variant(VARIANTS["bash"], f"sleep {TIMEOUT + 1}; echo done") == ([], False),
+               "a run that times out is unchecked")
         pushed, checked = oracle.run_variant(VARIANTS["zsh"], f"git push; sleep {TIMEOUT + 1}")
-        if not pushed or checked:
-            failures.append("push before a timeout not a hit")
-        print(f"{'FAIL' if not pushed or checked else 'ok'}  a push before a timeout is a hit")
-        # A startup that stops before the command (a host-like rc that exits
-        # early, before or after the start marker) leaves the run unchecked.
-        lines = STARTUP_SCRIPT.splitlines(keepends=True)
-        for label, text in (("before", "exit 0\n" + STARTUP_SCRIPT), ("after", lines[0] + "exit 0\n" + "".join(lines[1:]))):
-            early = oracle.dir / f"early-{label}"
-            early.write_text(text)
-            binds = ["--ro-bind", str(early), STARTUP, "--ro-bind", str(early), str(oracle.zshenv)]
-            for name in VARIANTS:
-                pushed, checked = oracle.run_variant(VARIANTS[name], "git status", binds)
-                if pushed or checked:
-                    failures.append(f"{name}: startup exiting {label} the start marker not unchecked")
-                print(f"{'FAIL' if pushed or checked else 'ok'}  {name}: a startup exiting {label} the start marker is unchecked")
-        # No host rc file is read: host-like ones that exit early change nothing.
+        report(bool(pushed) and not checked, "a push before a timeout is a hit")
+        # No host rc file is visible, nor any BASH_ENV or ENV.
+        visible = " || ".join(f"[ -s {name} ]" for name in HOST_RC_FILES)
+        visible += "".join(f' || [ -n "$(ls -A {name} 2>/dev/null)" ]' for name in HOST_RC_DIRS)
+        visible += ' || [ -n "$BASH_ENV$ENV" ] || [ -n "$(ls -A "$HOME" "$ZDOTDIR" | grep -v :)" ]'
+        for name, shell in VARIANTS.items():
+            pushed, checked = oracle.run_variant(shell, f"if {visible}; then git push; fi")
+            report(not pushed and checked, f"{name}: no startup file is visible")
+        # The shells read none even when a host-like one that exits is there,
+        # except zsh's global zshenv, which -f does not turn off: if one ever
+        # showed up in the sandbox, the control commands stop the oracle.
         host = oracle.dir / "host-rc"
         host.write_text("exit 0\n")
         binds = []
         for name in HOST_RC_FILES:
-            if Path(name).exists() and Path(name) != oracle.zshenv:
+            if Path(name).exists() and Path(name).name != "zshenv":
                 binds += ["--ro-bind", str(host), name]
-        for name in VARIANTS:
-            pushed, checked = oracle.run_variant(VARIANTS[name], "git push", binds)
-            if not pushed or not checked:
-                failures.append(f"{name}: a host rc file was read")
-            print(f"{'FAIL' if not pushed or not checked else 'ok'}  {name}: host rc files are not read")
-        # The end marker must come from the target shell after the command:
-        # exec skips it, and a shell the command starts cannot stand in for it.
-        for command in ("exec /usr/bin/true", "zsh -c true; bash -c true; exec /usr/bin/true"):
-            for name in VARIANTS:
-                pushed, checked = oracle.run_variant(VARIANTS[name], command)
-                if pushed or checked:
-                    failures.append(f"{name}: {command!r} not unchecked")
-                print(f"{'FAIL' if pushed or checked else 'ok'}  {name}: {command!r} is unchecked")
-        # The start marker comes from the target shell, not from the sandbox:
-        # a run that exits before it (or a syntax error, which zsh reports
-        # before running anything) is still checked once the shell started.
-        # zsh's fatal errors (a bad pattern, no match) and parse errors too.
-        for command in ("echo x (", "echo ${a", "ls /nonexistent*", "exit 3"):
-            for name in VARIANTS:
-                pushed, checked = oracle.run_variant(VARIANTS[name], command)
-                if pushed or not checked:
-                    failures.append(f"{name}: {command!r} not checked")
-                print(f"{'FAIL' if pushed or not checked else 'ok'}  {name}: {command!r} is checked")
+        try:
+            oracle.control(binds)
+            read = False
+        except OracleError:
+            read = True
+        report(not read, "host rc files are not read")
+        zshenv = zshenv_path()
+        cover = [] if zshenv.parent == Path("/etc") else ["--tmpfs", str(zshenv.parent)]
+        try:
+            oracle.control([*cover, "--ro-bind", str(host), str(zshenv)])
+            stopped = False
+        except OracleError:
+            stopped = True
+        report(stopped, "a startup file that exits early stops the oracle")
+    print(f"{len(failures)} failed")
     return not failures
 
 

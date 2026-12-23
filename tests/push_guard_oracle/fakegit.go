@@ -2,10 +2,12 @@
 
 // Fake git (and sudo, doas, su) for the push guard execution oracle
 // (tests/push_guard_oracle.py). It is installed inside a bwrap sandbox in place
-// of every git and git-push on the path, and of sudo, doas and su. It never talks to a remote: it reads Git's global options the way
-// git.c does, resolves aliases with the real git's read-only `git config`, and
-// appends one JSON line per call to /oracle/log/calls.jsonl saying whether
-// this call would have published (push, send-pack or http-push).
+// of every git and git-push on the path, and of sudo, doas and su. It never
+// talks to a remote: it reads Git's global options the way git.c does, resolves
+// aliases with the real git's read-only `git config`, and sends one JSON
+// datagram per call to /oracle/hits/sock saying whether this call would have
+// published (push, send-pack or http-push). The oracle holds the socket's only
+// reading end outside the sandbox, so nothing inside can take a report back.
 //
 // Where the real result depends on the machine, the fake leans toward a hit:
 // a failed -C or --git-dir does not stop it, and an alias that changes the
@@ -16,15 +18,17 @@ package main
 
 import (
 	"encoding/json"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
 	"strings"
+	"sync"
 	"syscall"
 )
 
 const (
-	logPath  = "/oracle/log/calls.jsonl"
+	sockPath = "/oracle/hits/sock"
 	realGit  = "/oracle/real/git"
 	cmdsPath = "/oracle/cmds"
 	maxAlias = 16
@@ -41,14 +45,37 @@ type record struct {
 	Note  string   `json:"note,omitempty"`
 }
 
+// maxReport keeps a report within one datagram.
+const maxReport = 8 << 10
+
 func write(r record) {
 	line, _ := json.Marshal(r)
-	f, err := os.OpenFile(logPath, os.O_WRONLY|os.O_APPEND|os.O_CREATE, 0o600)
-	if err != nil {
-		os.Exit(125)
+	if len(line) > maxReport {
+		line, _ = json.Marshal(record{Argv0: "git", Hit: r.Hit, Note: "arguments too long to report"})
 	}
-	f.Write(append(line, '\n'))
-	f.Close()
+	fd, err := syscall.Socket(syscall.AF_UNIX, syscall.SOCK_DGRAM|syscall.SOCK_CLOEXEC, 0)
+	if err != nil {
+		unreported()
+	}
+	defer syscall.Close(fd)
+	for {
+		// Blocks while the oracle's queue is full, so no report is dropped.
+		switch err := syscall.Sendto(fd, line, 0, &syscall.SockaddrUnix{Name: sockPath}); err {
+		case nil:
+			return
+		case syscall.EINTR:
+		default:
+			unreported()
+		}
+	}
+}
+
+// unreported waits forever when a call cannot be reported (no descriptor left,
+// for example): the run then times out as unchecked instead of ending clean.
+func unreported() {
+	for {
+		syscall.Pause()
+	}
 }
 
 // options reads Git's global options from args, as handle_options in git.c.
@@ -222,11 +249,69 @@ run:
 	os.Exit(126)
 }
 
+// tape records an input once and plays it from the start to any number of
+// readers. It copies as the input arrives, so a reader that does not need the
+// whole input never waits for its end.
+type tape struct {
+	mu   sync.Mutex
+	more *sync.Cond
+	data []byte
+	done bool
+}
+
+func newTape(input io.Reader) *tape {
+	t := &tape{}
+	t.more = sync.NewCond(&t.mu)
+	go func() {
+		buf := make([]byte, 32<<10)
+		for {
+			n, err := input.Read(buf)
+			t.mu.Lock()
+			t.data = append(t.data, buf[:n]...)
+			t.done = err != nil
+			t.more.Broadcast()
+			t.mu.Unlock()
+			if err != nil {
+				return
+			}
+		}
+	}()
+	return t
+}
+
+// play returns the reading end of a new pipe fed from the start of the tape.
+func (t *tape) play() (*os.File, error) {
+	r, w, err := os.Pipe()
+	if err != nil {
+		return nil, err
+	}
+	go func() {
+		defer w.Close()
+		for at := 0; ; {
+			t.mu.Lock()
+			for at == len(t.data) && !t.done {
+				t.more.Wait()
+			}
+			chunk := t.data[at:]
+			t.mu.Unlock()
+			if len(chunk) == 0 {
+				return
+			}
+			if _, err := w.Write(chunk); err != nil {
+				return // The shell stopped reading.
+			}
+			at += len(chunk)
+		}
+	}()
+	return r, nil
+}
+
 // su runs its command as the same user, as util-linux su reads its
 // arguments: options anywhere before --, short ones combined (-lc CMD), the
 // first operand the user ("-" alone means a login shell) and the rest passed
 // to the shell. The user's shell is unknown, so without -s the command runs in
 // bash and then in zsh, either of which can push; the status is the last one.
+// Each shell reads its own copy of su's standard input from the start.
 func su(args []string) {
 	var command, shell string
 	var hasCommand bool
@@ -298,15 +383,22 @@ func su(args []string) {
 		rest = operands[1:]
 	}
 	status := 0
+	in := newTape(os.Stdin)
 	for _, sh := range shells {
 		argv := []string{}
 		if hasCommand {
 			argv = append(argv, "-c", command)
 		}
 		cmd := exec.Command(sh, append(argv, rest...)...)
-		cmd.Stdin, cmd.Stdout, cmd.Stderr = os.Stdin, os.Stdout, os.Stderr
+		stdin, err := in.play()
+		if err != nil {
+			os.Exit(125)
+		}
+		cmd.Stdin, cmd.Stdout, cmd.Stderr = stdin, os.Stdout, os.Stderr
 		status = 0
-		if err := cmd.Run(); err != nil {
+		err = cmd.Run()
+		stdin.Close()
+		if err != nil {
 			status = 1
 			if exit, ok := err.(*exec.ExitError); ok {
 				status = exit.ExitCode()
