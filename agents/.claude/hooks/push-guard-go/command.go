@@ -70,6 +70,11 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 				return f
 			}
 		}
+		if w.inference {
+			if f := w.possibleShell(a, args[i+1:], redirs, ctx); f != nil {
+				return f
+			}
+		}
 		// A leading expansion can leave a later word in command position,
 		// or supply a shell/eval wrapper for a following literal script.
 		if i+1 < len(args) {
@@ -251,6 +256,10 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.wrapperCode([]value{*invocation.code}, ctx)
 		}
 		child := args[invocation.pos:]
+		if w.inference && len(child) == 0 && (prog == "sudo" || prog == "doas" || prog == "script") {
+			// With -s or -i, or for script always, the user's shell reads the input.
+			return first(w.inputCode(bash, ctx), w.inputCode(zsh, ctx))
+		}
 		if w.inference && prog == "sudo" && len(child) > 0 && isEnvOperand(child[0].prefix) && child[0].prefix[0] != '/' {
 			// sudo takes assignments with any name, then more options.
 			name, val, _ := strings.Cut(child[0].prefix, "=")

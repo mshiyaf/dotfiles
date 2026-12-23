@@ -123,6 +123,15 @@ func execRedirects(file *syntax.File) []*syntax.Redirect {
 	return redirs
 }
 
+// outputSubst walks >(...), which reads what its statement writes.
+func (w *walker) outputSubst(x *syntax.ProcSubst) *finding {
+	writers := w.file.Stmts
+	if w.current != nil && !redirectOnlyExec(w.current) {
+		writers = []*syntax.Stmt{w.current}
+	}
+	return w.withInput(codeInput{stmts: writers}).stmts(x.Stmts)
+}
+
 // inputCode reads the standard input as code for a shell.
 func (w *walker) inputCode(d dialect, ctx gitContext) *finding {
 	in := ctx.input
@@ -134,6 +143,16 @@ func (w *walker) inputCode(d dialect, ctx gitContext) *finding {
 		}
 	}
 	return nil
+}
+
+// inputMentions reports a push mentioned anywhere in the standard input.
+func (ctx gitContext) inputMentions() bool {
+	for in := ctx.input; in != nil; in = in.outer {
+		if in.content().mentions {
+			return true
+		}
+	}
+	return false
 }
 
 func (w *walker) checkCode(c *codeText, d dialect, ctx gitContext) *finding {
@@ -524,4 +543,48 @@ func (w *walker) assignments(name string) []syntax.Node {
 		return true
 	})
 	return nodes
+}
+
+// possibleShell reads an unknown command word that can name a shell.
+func (w *walker) possibleShell(a value, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
+	if a.word != nil {
+		if p, _ := wholeParameter(a.word); p != nil && p.Param != nil && (p.Param.Value == "SHELL" || p.Param.Value == "BASH") {
+			return first(w.shell(bash, args, redirs, ctx, false), w.shell(zsh, args, redirs, ctx, false))
+		}
+	}
+	if a.word != nil && ctx.input != nil {
+		if d, ok := shellInWord(a.word); ok {
+			if f := w.shell(d, args, redirs, ctx, false); f != nil {
+				return f
+			}
+		}
+		// A command read from the input, as in while read x; do $x; done.
+		if p, _ := wholeParameter(a.word); p != nil && p.Param != nil && a.multi {
+			if known, written := w.constants[p.Param.Value]; written && len(known) == 0 && ctx.inputMentions() {
+				return &finding{Rule: "code-mentions-push", Detail: "a command from input that mentions a push"}
+			}
+		}
+	}
+	if a.text == "" {
+		return nil
+	}
+	for _, name := range [...]string{"bash", "sh", "zsh", "dash", "ksh"} {
+		if a.couldName(name) {
+			return w.shell(shells[name], args, redirs, ctx, false)
+		}
+	}
+	return nil
+}
+
+// shellInWord finds a shell's name in a word such as $(command -v sh).
+func shellInWord(word *syntax.Word) (d dialect, found bool) {
+	syntax.Walk(word, func(n syntax.Node) bool {
+		if part, ok := n.(*syntax.Word); ok && !found {
+			if v := evalWord(part); v.known {
+				d, found = shells[programName(v.text)]
+			}
+		}
+		return !found
+	})
+	return d, found
 }

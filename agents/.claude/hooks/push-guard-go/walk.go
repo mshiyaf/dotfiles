@@ -193,6 +193,7 @@ type walker struct {
 	stdin         value
 	initEval      *syntax.CallExpr
 	file          *syntax.File
+	current       *syntax.Stmt // the statement being walked
 }
 
 func unsupported(n any) *finding {
@@ -219,6 +220,7 @@ func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 	if w.inference {
 		child := *w
 		w = &child
+		w.current = s
 		if redirs := inputRedirects(s.Redirs); len(redirs) > 0 {
 			w = w.withInput(codeInput{redirs: redirs})
 		}
@@ -240,7 +242,11 @@ func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 		return w.callExpr(cmd, s.Redirs, stdin)
 	case *syntax.BinaryCmd:
 		if isPipe(cmd) {
-			return first(w.stmtWithInput(cmd.X, stdin), w.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
+			y := w
+			if w.inference {
+				y = w.withInput(codeInput{stmts: []*syntax.Stmt{cmd.X}})
+			}
+			return first(w.stmtWithInput(cmd.X, stdin), y.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
 		}
 	}
 	return w.command(s.Cmd)
@@ -317,6 +323,8 @@ func (w *walker) command(c syntax.Command) *finding {
 		return w.stmt(x.Stmt)
 	case *syntax.CoprocClause:
 		if w.inference {
+			// Any later command can write to a coprocess.
+			w = w.withInput(codeInput{stmts: w.file.Stmts})
 			if x.Name != nil && x.Stmt != nil && x.Stmt.Cmd == nil {
 				// mvdan's bash parser takes a one-word command before a
 				// redirect for the coprocess name.
@@ -498,6 +506,9 @@ func (w *walker) part(p syntax.WordPart) *finding {
 	case *syntax.ArithmExp:
 		return w.arithm(x.X)
 	case *syntax.ProcSubst:
+		if w.inference && x.Op == syntax.CmdOut {
+			return w.outputSubst(x)
+		}
 		return w.stmts(x.Stmts)
 	case *syntax.BraceExp:
 		return w.words(x.Elems)
