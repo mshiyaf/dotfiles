@@ -242,6 +242,13 @@ func (w *walker) expandWords(words []*syntax.Word) [][]value {
 	choices := [][]value{make([]value, 0, len(words))}
 	for i, word := range words {
 		forms := w.wordFields(word)
+		for _, form := range forms {
+			for j := range form {
+				if form[j].word == nil {
+					form[j].word = word
+				}
+			}
+		}
 		if len(choices)*len(forms) > maxFieldChoices {
 			for j := i; j < len(words); j++ {
 				v := evalWord(words[j])
@@ -425,6 +432,7 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 				field, haveField = v, true
 				return
 			}
+			field.marked = field.code() + v.code()
 			if field.known {
 				field.prefix += v.prefix
 			}

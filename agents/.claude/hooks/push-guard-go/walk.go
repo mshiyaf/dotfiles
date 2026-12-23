@@ -116,6 +116,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if len(aliasArgs) > 0 {
 		src += ` "$@"`
 	}
+	if !base.generated && strings.Contains(strings.ReplaceAll(src, "\\\n", ""), unknownFieldName) {
+		return &finding{Rule: "reserved-name", Detail: "a variable name the guard uses for unknown text"}
+	}
 	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
 	file, err := parser.Parse(strings.NewReader(src), "")
 	if err != nil {
@@ -154,7 +157,12 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
-		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs,
+		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, file: file,
+	}
+	if in.inference {
+		if redirs := execRedirects(file); len(redirs) > 0 {
+			w = w.withInput(codeInput{redirs: redirs})
+		}
 	}
 	if depth == 0 && len(file.Stmts) == 1 {
 		w.initEval = shellInitEval(file.Stmts[0])
@@ -184,6 +192,7 @@ type walker struct {
 	aliasArgs     []value
 	stdin         value
 	initEval      *syntax.CallExpr
+	file          *syntax.File
 }
 
 func unsupported(n any) *finding {
@@ -206,6 +215,13 @@ func (w *walker) stmt(s *syntax.Stmt) *finding {
 func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 	if s == nil {
 		return nil
+	}
+	if w.inference {
+		child := *w
+		w = &child
+		if redirs := inputRedirects(s.Redirs); len(redirs) > 0 {
+			w = w.withInput(codeInput{redirs: redirs})
+		}
 	}
 	for _, r := range s.Redirs {
 		if f := w.word(r.Word); f != nil {
@@ -300,6 +316,15 @@ func (w *walker) command(c syntax.Command) *finding {
 	case *syntax.TimeClause:
 		return w.stmt(x.Stmt)
 	case *syntax.CoprocClause:
+		if w.inference {
+			if x.Name != nil && x.Stmt != nil && x.Stmt.Cmd == nil {
+				// mvdan's bash parser takes a one-word command before a
+				// redirect for the coprocess name.
+				stmt := *x.Stmt
+				stmt.Cmd = &syntax.CallExpr{Args: []*syntax.Word{x.Name}}
+				return w.stmt(&stmt)
+			}
+		}
 		return first(w.word(x.Name), w.stmt(x.Stmt), w.coprocAssignments(x.Stmt))
 	case *syntax.TestDecl:
 		return first(w.word(x.Description), w.stmt(x.Body))
@@ -631,6 +656,9 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		if f := w.inspection.parseAndWalk(v.text, d, strict, w.depth+1, ctx); f != nil {
 			return f
 		}
+	}
+	if w.inference {
+		return w.inputCode(d, ctx)
 	}
 	return nil
 }

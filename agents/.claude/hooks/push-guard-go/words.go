@@ -23,6 +23,9 @@ type value struct {
 	pattern string // simple glob pattern, when known
 	brace   bool   // a field from a word that expands into several fields
 	limited bool   // expansion exceeded a bound
+	// marked is the text with unknownField for each unknown part.
+	marked string
+	word   *syntax.Word // the source word, when there is one
 }
 
 func knownValue(s string) value { return value{text: s, prefix: s, known: true} }
@@ -55,7 +58,7 @@ func evalHeredoc(r *syntax.Redirect) value {
 		}
 		s := lit.Value
 		if unquoted && strings.ContainsRune(s, '\\') {
-			s = strings.NewReplacer("\\$", "$", "\\`", "`", "\\\\", "\\", "\\\n", "").Replace(s)
+			s = unescapeHeredoc(s)
 		}
 		b.WriteString(s)
 	}
@@ -67,43 +70,59 @@ func evalPart(v *value, part syntax.WordPart, quoted bool) {
 	case *syntax.Lit:
 		if quoted {
 			v.text += unescapeDouble(p.Value)
+			v.marked += unescapeDouble(p.Value)
 			return
 		}
 		text, glob, single := unescapeUnquoted(p.Value)
 		v.text += text
+		v.marked += text
 		if glob {
 			v.known, v.multi, v.glob = false, true, true
 		} else if single {
 			v.known = false
 		}
 	case *syntax.SglQuoted:
+		text := p.Value
 		if p.Dollar {
-			v.text += decodeANSIC(p.Value)
-		} else {
-			v.text += p.Value
+			text = decodeANSIC(p.Value)
 		}
+		v.marked += text
+		if strings.Contains(text, unknownField) {
+			// Quotes around an unknown part of generated code.
+			text, v.known = strings.ReplaceAll(text, unknownField, ""), false
+		}
+		v.text += text
 	case *syntax.DblQuoted:
 		for _, q := range p.Parts {
 			evalPart(v, q, true)
 		}
 	case *syntax.ParamExp:
+		v.marked += unknownField
+		if p.Param != nil && p.Param.Value == unknownFieldName {
+			v.known = false
+			return
+		}
 		v.array = v.array || p.Index != nil || paramIsPositional(p)
 		v.known = false
 		if !quoted || paramIsList(p) {
 			v.multi = true
 		}
 	case *syntax.CmdSubst, *syntax.ArithmExp:
+		v.marked += unknownField
 		v.known = false
 		if !quoted {
 			v.multi = true
 		}
 	case *syntax.ExtGlob:
+		v.marked += unknownField
 		v.known, v.multi, v.glob = false, true, true
 	case *syntax.ProcSubst:
 		// Expands to one /dev/fd path.
+		v.marked += unknownField
 		v.known = false
 	default:
 		// ExtGlob, BraceExp and anything newer: could be any number of fields.
+		v.marked += unknownField
 		v.known, v.multi = false, true
 	}
 }

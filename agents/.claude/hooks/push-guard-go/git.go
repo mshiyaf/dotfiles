@@ -16,6 +16,9 @@ type gitContext struct {
 	aliasDepth   int
 	uncertain    bool
 	shellChanged bool
+	// What code run by this command starts with (code_input.go).
+	input     *codeInput
+	generated bool // the code may hold unknownField
 }
 
 type gitEnvVar struct {

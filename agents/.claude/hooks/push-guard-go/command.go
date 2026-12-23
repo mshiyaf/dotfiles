@@ -292,12 +292,12 @@ var runuserOptions = wrapper{short: "ugGwscC", long: set("user", "group", "supp-
 // word is tried as the option.
 func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	ctx.uncertain = true // user, environment and cwd can change
-	userCommand := false
+	userCommand, code := false, false
 	if prog == "runuser" {
 		args = runuserLongOptions(args)
 	}
 	for i, a := range args {
-		code, attached, found := suCode(a.prefix)
+		text, attached, found := suCode(a.prefix)
 		if a.known && prog == "runuser" && strings.HasPrefix(a.text, "-") {
 			name, _, _ := wrapperValueOption(a.text, runuserOptions)
 			userCommand = userCommand || name == "u" || name == "user"
@@ -305,10 +305,11 @@ func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gi
 		if !found {
 			continue
 		}
+		code = true
 		v := a
-		v.prefix = code
+		v.prefix = text
 		if a.known {
-			v = knownValue(code)
+			v = knownValue(text)
 			if !attached {
 				if i+1 == len(args) {
 					continue
@@ -327,7 +328,11 @@ func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gi
 		}
 	}
 	if !userCommand {
-		return nil
+		if code {
+			return nil
+		}
+		// The user's shell reads its input, and may be zsh.
+		return first(w.inputCode(bash, ctx), w.inputCode(zsh, ctx))
 	}
 	invocation, f := wrapperCommand(prog, runuserOptions, args)
 	if f != nil {
