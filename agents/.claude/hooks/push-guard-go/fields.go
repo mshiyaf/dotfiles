@@ -447,7 +447,7 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 
 func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart, bool) {
 	rows := [][]fieldPart{nil}
-	for _, p := range parts {
+	for i, p := range parts {
 		var alts [][]fieldPart
 		switch p := p.(type) {
 		case *syntax.DblQuoted:
@@ -519,6 +519,11 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 					}
 				}
 			}
+			if lit, ok := p.(*syntax.Lit); ok && w.inference && !quoted && kshGlobAt(parts, i) {
+				// The operator is not part of any name the pattern matches.
+				name, _, _ := unescapeUnquoted(lit.Value[:len(lit.Value)-1])
+				v = value{text: name, prefix: name, multi: true, glob: true}
+			}
 			alts = append(alts, []fieldPart{{value: v}})
 		}
 		if len(rows)*len(alts) > maxFieldChoices {
@@ -540,6 +545,17 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 		rows = next
 	}
 	return rows, true
+}
+
+// kshGlobAt reports a literal ending in a ksh glob operator that the group
+// after it belongs to, as in @(git). mvdan's zsh parser splits them.
+func kshGlobAt(parts []syntax.WordPart, i int) bool {
+	lit, ok := parts[i].(*syntax.Lit)
+	if !ok || i+1 == len(parts) || lit.Value == "" || !strings.ContainsRune("@+?*!", rune(lit.Value[len(lit.Value)-1])) {
+		return false
+	}
+	group, ok := parts[i+1].(*syntax.Lit)
+	return ok && isGlobGroup(group)
 }
 
 // A default, alternate or assignment operand can itself become the word.

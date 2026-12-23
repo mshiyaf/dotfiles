@@ -1461,3 +1461,19 @@ func TestParameterDefaultOperands(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: with kshglob, or in bash with extglob, @(git) names git.
+// When bash cannot parse the command only the zsh reading sees the pattern.
+func TestZshKshGlobPrefix(t *testing.T) {
+	for _, c := range []string{
+		"@(git) push; repeat 1 { ls; }", "sudo @(git) push; repeat 1 { ls; }", "g+(i)t push; repeat 1 { ls; }",
+		"coproc x= @(git) push",
+	} {
+		if f := check(t, c, "zsh"); f == nil {
+			t.Errorf("%q: want deny, got allow", c)
+		}
+	}
+	for _, c := range []string{"x@(ls|cat) push; repeat 1 { ls; }", "ls @(a|b)"} {
+		expectRule(t, c, "zsh", "")
+	}
+}
