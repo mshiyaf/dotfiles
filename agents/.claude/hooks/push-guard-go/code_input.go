@@ -525,6 +525,24 @@ func (w *walker) mentions(nodes ...syntax.Node) bool {
 	seen := map[string]bool{}
 	everything := false
 	var look func([]syntax.Node)
+	var use func(string)
+	use = func(name string) {
+		if seen[name] {
+			return
+		}
+		seen[name] = true
+		for _, v := range w.constants[name] {
+			// An expansion can change the case, as in ${x,,}.
+			found = found || mentionsPush(strings.ToLower(v))
+			// The value can name another variable: ${!x} or a nameref.
+			if _, known := w.constants[v]; known && v != "" {
+				use(v)
+			}
+		}
+		if assigned := w.assignments(name); !found && len(assigned) > 0 {
+			look(assigned)
+		}
+	}
 	look = func(nodes []syntax.Node) {
 		w.visitRun(nodes, func(n syntax.Node) {
 			if found {
@@ -544,22 +562,14 @@ func (w *walker) mentions(nodes ...syntax.Node) bool {
 					return
 				}
 				name := x.Param.Value
-				seen[name] = true
-				if slices.ContainsFunc(w.constants[name], mentionsPush) {
-					found = true
-					return
-				}
-				assigned := w.assignments(name)
-				if len(assigned) > 0 {
-					look(assigned)
-				}
+				use(name)
 				if paramIsPositional(x) {
-					for _, v := range w.positionals {
+					for _, v := range slices.Concat(w.positionals, w.aliasArgs) {
 						found = found || mentionsPush(v.text)
 					}
 					_, changed := w.constants["@"]
 					everything = everything || changed || w.functions != nil && w.positionals == nil
-				} else if _, written := w.constants[name]; written && len(assigned) == 0 && w.constants[name] == nil {
+				} else if _, written := w.constants[name]; written && len(w.assignments(name)) == 0 && w.constants[name] == nil {
 					everything = true
 				}
 			}

@@ -242,6 +242,21 @@ func TestCodeFromSubstitutionOutput(t *testing.T) {
 	})
 }
 
+// A variable can reach the code through another name, a change of case or a Git
+// shell alias.
+func TestIndirectCodeVariables(t *testing.T) {
+	expectCases(t, []string{
+		`declare -n r=x; x='git push'; echo "$r" | sh`,
+		`declare -n r=x; x='git push'; sh -c "$r"`,
+		`git -c 'alias.p=!sh -c "$1" x' p 'git push'`,
+		`export x='git push'; git -c 'alias.p=!$x' p`,
+	}, []string{
+		`y=x; x='git status'; sh -c "$y"`,
+		`git -c 'alias.p=!sh -c "$1" x' p 'git status'`,
+		`declare -n r=x; x=ls; sh -c "$r"`,
+	})
+}
+
 // zsh's emulate runs the code after -c.
 func TestEmulateCode(t *testing.T) {
 	expectCases(t, []string{
@@ -287,4 +302,14 @@ func TestCommentsReadAsCode(t *testing.T) {
 		`bash -i -c 'ls # it'`,
 		`shopt -u interactive_comments; ls # it's`,
 	})
+}
+
+// Forms only one of the shells parses.
+func TestIndirectCodeVariablesByDialect(t *testing.T) {
+	for _, c := range []string{`x='git push'; y=x; sh -c "${!y}"`, `x='GIT PUSH'; sh -c "${x,,}"`} {
+		expectRule(t, c, "bash", "code-mentions-push")
+	}
+	for _, c := range []string{`x='git push'; y=x; sh -c "${(P)y}"`, `x='GIT PUSH'; sh -c "${(L)x}"`} {
+		expectRule(t, c, "zsh", "code-mentions-push")
+	}
 }

@@ -269,7 +269,7 @@ func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDe
 	}
 	if strings.HasPrefix(alias, "!") {
 		ctx.aliasDepth = aliasDepth + 1
-		return w.inspection.walkSource(strings.TrimPrefix(alias, "!"), bash, true, w.depth+1, ctx, rest)
+		return w.inspection.walkSource(strings.TrimPrefix(alias, "!"), bash, true, w.depth+1, w.childContext(ctx), rest)
 	}
 	words, ok := splitGitAlias(alias)
 	if !ok || len(words) == 0 {
