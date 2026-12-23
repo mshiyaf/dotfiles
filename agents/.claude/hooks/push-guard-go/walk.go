@@ -140,6 +140,11 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		if f := checkZshRejected(file); f != nil {
 			return f
 		}
+		if in.inference {
+			if f := checkZshWords(file); f != nil {
+				return f
+			}
+		}
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file)
 	w := &walker{

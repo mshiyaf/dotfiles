@@ -1341,3 +1341,33 @@ func TestGlobGroupSubstitutions(t *testing.T) {
 		expectRule(t, c, "bash", "")
 	}
 }
+
+// Phase 4 syntax gate: more text zsh rejects that mvdan's zsh parser reads as
+// plain words, each checked with zsh -n.
+func TestZshRejectedWords(t *testing.T) {
+	for _, c := range []string{
+		// Shell operators and open quotes in a glob group.
+		"echo x(;)", "echo x(a&b)", "echo x(a>b)", "echo x(<1-5)", "echo x(a())", "echo x(a|')", `echo x(")`,
+		"echo x(a)b(c;d)", "echo *(e:a;b:)",
+		// Reserved words and an opening brace after an assignment.
+		"A= {ls}", "A=1 {a,b}", "A=1 {(p)", "A=1 for", "A=1 while", "A=1 then", "A=1 esac", "A=1 function",
+		"coproc A=1 repeat 1 ls", "coproc A=1 {ls", "coproc A=1 B=2 if",
+		// Precommands with nothing to run.
+		"nocorrect", "nocorrect & ls", "nocorrect | cat", "coproc | cat", "coproc & ls",
+		// Loop names.
+		"for i# in a; do ls; done", "for a-b in a; do ls; done", "for ] in a; do ls; done",
+	} {
+		expectRule(t, c, "zsh", "parse-error")
+	}
+	for _, c := range []string{
+		"echo x('b;c')", `echo x("b&c")`, `echo x(a\;b)`, "echo x($'a;b')", "echo x(<->)", "echo x(<-5>|b)",
+		"echo x({a,b})", "echo *(e:'a;b':)", "echo x(a b)", "echo x(a)(b)",
+		`A=1 "{a"`, `A=1 \{a`, "A=1 a{b", "A=1 in", "A=1 nocorrect", "coproc A=1 ls", "coproc", "coproc; ls",
+		"for 1 in a; do ls; done", "for i in a; do ls; done", "for a_1 b in a c; do ls; done",
+	} {
+		expectRule(t, c, "zsh", "")
+	}
+	for _, c := range []string{"A=1 {a,b}", "A=1 for", "nocorrect", "for i# in a; do ls; done"} {
+		expectRule(t, c, "bash", "")
+	}
+}

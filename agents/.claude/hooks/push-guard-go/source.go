@@ -215,6 +215,125 @@ func checkZshRejected(file *syntax.File) *finding {
 	return found
 }
 
+// zshReserved are the words zsh refuses in command position after an
+// assignment, where bash and mvdan read a command name.
+var zshReserved = set(
+	"!", "[[", "case", "coproc", "do", "done", "elif", "else", "end", "esac", "fi", "for", "foreach", "function",
+	"if", "repeat", "select", "then", "time", "until", "while",
+)
+
+// checkZshWords denies further text zsh refuses to parse and mvdan's zsh parser
+// reads as plain words. Only the inference reading applies it.
+func checkZshWords(file *syntax.File) *finding {
+	var found *finding
+	reject := func(detail string) {
+		if found == nil {
+			found = &finding{Rule: "parse-error", Detail: "could not parse as zsh: " + detail}
+		}
+	}
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.Stmt:
+			if x.Background && barePrecommand(x) == "coproc" {
+				reject("coproc without a command")
+			}
+			if barePrecommand(x) == "nocorrect" {
+				reject("nocorrect without a command")
+			}
+		case *syntax.BinaryCmd:
+			if isPipe(x) && barePrecommand(x.X) == "coproc" {
+				reject("coproc without a command")
+			}
+		case *syntax.CallExpr:
+			for _, word := range x.Args {
+				for _, part := range word.Parts {
+					if lit, ok := part.(*syntax.Lit); ok && isGlobGroup(lit) && globGroupRejected(lit.Value) {
+						reject("an operator or open quote in a glob group")
+					}
+				}
+			}
+			args, assigned := x.Args, len(x.Assigns) > 0
+			// mvdan reads assignments after coproc as words.
+			if !assigned && len(args) > 0 && args[0].Lit() == "coproc" {
+				args = args[1:]
+				for len(args) > 0 && len(args[0].Parts) > 0 {
+					lit, ok := args[0].Parts[0].(*syntax.Lit)
+					if !ok || !isAssignment(lit.Value) {
+						break
+					}
+					args, assigned = args[1:], true
+				}
+			}
+			if !assigned || len(args) == 0 || len(args[0].Parts) == 0 {
+				break
+			}
+			if lit, ok := args[0].Parts[0].(*syntax.Lit); ok && strings.HasPrefix(lit.Value, "{") {
+				reject("an assignment before {")
+			}
+			if name := args[0].Lit(); zshReserved[name] {
+				reject("an assignment before " + name)
+			}
+		case *syntax.WordIter:
+			for _, name := range append([]*syntax.Lit{x.Name}, x.Names...) {
+				if name != nil && !syntax.ValidName(name.Value) && strings.Trim(name.Value, "0123456789") != "" {
+					reject("a loop over an invalid name")
+				}
+			}
+		}
+		return found == nil
+	})
+	return found
+}
+
+// barePrecommand returns the only word of a simple command, or "".
+func barePrecommand(s *syntax.Stmt) string {
+	call, ok := s.Cmd.(*syntax.CallExpr)
+	if !ok || len(call.Assigns) > 0 || len(call.Args) != 1 {
+		return ""
+	}
+	return call.Args[0].Lit()
+}
+
+// globGroupRejected reports an unquoted shell operator, an empty group or an
+// open quote inside a glob group, none of which zsh parses. A group holding an
+// expansion is left to the walk, which parses it.
+func globGroupRejected(text string) bool {
+	if strings.ContainsAny(text, "$`") || strings.Contains(text, "<(") || strings.Contains(text, ">(") {
+		return false
+	}
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; c {
+		case '\\':
+			i++
+		case '\'', '"':
+			for i++; i < len(text) && text[i] != c; i++ {
+				if c == '"' && text[i] == '\\' {
+					i++
+				}
+			}
+			if i >= len(text) {
+				return true
+			}
+		case ';', '&', '>':
+			return true
+		case '(':
+			if strings.HasPrefix(text[i+1:], ")") {
+				return true
+			}
+		case '<':
+			// Only a numeric range such as <1-5> or <->.
+			from := strings.TrimLeft(text[i+1:], "0123456789")
+			to, ok := strings.CutPrefix(from, "-")
+			to = strings.TrimLeft(to, "0123456789")
+			if !ok || !strings.HasPrefix(to, ">") {
+				return true
+			}
+			i = len(text) - len(to)
+		}
+	}
+	return false
+}
+
 // checkBackquoteNesting denies a backquote substitution whose text holds an
 // unescaped backquote. bash ends the substitution there even inside quotes,
 // so `cat 'a`git push`b'` runs git push, while mvdan reads one substitution.
