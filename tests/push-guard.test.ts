@@ -1978,12 +1978,11 @@ describe("Codex push guard hook (deny under --yolo)", () => {
     expect(JSON.parse(bad.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
   });
 
-  test("hooks.json keeps both SessionStart entries and adds the deny hook", () => {
+  test("hooks.json keeps the agent-resume SessionStart entry and adds the deny hook", () => {
     const live = JSON.parse(require("node:fs").readFileSync(resolve(repo, "agents/.codex/hooks.json"), "utf8"));
     const cmds = live.hooks.SessionStart.flatMap((e: any) => e.hooks.map((h: any) => h.command));
     expect(cmds).toEqual([
       'if [ -n "${HC_TERMINAL_ID:-}" ]; then python3 ~/.config/herdr-app/mods/agent-resume/agent_resume.py hook codex; fi',
-      "bash '/home/mshiyaf/.codex/herdr-agent-state.sh' session",
     ]);
     expect(live.hooks.PreToolUse[0].hooks[0].command).toBe("~/.claude/hooks/push-guard.sh deny --dialect zsh");
   });
