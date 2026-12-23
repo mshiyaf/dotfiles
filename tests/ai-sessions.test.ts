@@ -49,6 +49,9 @@ const ids = {
   amp: "T-019ccccc-0000-7000-8000-000000000004",
 };
 
+const codexDefault = (id: string) => ["env", "-u", "CODEX_HOME", "-u", "CODEX_SQLITE_HOME", "-u", "CODEX_API_KEY",
+  "-u", "OPENAI_API_KEY", "-u", "OPENAI_BASE_URL", "codex", "resume", id];
+
 function workspace() {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sessions-test-"));
   temporaryDirectories.push(root);
@@ -155,9 +158,9 @@ describe("ai-sessions search", () => {
   test("finds every tool's sessions with folder, first message, snippet and resume command", () => {
     const space = workspace();
     const cases = [
-      ["zebra migration", "claude", ids.claude, "Plan the Zebra migration", ["claude", "--resume", ids.claude]],
+      ["zebra migration", "claude", ids.claude, "Plan the Zebra migration", ["ai-launch", "claude", "default", "--resume", ids.claude]],
       ["okapi is FIXED", "codex", ids.codex, "Fix the okapi build", ["ai-launch", "codex", "personal", "resume", ids.codex]],
-      ["compressed-marker", "codex", ids.codexZst, "Review the okapi diff", ["codex", "resume", ids.codexZst]],
+      ["compressed-marker", "codex", ids.codexZst, "Review the okapi diff", codexDefault(ids.codexZst)],
       ["quokka traced", "pi", ids.pi, "Trace the quokka bug", ["pi", "--session", ids.pi]],
       ["narwhal drawn", "agy", ids.agy, "Draw the narwhal flow", ["agy", "--conversation", ids.agy]],
       ["ibex summarised", "amp", ids.amp, "Summarise the ibex notes", ["amp", "threads", "continue", ids.amp]],
@@ -635,22 +638,36 @@ describe("ai-sessions resume commands", () => {
   test("go through the login that used the session", () => {
     const space = workspace();
     expect(resumeOf(space, "office")).toEqual(["ai-launch", "claude", "work", "--resume", ids.claudeWork]);
-    expect(resumeOf(space, "zebra migration")).toEqual(["claude", "--resume", ids.claude]);
+    expect(resumeOf(space, "zebra migration")).toEqual(["ai-launch", "claude", "default", "--resume", ids.claude]);
+    expect(search(space, "compressed-marker")[0]!.resume).toEqual(codexDefault(ids.codexZst));
   });
 
-  test("point at the login folder when the session is only there", () => {
+  test("keep one row per login when two hold the same id, each with its own match", () => {
     const space = workspace();
     const claude = path.join(space.launch, "claude-work");
     fs.rmSync(path.join(claude, "projects"));
-    write(path.join(claude, "projects/p/only-claude.jsonl"),
-      lines(claudeMessage("user", "lonely-claude", 2, space.work)));
+    fs.rmSync(path.join(claude, "session-env"), { recursive: true });
+    write(path.join(claude, "projects/p", `${ids.claude}.jsonl`),
+      lines(claudeMessage("user", "zebra copy at work", 12, space.work)));
     const codex = path.join(space.launch, "codex-work");
     write(path.join(codex, "sessions/rollout-only.jsonl"),
       codexRollout("only-codex", space.work, 2, "lonely-codex", "ok"));
-    expect(resumeOf(space, "lonely-claude")).toEqual(["env", `CLAUDE_CONFIG_DIR=${claude}`, "claude", "--resume", "only-claude"]);
-    expect(resumeOf(space, "lonely-codex")).toEqual(["env", `CODEX_HOME=${codex}`, "codex", "resume", "only-codex"]);
-    expect(search(space, "lonely-codex")[0]!.resumeShell).toBe(
-      `cd '${space.work}' && env 'CODEX_HOME=${codex}' codex resume only-codex`);
+
+    const work = search(space, "zebra", "--account", "work");
+    expect(work).toHaveLength(1);
+    expect(work[0]).toMatchObject({
+      account: "Work", sessionId: ids.claude, snippet: "zebra copy at work",
+      resume: ["ai-launch", "claude", "work", "--resume", ids.claude],
+    });
+    expect(search(space, "zebra migration")[0]).toMatchObject({ account: "default", sessionId: ids.claude });
+    expect(search(space, "zebra").filter((r) => r.sessionId === ids.claude).map((r) => r.account)).toEqual(["Work", "default"]);
+    expect(resumeOf(space, "lonely-codex")).toEqual(["ai-launch", "codex", "work", "resume", "only-codex"]);
+
+    const both = run(space, ["open", "claude", ids.claude]);
+    expect(both.out).toContain("ai-launch claude work --resume");
+    expect(both.out).toContain("ai-launch claude default --resume");
+    expect(run(space, ["open", "claude", ids.claude, "--hc"]).err).toContain("--account");
+    expect(run(space, ["open", "claude", ids.claude, "--account", "work"]).out).not.toContain("claude default");
   });
 });
 
@@ -673,7 +690,7 @@ describe("ai-sessions open", () => {
     const env = { PATH: `${bin}:${process.env.PATH}` };
     expect(run(space, ["open", "claude", ids.claude, "--hc"], env).code).toBe(0);
     expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(
-      ["run", "--bg", "--keep", "--cwd", space.work, "--", "claude", "--resume", ids.claude]);
+      ["run", "--bg", "--keep", "--cwd", space.work, "--", "ai-launch", "claude", "default", "--resume", ids.claude]);
 
     fs.rmSync(log);
     fs.rmSync(space.work, { recursive: true });

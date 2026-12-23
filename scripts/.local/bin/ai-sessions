@@ -15,8 +15,6 @@ type Source = { tool: Tool; file: string; real: string; sub: boolean; id?: strin
 type FileRow = { path: string; tool: Tool; id: string; sub: number; cwd: string | null; first: string; last: number };
 type Session = {
   tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; files: string[]; matched: string;
-  // The login folder, when no copy of the session is in the shared history.
-  onlyIn: string | null;
 };
 
 const home = os.homedir();
@@ -43,7 +41,7 @@ function usage(exitCode: number): never {
   const text = `Usage:
   ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|default>]
                      [--since <days>] [--limit <n>] [--json]
-  ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--hc]
+  ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--account <name>] [--hc]
 
 search matches user and assistant text, newest session first (${defaultLimit} by default).
 The query is a case-insensitive substring, or a case-insensitive regular expression with --regex
@@ -590,16 +588,15 @@ function sessions(db: Database, withAgy: boolean): Session[] {
   );
   const agy = withAgy ? agyFolders() : new Map<string, string>();
   const found = new Map<string, Session>();
-  const folders = new Map((["claude", "codex"] as const)
-    .flatMap((tool) => accountFolders(tool).map(([name, path_]): [string, string] => [`${tool}:${name}`, path_])));
   for (const row of rows) {
-    const key = `${row.tool}:${row.id}`;
+    // A copy in a login's own folder is that login's; a shared one goes by the login's markers.
+    const account = row.account ?? markers.get(`${row.tool}:${row.id}`) ?? "default";
+    const key = JSON.stringify([row.tool, account, row.id]);
     let session = found.get(key);
     if (!session) {
       session = {
-        tool: row.tool, id: row.id, account: row.account ?? markers.get(key) ?? "default",
+        tool: row.tool, id: row.id, account,
         cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: 0, files: [], matched: "",
-        onlyIn: folders.get(`${row.tool}:${row.account}`) ?? null,
       };
       found.set(key, session);
     }
@@ -607,7 +604,6 @@ function sessions(db: Database, withAgy: boolean): Session[] {
     session.last = Math.max(session.last, row.last ?? 0);
     session.cwd ??= row.cwd;
     session.first ||= row.first;
-    if (!row.account) session.onlyIn = null;
     session.files.push(row.path);
   }
   return [...found.values()].sort((a, b) => b.last - a.last);
@@ -691,8 +687,11 @@ function regexMatches(query: string, files: string[]): { found: Map<string, stri
   return { found: new Map(found), incomplete };
 }
 
+// What ai-launch would clear for Codex; it has no "default" login to go through.
+const codexInherited = ["CODEX_HOME", "CODEX_SQLITE_HOME", "CODEX_API_KEY", "OPENAI_API_KEY", "OPENAI_BASE_URL"];
+
 // The command that reopens a session under the login that used it.
-function resumeCommand({ tool, id, account, onlyIn }: Session): string[] {
+function resumeCommand({ tool, id, account }: Session): string[] {
   const command = {
     claude: ["claude", "--resume", id],
     codex: ["codex", "resume", id],
@@ -700,11 +699,15 @@ function resumeCommand({ tool, id, account, onlyIn }: Session): string[] {
     agy: ["agy", "--conversation", id],
     amp: ["amp", "threads", "continue", id],
   }[tool];
-  if (onlyIn) return ["env", `${tool === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"}=${onlyIn}`, ...command];
-  if ((tool === "claude" || tool === "codex") && (account === "Personal" || account === "Work")) {
-    return ["ai-launch", tool, account.toLowerCase(), ...command.slice(1)];
+  if (tool !== "claude" && tool !== "codex") return command;
+  const login = account.toLowerCase();
+  if (login === "personal" || login === "work" || (tool === "claude" && login === "default")) {
+    return ["ai-launch", tool, login, ...command.slice(1)];
   }
-  return command;
+  if (login === "default") return ["env", ...codexInherited.flatMap((name) => ["-u", name]), ...command];
+  // A login folder ai-launch does not know about.
+  const variable = tool === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME";
+  return ["env", `${variable}=${path.join(launchHome, `${tool}-${login}`)}`, ...command];
 }
 
 // Control, formatting and line separator characters, which a terminal would act on.
@@ -842,13 +845,18 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   }
 }
 
-function open(tool: Tool, id: string, inHc: boolean) {
+function open(tool: Tool, id: string, inHc: boolean, account: string | undefined) {
   const db = openCache();
   refresh(db);
-  const session = sessions(db, tool === "agy").find((entry) => entry.tool === tool && entry.id === id);
+  const matching = sessions(db, tool === "agy").filter((entry) =>
+    entry.tool === tool && entry.id === id && (!account || entry.account.toLowerCase() === account));
+  const session = matching[0];
   if (!session) throw new Error(`No ${tool} session with id ${id}.`);
-  console.log(`folder: ${printable(session.cwd ?? "(unknown)")}\nresume: ${shellResume(session)}`);
+  for (const entry of matching) {
+    console.log(`folder: ${printable(entry.cwd ?? "(unknown)")}\nresume: ${shellResume(entry)}`);
+  }
   if (!inHc) return;
+  if (matching.length > 1) throw new Error("More than one login has this session; choose one with --account.");
   if (!session.cwd || !fs.existsSync(session.cwd)) throw new Error("The session's folder is unknown or gone, so it was not started.");
   if (!Bun.which("hc")) throw new Error("hc was not found.");
   const result = Bun.spawnSync(
@@ -875,8 +883,9 @@ function main() {
   }
   if (command === "open") {
     const { positional, flags, values } = parseArguments(rest);
-    if (positional.length !== 2 || values.size || flags.has("--regex") || flags.has("--json")) usage(1);
-    open(toolNamed(positional[0]), positional[1]!, flags.has("--hc"));
+    if (positional.length !== 2 || [...values.keys()].some((flag) => flag !== "--account") ||
+      flags.has("--regex") || flags.has("--json")) usage(1);
+    open(toolNamed(positional[0]), positional[1]!, flags.has("--hc"), values.get("--account")?.toLowerCase());
     return;
   }
   usage(1);
