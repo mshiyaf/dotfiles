@@ -1578,9 +1578,9 @@ describe("Command Code push guard: both readings", () => {
   });
 
   test.each([...pushCommands, ...deepPushCommands, "git push>/dev/null"])(
-    "main's reading still denies %s when the shared guard says nothing",
+    "main's reading still denies %s when the shared guard allows",
     (command) => {
-      expect(run(shell({ command }), { PUSH_GUARD_SH: silent() })?.permissionDecision).toBe("deny");
+      expect(run(shell({ command }), { PUSH_GUARD_SH: allowing() })?.permissionDecision).toBe("deny");
     },
   );
 
