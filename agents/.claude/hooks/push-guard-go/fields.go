@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"slices"
 	"strconv"
 	"strings"
 
@@ -11,6 +12,10 @@ import (
 const maxBraceFields = 256
 const maxFieldChoices = 64
 const maxFieldBytes = 128 << 10
+
+// maxOutputDepth bounds nested substitutions whose output is read, since every
+// level reads those inside it again.
+const maxOutputDepth = 8
 
 type constants map[string][]string
 
@@ -494,9 +499,11 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 			}
 		case *syntax.CmdSubst:
 			if w.inference {
-				if out, ok := literalSubstitutionOutput(p); ok {
-					alts = append(alts, []fieldPart{{value: knownValue(out), split: !quoted}})
+				out, ok := w.substitutionOutput(p, quoted)
+				if !ok {
+					return nil, false
 				}
+				alts = append(alts, out...)
 			}
 		}
 		// Keep the unknown reading beside inferred values. An assignment
@@ -529,20 +536,7 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 		if len(rows)*len(alts) > maxFieldChoices {
 			return nil, false
 		}
-		if len(alts) == 1 {
-			for i := range rows {
-				rows[i] = append(rows[i], alts[0]...)
-			}
-			continue
-		}
-		var next [][]fieldPart
-		for _, row := range rows {
-			for _, alt := range alts {
-				copy := append([]fieldPart(nil), row...)
-				next = append(next, append(copy, alt...))
-			}
-		}
-		rows = next
+		rows = joinParts(rows, alts)
 	}
 	return rows, true
 }
@@ -617,49 +611,120 @@ func simpleParam(p *syntax.ParamExp) string {
 	return ""
 }
 
-// literalSubstitutionOutput recognizes one plain echo or printf of literal
-// words. Command substitution removes trailing newlines from its output.
-func literalSubstitutionOutput(cs *syntax.CmdSubst) (string, bool) {
-	if len(cs.Stmts) != 1 {
-		return "", false
+// substitutionOutput reads what a command substitution's plain echo and printf
+// statements print, one row per alternative. Text that is not known stays an
+// unknown part between the known ones. Other statements may print nothing, so
+// they are left out; the caller keeps the fully unknown reading as well. rows
+// is nil when nothing is recognized, and ok is false when a bound is exceeded.
+func (w *walker) substitutionOutput(cs *syntax.CmdSubst, quoted bool) (rows [][]fieldPart, ok bool) {
+	if w.outputDepth == maxOutputDepth {
+		return nil, false
 	}
-	s := cs.Stmts[0]
-	call, ok := s.Cmd.(*syntax.CallExpr)
-	if !ok || s.Negated || s.Background || s.Coprocess || len(s.Redirs) > 0 || len(call.Assigns) > 0 || len(call.Args) == 0 {
-		return "", false
-	}
-	prog := evalWord(call.Args[0])
-	if !prog.known || prog.text != "echo" && prog.text != "printf" {
-		return "", false
-	}
-	args := make([]string, 0, len(call.Args)-1)
-	for i, word := range call.Args[1:] {
-		v := evalWord(word)
-		if !v.known || (prog.text != "printf" || i != 0) && strings.ContainsRune(v.text, '\\') {
-			return "", false
+	w.outputDepth++
+	defer func() { w.outputDepth-- }()
+	for _, s := range cs.Stmts {
+		out, ok := w.printedText(s)
+		if !ok || len(rows)*len(out) > maxFieldChoices {
+			return nil, false
 		}
-		args = append(args, v.text)
-	}
-	if prog.text == "echo" {
-		if len(args) > 0 && strings.HasPrefix(args[0], "-") {
-			return "", false
+		if out == nil {
+			continue
 		}
-		return strings.TrimRight(strings.Join(args, " "), "\n"), true
-	}
-	if len(args) == 0 || strings.HasPrefix(args[0], "-") {
-		return "", false
-	}
-	format := args[0]
-	if len(args) == 1 {
-		if strings.ContainsAny(format, "%\\") {
-			return "", false
+		if rows == nil {
+			rows = [][]fieldPart{nil}
 		}
-		return strings.TrimRight(format, "\n"), true
+		rows = joinParts(rows, out)
 	}
-	// The supported %s formats repeat once per argument.
-	sep, ok := map[string]string{"%s": "", "%s ": " ", `%s\n`: "\n", `%s\t`: "\t"}[format]
-	if !ok {
-		return "", false
+	for _, row := range rows {
+		for i := range row {
+			v := &row[i].value
+			row[i].split = v.known && !quoted
+			// The inner words' own fields and globs are only text here.
+			v.multi, v.glob, v.array, v.pattern = !v.known && !quoted, false, false, ""
+		}
+		// Command substitution removes trailing newlines.
+		for i := len(row) - 1; i >= 0 && row[i].value.known; i-- {
+			text := strings.TrimRight(row[i].value.text, "\n")
+			row[i].value = knownValue(text)
+			if text != "" {
+				break
+			}
+		}
 	}
-	return strings.TrimRight(strings.Join(args[1:], sep)+sep, "\n"), true
+	return rows, true
+}
+
+// printedText reads the output of one plain echo or printf, or nil for any
+// other statement.
+func (w *walker) printedText(s *syntax.Stmt) (rows [][]fieldPart, ok bool) {
+	call, isCall := s.Cmd.(*syntax.CallExpr)
+	if !isCall || s.Negated || s.Background || s.Coprocess || len(s.Redirs) > 0 || len(call.Assigns) > 0 || len(call.Args) == 0 {
+		return nil, true
+	}
+	args := call.Args[1:]
+	sep, end := " ", "\n"
+	options, format := false, false // whether the first word can be an option or a format
+	switch prog := evalWord(call.Args[0]); {
+	case !prog.known:
+		return nil, true
+	case prog.text == "echo":
+		options = true
+	case prog.text == "printf" && len(args) == 1:
+		end = ""
+		options, format = true, true
+	case prog.text == "printf" && len(args) > 1:
+		// The supported %s formats repeat once per argument.
+		first := evalWord(args[0])
+		repeat, supported := map[string]string{"%s": "", "%s ": " ", `%s\n`: "\n", `%s\t`: "\t"}[first.text]
+		if !first.known || !supported {
+			return nil, true
+		}
+		args, sep, end = args[1:], repeat, repeat
+	default:
+		return nil, true
+	}
+	rows = [][]fieldPart{nil}
+	for i, word := range args {
+		if i > 0 {
+			rows = joinParts(rows, literalPart(sep))
+		}
+		parts, ok := w.fieldParts(word.Parts, false)
+		if !ok || len(rows)*len(parts) > maxFieldChoices {
+			return nil, false
+		}
+		// Options and escapes change what is printed.
+		parts = slices.DeleteFunc(parts, func(row []fieldPart) bool {
+			if options && i == 0 && len(row) > 0 && strings.HasPrefix(row[0].value.prefix, "-") {
+				return true
+			}
+			return slices.ContainsFunc(row, func(p fieldPart) bool {
+				return strings.ContainsRune(p.value.text, '\\') || format && strings.ContainsRune(p.value.text, '%')
+			})
+		})
+		if len(parts) == 0 {
+			return nil, true
+		}
+		rows = joinParts(rows, parts)
+	}
+	return joinParts(rows, literalPart(end)), true
+}
+
+func literalPart(s string) [][]fieldPart { return [][]fieldPart{{{value: knownValue(s)}}} }
+
+// joinParts returns every row followed by every alternative. It takes over rows.
+func joinParts(rows, alts [][]fieldPart) [][]fieldPart {
+	if len(alts) == 1 {
+		// In place: a word can have very many parts.
+		for i := range rows {
+			rows[i] = append(rows[i], alts[0]...)
+		}
+		return rows
+	}
+	next := make([][]fieldPart, 0, len(rows)*len(alts))
+	for _, row := range rows {
+		for _, alt := range alts {
+			next = append(next, slices.Concat(row, alt))
+		}
+	}
+	return next
 }

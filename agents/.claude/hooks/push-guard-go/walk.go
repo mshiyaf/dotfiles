@@ -167,6 +167,7 @@ type walker struct {
 	strict        bool
 	inference     bool
 	depth         int
+	outputDepth   int // nested substitutions whose output is being read
 	constants     constants
 	arrays        map[string]bool
 	arrayLiterals map[string]arrayLiteral

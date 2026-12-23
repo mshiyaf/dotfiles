@@ -1477,3 +1477,42 @@ func TestZshKshGlobPrefix(t *testing.T) {
 		expectRule(t, c, "zsh", "")
 	}
 }
+
+// Phase 4 fuzz gate: the output of echo or printf runs as a command also when
+// only its start is literal, when it holds another substitution's output, or
+// when other statements come first.
+func TestPartlyLiteralSubstitutionOutput(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			`$(printf "git push$x")`, `$(echo "git push $x")`, `$(echo git push $x)`, `$(printf '%s\n' "git push $x")`,
+			`$(echo "$(printf 'git push')")`, `$(echo $(echo git push))`, `$(echo "$(echo git)" push)`,
+			`$(true; printf '%s\n' 'git push')`, "`echo \"$(true; printf '%s\\n' \"git push \\$x\")\"`",
+			`"$(echo "$(echo git)")" push`, `$(printf %s "$(echo git)") push`,
+			`$(echo git push; echo "ls $x")`, `$(printf git; printf %s -push)`, `$(date; echo git; echo push)`,
+		} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{
+			`$(echo $x)`, `$(echo "$msg") ls`, `$(echo "$(date)")`, `$(ls)`, `$(echo "git status $x")`,
+			`"$(echo "git push $x")"`, `echo "$(echo "git push $x")"`, `msg=$(printf '%s\n' "git push $x")`,
+			`ls $(echo "$dir/push")`,
+		} {
+			expectRule(t, c, d, "")
+		}
+	}
+	// Reading nested output stays fast, and asks beyond its bound.
+	nested := "ls"
+	for range 200 {
+		nested = "echo a $(" + nested + ")"
+	}
+	start := time.Now()
+	expectRule(t, nested, "both", "")
+	if f := check(t, "$("+nested+") push", "both"); f == nil {
+		t.Error("nested output as a command: want deny, got allow")
+	}
+	if took := time.Since(start); took > 2*time.Second {
+		t.Errorf("200 nested substitutions took %v", took)
+	}
+}
