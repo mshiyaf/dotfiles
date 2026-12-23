@@ -17,6 +17,7 @@ REPO = Path(__file__).resolve().parents[1]
 GO_DIR = Path("agents/.claude/hooks/push-guard-go")
 DRIVER = "differential_test.go"
 DIALECTS = ("zsh", "bash", "both")
+INFERENCE_SENTINEL = "$(echo git) push"
 BUN_TESTS = (
     "tests/push-guard.test.ts",
     "tests/pi-push-guard.test.ts",
@@ -151,6 +152,19 @@ def verify_alias_fixture(cwd, env, base, branch, *, inference_off):
             raise ValueError(f"alias controls failed for {binary.name}")
 
 
+def verify_inference_switch(cwd, env, branch):
+    """Fail unless --inference-off really changes the branch's reading.
+
+    Only inference reads the output of a literal echo, so this case must be
+    denied with it and allowed without it; a switch without effect would
+    otherwise pass as "identical to main" whenever inference finds nothing new.
+    """
+    data = command_case(INFERENCE_SENTINEL, cwd, env) + b"\n"
+    decisions = [run_batch(branch, data, 1, inference_off=off)[0] for off in (False, True)]
+    if decisions != [7, 0]:
+        raise ValueError("the inference switch did not take effect")
+
+
 def compare(source, cases, base, branch, *, inference_off):
     if not cases:
         raise ValueError(f"no {source} fixtures recorded")
@@ -202,6 +216,7 @@ def main():
                 raise ValueError("main and branch Go binaries have identical SHA-256 hashes")
             fixture_cwd, fixture_env = make_alias_fixture(scratch)
             verify_alias_fixture(fixture_cwd, fixture_env, base, branch, inference_off=args.inference_off)
+            verify_inference_switch(fixture_cwd, fixture_env, branch)
             collected = collect_fixtures(scratch, env, fixture_cwd, fixture_env)
             regressions = sum(
                 compare(source, cases, base, branch, inference_off=args.inference_off) for source, cases in collected
