@@ -608,7 +608,12 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 	operands := false // after --
 	assigns := isAssignment
 	if w.inference {
-		assigns = func(t string) bool { return isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-")) }
+		assigns = func(t string) bool {
+			if w.inference && strings.HasPrefix(t, "=") {
+				return true
+			}
+			return isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-"))
+		}
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]

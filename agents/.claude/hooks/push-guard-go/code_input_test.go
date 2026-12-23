@@ -306,6 +306,18 @@ func TestEnvSplitStringAbbreviations(t *testing.T) {
 	})
 }
 
+// env takes a word that starts with = as an assignment as well.
+func TestEnvAssignmentWithoutName(t *testing.T) {
+	expectCases(t, []string{
+		"env = git p`echo ush`",
+		`env ''= git push`,
+		"env = taskset 1 git `echo push`",
+	}, []string{
+		`env = git status`,
+		`env ''= ls`,
+	})
+}
+
 // A shell with interactive comments off runs what follows a # (F1).
 func TestCommentsReadAsCode(t *testing.T) {
 	expectCases(t, []string{
