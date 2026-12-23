@@ -2,7 +2,8 @@
 #
 # Hook entry point: ask (Claude Code) or deny (Codex, workers run --yolo) before
 # any spelling of `git push`.
-# Usage: push-guard.sh [ask|deny] [--dialect bash|zsh|both]   (defaults: ask, both)
+# Usage: push-guard.sh [ask|deny] [--dialect bash|zsh|both] [--client commandcode]
+# (defaults: ask, both, no client)
 #
 # When the Go binary has been built (`make push-guard`), this script execs it
 # with --helper=<push-guard.py beside this script, as invoked>, then its own
@@ -22,7 +23,9 @@
 # push-guard-go/bin/push-guard is beside the invoked script (or cannot be looked
 # up), which denies.
 # The first argument must be exactly ask or deny (none means ask), the others
-# only --dialect bash|zsh|both; anything else denies, with or without the binary.
+# only --dialect bash|zsh|both and --client commandcode; anything else denies,
+# with or without the binary. --client commandcode (Command Code's hook) makes both
+# readings also check that agent's `args` and key aliases.
 # Known limit: the path lookups here run before the binary's time budget, so a
 # hung filesystem (a stalled automount) can stall the hook until the agent's own
 # timeout (Pi: 5 s), as the old wrapper's python3 lookup could.
@@ -46,9 +49,10 @@ case "$decision" in
 ask | deny) ;;
 *) bad_args ;;
 esac
-# The other arguments: only --dialect bash|zsh|both (or --dialect=...), as the
-# binary accepts. Checked here too, so the Python-alone fallback denies what the
+# The other arguments: only --dialect bash|zsh|both and --client commandcode (or
+# either with =), as the binary accepts. Checked here too, so the Python-alone fallback denies what the
 # binary would (a test-only --go-only included).
+client=()
 i=2
 while [ "$i" -le "$#" ]; do
 	case ${!i} in
@@ -58,6 +62,18 @@ while [ "$i" -le "$#" ]; do
 		dialect=${!i}
 		;;
 	--dialect=*) dialect=${!i#--dialect=} ;;
+	--client)
+		i=$((i + 1))
+		[ "$i" -le "$#" ] && [ "${!i}" = commandcode ] || bad_args
+		client=(--client=commandcode)
+		i=$((i + 1))
+		continue
+		;;
+	--client=commandcode)
+		client=(--client=commandcode)
+		i=$((i + 1))
+		continue
+		;;
 	*) bad_args ;;
 	esac
 	case $dialect in
@@ -139,6 +155,6 @@ if [ ! -x "$python" ]; then
 	python=$(command -v python3 2>/dev/null) || fail "python3 missing"
 fi
 
-out=$("$python" -I "$helper" "$decision" 2>/dev/null) || fail "helper crashed"
+out=$("$python" -I "$helper" "$decision" ${client[@]+"${client[@]}"} 2>/dev/null) || fail "helper crashed"
 [ -z "$out" ] || printf '%s\n' "$out"
 exit 0

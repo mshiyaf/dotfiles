@@ -40,6 +40,8 @@ MAX_VANISHING = 6
 SHELLS = {"bash", "sh", "zsh", "dash", "ksh"}
 SHELL_TOOL_NAME = re.compile(r"bash|shell|exec|command|terminal", re.I)
 COMMAND_FIELDS = ("command", "cmd", "argv", "script", "shell_command")
+# Command keys Command Code also accepts, read only with --client commandcode.
+COMMANDCODE_ALIASES = ("bash", "shell", "commandLine")
 # Codex's file-edit tool: Codex runs PreToolUse hooks for it too (no matcher in
 # agents/.codex/hooks.json), with the patch text, not a shell command, in
 # tool_input.command. Only a tool_name exactly equal to this string is skipped;
@@ -1062,6 +1064,48 @@ def payload_commands(payload):
     raise GuardError("shell tool payload without a recognised command field")
 
 
+def commandcode_commands(payload):
+    """The other commands Command Code may run from this payload (--client commandcode).
+
+    It renames key aliases (and drops a trailing ? or *) after the hook, and
+    appends each of `args`, single-quoted, to the command. Every command field
+    is returned on its own and with every args field; any one publishing denies.
+    These are checked after payload_commands, so they can only add denials.
+    """
+    tool_input = payload.get("tool_input")
+    if payload.get("tool_name") == FILE_EDIT_TOOL or not isinstance(tool_input, dict):
+        return []
+    commands, arg_lists = [], []
+    for key, value in tool_input.items():
+        name = key[:-1] if key.endswith(("?", "*")) else key
+        if name not in COMMAND_FIELDS + COMMANDCODE_ALIASES + ("args",) or value is None or value == {}:
+            continue
+        if name == "args" and isinstance(value, str):
+            try:
+                parsed = json.loads(value)
+            except ValueError:
+                parsed = None
+            value = parsed if isinstance(parsed, list) else [value]
+        words = isinstance(value, list) and all(isinstance(word, str) for word in value)
+        if name == "args":
+            if not words:
+                raise GuardError("unreadable args")
+            arg_lists.append(value)
+        else:
+            if not (words or isinstance(value, str)):
+                raise GuardError("unreadable command field")
+            commands.append(value)
+    combined = list(commands)
+    for command in commands:
+        for args in arg_lists:
+            if isinstance(command, str):
+                quoted = ["'" + arg.replace("'", "'\\''") + "'" for arg in args]
+                combined.append(" ".join([command, *quoted]))
+            else:
+                combined.append(command + args)
+    return combined
+
+
 def emit(decision, reason):
     print(
         json.dumps(
@@ -1083,6 +1127,8 @@ def main():
     try:
         payload = json.loads(sys.stdin.read())
         commands = payload_commands(payload)
+        if sys.argv[2:] == ["--client=commandcode"]:
+            commands = commands + commandcode_commands(payload)
         for value in commands:
             if is_push(value):
                 shown = value if isinstance(value, str) else " ".join(value)

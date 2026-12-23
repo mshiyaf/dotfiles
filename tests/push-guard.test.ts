@@ -1,4 +1,5 @@
 import { afterAll, beforeAll, describe, expect, test } from "bun:test";
+import { createHash } from "node:crypto";
 import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { relative, resolve } from "node:path";
@@ -1487,8 +1488,13 @@ describe("Command Code push guard hook", () => {
   const hook = "commandcode/.commandcode/hooks/push-guard.sh";
   const run = (command: string) => {
     const proc = spawnGuardFixture(["bash", resolve(repo, hook)], {
-      stdin: new TextEncoder().encode(JSON.stringify({ tool_input: { command } })),
-      env: { ...process.env, AGENT_WORKER: "1", PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py") },
+      stdin: new TextEncoder().encode(JSON.stringify({ cwd: scratch, tool_input: { command } })),
+      env: withTestGit({
+        ...process.env,
+        AGENT_WORKER: "1",
+        PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py"),
+        PUSH_GUARD_SH: liveHook,
+      }),
     });
     expect(proc.exitCode).toBe(0);
     return proc.stdout.toString().includes('"permissionDecision":"deny"');
@@ -1521,6 +1527,175 @@ describe("Command Code push guard hook", () => {
       env: { PATH: "/nonexistent", AGENT_WORKER: "1" },
     });
     expect(JSON.parse(noJq.stdout.toString()).hookSpecificOutput.permissionDecision).toBe("deny");
+  });
+});
+
+describe("Command Code push guard: both readings", () => {
+  const hook = resolve(repo, "commandcode/.commandcode/hooks/push-guard.sh");
+  const fs = require("node:fs");
+  // A stand-in for the shared wrapper.
+  const fakeGuard = (name: string, body: string, mode = 0o755) => {
+    const path = resolve(scratch, `cc-${name}`);
+    fs.writeFileSync(path, body, { mode });
+    return path;
+  };
+  const silent = () => fakeGuard("silent", "#!/bin/sh\ncat >/dev/null\n");
+  const run = (payload: unknown, env: Record<string, string> = {}) => {
+    const proc = spawnGuardFixture(["bash", hook], {
+      stdin: new TextEncoder().encode(typeof payload === "string" ? payload : JSON.stringify(payload)),
+      env: withTestGit({
+        ...process.env,
+        AGENT_WORKER: "1",
+        PUSH_GUARD_PY: resolve(hooksSrc, "push-guard.py"),
+        PUSH_GUARD_SH: liveHook,
+        ...env,
+      }),
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString().trim();
+    return out ? JSON.parse(out).hookSpecificOutput : null;
+  };
+  const shell = (tool_input: unknown) => ({ tool_name: "shell", cwd: scratch, tool_input });
+
+  // main's hook from the line after the AGENT_WORKER gate to its end.
+  test("keeps main's reading byte for byte", () => {
+    const body = fs.readFileSync(hook, "utf8").match(/# >>> main reading\n([\s\S]*?)# <<< main reading\n/)?.[1] ?? "";
+    expect(createHash("sha256").update(body).digest("hex")).toBe(
+      "b4aefb7d3ad904f720bfc4e23244ee44fb5e1a8a42adecf823e2a24f6d780345",
+    );
+  });
+
+  test.each([...pushCommands, ...deepPushCommands, "git push>/dev/null"])(
+    "main's reading still denies %s when the shared guard says nothing",
+    (command) => {
+      expect(run(shell({ command }), { PUSH_GUARD_SH: silent() })?.permissionDecision).toBe("deny");
+    },
+  );
+
+  test("denies for main's reading when its coarse fallback does", () => {
+    const env = { PUSH_GUARD_PY: "/nonexistent/push-guard.py" };
+    expect(run(shell({ command: "git stash push" }), env)?.permissionDecision).toBe("deny");
+  });
+
+  test.skipIf(!hasGo)("denies a push only the Go reading sees", () => {
+    const payload = shell({ command: "git @(push)" });
+    expect(run(payload, { PUSH_GUARD_SH: silent() })).toBeNull();
+    expect(run(payload)?.permissionDecisionReason).toContain("push guard");
+  });
+
+  test.each([
+    ["missing", () => "/nonexistent/push-guard.sh"],
+    ["a directory", () => scratch],
+    ["a relative name", () => "push-guard.sh"],
+    ["empty", () => fakeGuard("empty", "")],
+    ["not executable", () => fakeGuard("noexec", "#!/bin/sh\n", 0o644)],
+    ["failing", () => fakeGuard("fail", "#!/bin/sh\nexit 1\n")],
+    ["printing garbage", () => fakeGuard("garbage", "#!/bin/sh\necho nope\n")],
+    ["printing a newline", () => fakeGuard("newline", "#!/bin/sh\necho\n")],
+    ["printing an ask", () => fakeGuard("ask", `#!/bin/sh\necho '{"hookSpecificOutput":{"permissionDecision":"ask"}}'\n`)],
+  ])("denies when the shared guard is %s", (_, guard) => {
+    expect(run(shell({ command: "echo a" }), { PUSH_GUARD_SH: guard() })?.permissionDecision).toBe("deny");
+  });
+
+  test("passes stdin to the shared guard unchanged, with the client flag", () => {
+    const seen = resolve(scratch, "cc-seen");
+    const args = resolve(scratch, "cc-args");
+    const guard = fakeGuard("record", `#!/bin/sh\nprintf '%s\\n' "$*" >'${args}'\ncat >'${seen}'\n`);
+    const payload = `${JSON.stringify(shell({ command: "echo a" }))}\n\n  `;
+    expect(run(payload, { PUSH_GUARD_SH: guard })).toBeNull();
+    expect(fs.readFileSync(seen, "utf8")).toBe(payload);
+    expect(fs.readFileSync(args, "utf8")).toBe("deny --dialect zsh --client commandcode\n");
+  });
+});
+
+describe("shared wrapper --client commandcode", () => {
+  const aliases = ["command", "cmd", "argv", "script", "shell_command", "bash", "shell", "commandLine"];
+  const pythonAlone = hooksLayout("cc-python");
+  const wrapper = (hook: string, tool_input: unknown, args = ["--client", "commandcode"], cwd = scratch) => {
+    const proc = spawnGuardFixture([hook, "deny", "--dialect", "zsh", ...args], {
+      env: withTestGit(),
+      stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "shell", cwd, tool_input })),
+    });
+    expect(proc.exitCode).toBe(0);
+    const out = proc.stdout.toString().trim();
+    return out ? JSON.parse(out).hookSpecificOutput : null;
+  };
+
+  const denies: unknown[] = [
+    { command: "git", args: ["push"] },
+    { command: "git", args: ["-C", "x", "push"] },
+    { command: "git", args: "push" },
+    { command: "git", args: '["push","origin"]' },
+    { command: "git", "args?": ["push"] },
+    { command: "git", "args*": ["push"] },
+    { command: ["git"], args: ["push"] },
+    { command: "bash -c", args: ["git push"] },
+    { cmd: "git", args: ["push"] },
+    ...aliases.map((key) => ({ command: "echo a", [key === "command" ? "command?" : key]: "git push" })),
+    ...aliases.map((key) => ({ command: "echo a", [`${key}*`]: ["git", "push"] })),
+    { command: "echo a", cmd: "echo b", script: "echo c", shell: "git push" },
+    // Unreadable values deny.
+    { command: "git", args: 3 },
+    { command: "git", args: ["status", 3] },
+    { command: "echo a", shell: 3 },
+  ];
+  const allows: unknown[] = [
+    { command: "git", args: ["status"] },
+    { command: "git", args: ["commit", "-m", "git push"] },
+    { command: "echo", args: ["it's; git push"] },
+    { command: "git", args: null },
+    { command: "git status", args: [], shell: null, bash: {} },
+    { command: "echo a", shell: "echo b" },
+  ];
+
+  for (const [name, hook] of [["both readings", liveHook], ["Python alone", pythonAlone]] as const) {
+    test.each(denies.map((input) => [input]))(`${name}: denies %j`, (input) => {
+      expect(wrapper(hook, input)?.permissionDecision).toBe("deny");
+    });
+
+    test.each(allows.map((input) => [input]))(`${name}: allows %j`, (input) => {
+      expect(wrapper(hook, input)).toBeNull();
+    });
+  }
+
+  test("changes nothing without the flag", () => {
+    expect(wrapper(liveHook, { command: "git", args: ["push"] }, [])).toBeNull();
+    expect(wrapper(liveHook, { command: "echo a", shell: "git push" }, [])).toBeNull();
+  });
+
+  test.each([[["--client"]], [["--client", "codex"]], [["--client="]]])("denies the arguments %p", (args) => {
+    expect(wrapper(liveHook, { command: "echo a" }, args)?.permissionDecisionReason).toContain("unknown arguments");
+  });
+
+  test("accepts --client=commandcode", () => {
+    expect(wrapper(liveHook, { command: "git", args: ["push"] }, ["--client=commandcode"])?.permissionDecision).toBe("deny");
+  });
+
+  test.skipIf(!hasGo)("reaches the Go reading for every command field and args", () => {
+    for (const input of [{ command: "echo a", shell: "git @(push)" }, { command: "git", args: ["send-pack"] }]) {
+      expect(wrapper(liveHook, input)?.permissionDecision).toBe("deny");
+    }
+  });
+
+  test.skipIf(!hasGo)("resolves Git aliases in every directory key", () => {
+    const f = aliasFixture("/bin/cat aliases");
+    const safe = mkdtempSync(resolve(scratch, "cc-safe-"));
+    const publishing = mkdtempSync(resolve(scratch, "cc-publishing-"));
+    writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
+    writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
+    const go = (tool_input: unknown) => {
+      const proc = spawnGuardFixture([liveHook, "deny", "--client", "commandcode"], {
+        env: { ...f.env, PATH: `${f.env.PATH}:/usr/bin:/bin` },
+        stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "shell", cwd: safe, tool_input })),
+      });
+      return proc.stdout.toString().includes('"permissionDecision":"deny"');
+    };
+    expect(go({ command: "git deploy" })).toBe(false);
+    for (const key of ["cwd", "dir", "directory", "working_directory", "workingDirectory", "folder", "cwd?", "dir*"]) {
+      expect(go({ command: "git deploy", [key]: publishing })).toBe(true);
+      expect(go({ command: "git", args: ["deploy"], [key]: publishing })).toBe(true);
+      expect(go({ command: "git deploy", [key]: safe })).toBe(false);
+    }
   });
 });
 

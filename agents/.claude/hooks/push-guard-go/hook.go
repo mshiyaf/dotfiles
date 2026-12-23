@@ -42,12 +42,14 @@ type options struct {
 	helper  string // push-guard.py beside the invoked push-guard.sh
 	mode    string // ask or deny
 	dialect string
+	client  string // "" or commandcode: also read that agent's args and key aliases
 	goOnly  bool   // print the Go reading alone (test build only, item 8 of the brief)
 	bad     string // non-empty: the arguments are not understood, deny
 }
 
 // parseArgs reads the arguments push-guard.sh execs the binary with:
-// --helper=PATH, then the hook's own [ask|deny] [--dialect bash|zsh|both].
+// --helper=PATH, then the hook's own [ask|deny] [--dialect bash|zsh|both]
+// [--client commandcode].
 // PATH is the Python guard beside the invoked push-guard.sh, the one the
 // pre-Phase-1 wrapper ran. No hook arguments means ask. The mode comes only
 // from the first hook argument; any other first argument, an unknown argument
@@ -72,6 +74,11 @@ func parseArgs(args []string) options {
 			i++
 		case strings.HasPrefix(a, "--dialect="):
 			o.dialect = strings.TrimPrefix(a, "--dialect=")
+		case a == "--client" && i+1 < len(args) && args[i+1] == commandCode:
+			o.client = commandCode
+			i++
+		case a == "--client="+commandCode:
+			o.client = commandCode
 		case a == "--go-only" && goOnlyBuild:
 			o.goOnly = true
 		default:
@@ -155,7 +162,7 @@ func runHook(args []string, stdin io.Reader) {
 	}
 	goCh := make(chan goResult, 1)
 	go func() {
-		shown, f := decide(raw, readings)
+		shown, f := decideClient(raw, readings, o.client)
 		goCh <- goResult{shown, f}
 	}()
 	goLine := func(r goResult) string {
@@ -173,7 +180,7 @@ func runHook(args []string, stdin io.Reader) {
 		return
 	}
 
-	py := runPython(o.mode, o.helper, raw, start.Add(hookBudget))
+	py := runPython(o.mode, o.client, o.helper, raw, start.Add(hookBudget))
 	if py.verdict != "allow" {
 		// Python's denial is final: out at once, never waiting on Go.
 		out.print(py.line)
@@ -215,7 +222,7 @@ func findPython(helper string) (python, why string) {
 	return python, ""
 }
 
-func runPython(mode, helper string, raw []byte, deadline time.Time) pyResult {
+func runPython(mode, client, helper string, raw []byte, deadline time.Time) pyResult {
 	fail := func(why string) pyResult { return pyResult{"error", failJSON(mode, why)} }
 	python, why := findPython(helper)
 	if why != "" {
@@ -231,7 +238,11 @@ func runPython(mode, helper string, raw []byte, deadline time.Time) pyResult {
 		inW.Close()
 		return fail("helper crashed")
 	}
-	cmd := exec.Command(python, "-I", helper, mode)
+	argv := []string{"-I", helper, mode}
+	if client != "" {
+		argv = append(argv, "--client="+client)
+	}
+	cmd := exec.Command(python, argv...)
 	cmd.Stdin, cmd.Stdout = inR, outW // stderr: /dev/null
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	err = cmd.Start()
