@@ -122,7 +122,14 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		if strict {
 			return &finding{Rule: "parse-error", Detail: "could not parse as " + d.String()}
 		}
-		return nil
+		if !base.generated {
+			return nil
+		}
+		// The shell runs the statements before the error.
+		file = &syntax.File{Stmts: stmtsBeforeError(src, d)}
+		if len(file.Stmts) == 0 {
+			return nil
+		}
 	}
 	if f := checkDollarContinuation(src, file); f != nil {
 		return f
@@ -801,4 +808,14 @@ func isAssignment(t string) bool {
 		}
 	}
 	return name != ""
+}
+
+func stmtsBeforeError(src string, d dialect) []*syntax.Stmt {
+	var stmts []*syntax.Stmt
+	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
+	_ = parser.Stmts(strings.NewReader(src), func(s *syntax.Stmt) bool {
+		stmts = append(stmts, s)
+		return true
+	})
+	return stmts
 }

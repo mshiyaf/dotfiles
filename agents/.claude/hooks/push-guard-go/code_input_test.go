@@ -257,6 +257,25 @@ func TestIndirectCodeVariables(t *testing.T) {
 	})
 }
 
+// A shell runs the commands before a syntax error, so generated code that does
+// not parse is read up to the error.
+func TestCodeBeforeSyntaxError(t *testing.T) {
+	expectCases(t, []string{
+		"bash <<E\ngit pus* $x\n'\nE\n",
+		"bash <<E\n${x-git} pus*\n(\nE\n",
+		"bash <<E\ng=git\n\\$g pu\\$y\\sh $PATH\nfi\nE\n",
+		"sh <<< \"git p\\${y}ush $x\n'\"",
+		"echo \"git p\\${y}ush $x\n)\" | sh",
+		"bash -c \"git p\\${y}ush $x\n'\"",
+		"eval \"git p\\${y}ush $x\n'\"",
+		"source <(echo \"git p\\${y}ush $x\n'\")",
+		"bash <<E\nif :; then\ngit p\\${y}ush $x\nfi\n'\nE\n",
+	}, []string{
+		"bash <<E\ngit status $x\n'\nE\n",
+		"sh <<< \"ls $x\n'\"",
+	})
+}
+
 // zsh's emulate runs the code after -c.
 func TestEmulateCode(t *testing.T) {
 	expectCases(t, []string{
