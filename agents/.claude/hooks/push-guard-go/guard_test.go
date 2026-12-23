@@ -1430,3 +1430,13 @@ func TestWrapperCodeSplitsUnknownWords(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: the user's shell behind su may be zsh.
+func TestSuZshCode(t *testing.T) {
+	for _, d := range allDialects {
+		expectRule(t, "su -c 'repeat 1 git push'", d, "push")
+		expectRule(t, "su bob -c 'noglob git push'", d, "push")
+		expectRule(t, "su -c 'repeat 1 git status'", d, "")
+		expectRule(t, "su -c 'A=1 repeat 1 ls'", d, "")
+	}
+}
