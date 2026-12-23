@@ -566,22 +566,27 @@ done
 
 Each command runs in bash, bash with `extglob`, zsh and zsh with `extendedglob`, each in its own `bwrap` sandbox without a network.
 A fake Git replaces every Git program, and fake versions of `sudo`, `doas`, `su`, `runuser`, `watch` and `ssh` run their command once inside the sandbox.
-`su` and `ssh` run it in bash and in zsh, each with its own copy of standard input.
+`su` and `ssh` run it in bash and in zsh, each with its own copy of standard input and without startup files.
+When the command set `BASH_ENV`, `ENV` or `ZDOTDIR` itself, those shells also run once with them, since such a file can push too.
+No real Git is in the sandbox: the fake reads aliases from Git's configuration itself, and the self-test compares that lookup with the real Git outside the sandbox.
 
 The oracle does not rely on anything the command can rewrite.
 
 - **Hits** arrive as datagrams on a Unix socket whose reading end only the oracle holds.
   The command cannot take a report back, and a forged report is at worst a false hit.
+  A seccomp filter makes every change of a resource limit do nothing, so the command cannot starve a fake program.
+  One that still cannot send its report signals pid 1, and the run is unchecked.
 - **Completion** comes from `bwrap --json-status-fd`, on a pipe that is not open in the sandbox.
   Pid 1 is the oracle's own program and exits with a fixed status only when no process is left, background jobs included.
   A run that does not report that status within the timeout is unchecked, never "no hit".
 - **Startup files** are covered by empty ones, and control commands prove when the oracle starts that every shell runs its command and that a push is seen.
 
-The self-test includes commands that forge an end marker, delete or truncate the log after a push, or leave a process running behind a fake marker.
+The self-test includes commands that forge an end marker, delete or truncate the log after a push, leave a process running behind a fake marker, lower resource limits before a push, or end a shell early from a startup file.
 
 ### Gate numbers
 
-Ten seeds of 100,000 commands on `bc776e6`, zsh dialect:
+Ten seeds of 100,000 commands, zsh dialect, before the review fixes.
+Seed 1 was run again after them, with the same hits:
 
 | Measure | Count |
 |---|---|
