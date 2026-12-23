@@ -884,7 +884,7 @@ const agyUsage = (stdout: string) => JSON.parse(stdout).find(({ agent }: { agent
 
 test("reads each Antigravity quota bucket from agy usage --json", () => {
   const env = fixture();
-  const reset = new Date("2026-12-14T08:52:50Z");
+  const reset = new Date(Math.floor(Date.now() / 1000) * 1000 + 7 * 86400_000);
   const groups = [
     { name: "Gemini Models", buckets: [
       { id: "gemini-weekly", window: "weekly", remaining_fraction: 0.59, reset_time: reset.toISOString() },
