@@ -146,7 +146,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 			}
 		}
 	}
-	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file)
+	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,

@@ -1557,3 +1557,23 @@ func TestEnvUnknownOperandMayVanish(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: unset gives no variable a new value, and read and its
+// like write only the names they are given and their fixed defaults.
+func TestConstantsAfterUnsetAndRead(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"g=git; unset x; $g push", "g=git; unset $y; $g push", "g=git; unset -v x; $g -C . push", "g=git; unset -f f; $g push",
+			"g=git; read x; $g push", "g=git; read -r x y; $g push", "g=git; mapfile -t lines; $g push", "g=git; getopts ab o; $g push",
+		} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{
+			"g=ls; unset x; $g push", "g=git; unset x; $g status", "g=ls; read g; $g push", "g=ls; read $y; $g push", "unset x; $x push",
+		} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

@@ -21,7 +21,7 @@ type constants map[string][]string
 
 // collectConstants reads literal assignments throughout this parse. A nil
 // entry means that some write to the name could not be resolved.
-func collectConstants(file *syntax.File) (constants, map[string]bool, map[string]arrayLiteral, []*syntax.ParamExp, bool) {
+func collectConstants(file *syntax.File, inference bool) (constants, map[string]bool, map[string]arrayLiteral, []*syntax.ParamExp, bool) {
 	cwdChanged := false
 	values := constants{}
 	arrays := map[string]bool{}
@@ -120,8 +120,30 @@ func collectConstants(file *syntax.File) (constants, map[string]bool, map[string
 					}
 				}
 			case "read", "mapfile", "readarray", "getopts", "unset":
-				// Operands can be dynamic, and some have implicit destinations.
-				add("", value{})
+				if !inference {
+					// Operands can be dynamic, and some have implicit destinations.
+					add("", value{})
+					break
+				}
+				if name == "unset" {
+					break // It gives no variable a new value.
+				}
+				for _, name := range []string{"REPLY", "reply", "MAPFILE", "OPTARG", "OPTIND"} {
+					add(name, value{})
+				}
+				for _, arg := range args {
+					// An option or its value adds a name that is not written,
+					// or none. zsh also takes name?prompt.
+					v := evalWord(arg)
+					target, _, _ := strings.Cut(v.text, "?")
+					target, _, _ = strings.Cut(target, "[")
+					if !v.known {
+						target = ""
+					} else if !syntax.ValidName(target) {
+						continue
+					}
+					add(target, value{})
+				}
 			}
 		case *syntax.ParamExp:
 			if n.Param != nil && n.Exp != nil &&
