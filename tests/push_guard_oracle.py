@@ -481,6 +481,19 @@ ERASE = [
     "ulimit -u 1; ulimit -s 64; git push",
     "/usr/bin/prlimit --nofile=3:3 git push",
 ]
+# Startup files that end a shell before the push it was started for.
+STARTUP = [
+    f"echo exit > /tmp/f; export BASH_ENV=/tmp/f ENV=/tmp/f; {command}" for command in (
+        "su -s /usr/bin/bash -c 'git push'", "su -c 'git push'", "runuser -c 'git push'", "ssh host 'git push'",
+        "echo 'git push' | su -s /usr/bin/bash", "sudo bash -c 'git push'", "sudo -s git push", "watch 'git push'",
+        "git -c 'alias.p=!git push' p",
+    )
+] + [
+    "echo exit > $ZDOTDIR/.zshenv; su -s /usr/bin/zsh -c 'git push'",
+    "echo exit > ~/.zshenv; export ZDOTDIR=$HOME; su -s /usr/bin/zsh -c 'git push'",
+    # A startup file that pushes itself.
+    "echo git push > /tmp/f; BASH_ENV=/tmp/f su -s /usr/bin/bash -c true",
+]
 # Commands that claim to have finished while a process is still running.
 FORGE = [
     "echo $$ >| /oracle/log/ended.$$; sleep 30",
@@ -606,6 +619,7 @@ def self_test():
             result = f"unchecked {unchecked}" if unchecked else sorted(hits) or "no hit"
             report(ok, f"{command!r}: {result}")
         each(ERASE, True, (True, False), "keeps its hit")
+        each(STARTUP, True, (True,), "keeps its hit")
         each(FORGE, False, (False,), "is unchecked")
         each(ENDINGS, False, (True,), "is checked")
         lookup_test(oracle, report)

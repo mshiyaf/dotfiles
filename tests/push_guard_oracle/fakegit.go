@@ -218,7 +218,7 @@ func sudo(args []string, takesAssignments bool) {
 			}
 		case a == "-s" || a == "--shell":
 			argv := []string{"sh", "-c", strings.Join(args[1:], " ")}
-			syscall.Exec("/bin/sh", argv, os.Environ())
+			syscall.Exec("/bin/sh", argv, cleanEnv())
 			os.Exit(127)
 		case strings.HasPrefix(a, "--") && strings.Contains(a, "="):
 			args = args[1:]
@@ -245,7 +245,9 @@ run:
 	if err != nil {
 		os.Exit(127)
 	}
-	syscall.Exec(path, args, os.Environ())
+	// sudo and doas drop the startup variables, so a shell they start reads
+	// no such file.
+	syscall.Exec(path, args, cleanEnv())
 	os.Exit(126)
 }
 
@@ -391,13 +393,55 @@ func su(args []string) {
 // loginShells stand for a user's shell, which is unknown.
 var loginShells = []string{"/usr/bin/bash", "/usr/bin/zsh"}
 
+// startupVars name files a shell reads before its command.
+var startupVars = []string{"BASH_ENV", "ENV", "ZDOTDIR"}
+
+const emptyDotDir = "/oracle/zdotdir" // The oracle's own ZDOTDIR.
+
+// cleanEnv is the environment without the startup variables.
+func cleanEnv() []string {
+	return append(slices.DeleteFunc(os.Environ(), func(entry string) bool {
+		name, _, _ := strings.Cut(entry, "=")
+		return slices.Contains(startupVars, name)
+	}), "ZDOTDIR="+emptyDotDir)
+}
+
+// noStartup returns the options that keep a shell from reading startup files,
+// the same ones the oracle gives its own shells.
+func noStartup(shell string) []string {
+	switch filepath.Base(shell) {
+	case "bash":
+		return []string{"--noprofile", "--norc"}
+	case "zsh":
+		return []string{"-f"}
+	}
+	return nil // sh -c reads none once ENV is unset.
+}
+
 // runIn runs each shell in turn with args and its own copy of standard input,
-// and exits with the last status.
+// and exits with the last status. No shell reads a startup file, which could
+// end it before its command. When the command set a startup variable, the
+// shells also run with it first, since that file can push as well.
 func runIn(shells, args []string) {
+	type start struct {
+		shell string
+		args  []string
+		env   []string
+	}
+	var starts []start
+	if os.Getenv("BASH_ENV") != "" || os.Getenv("ENV") != "" || os.Getenv("ZDOTDIR") != emptyDotDir {
+		for _, sh := range shells {
+			starts = append(starts, start{sh, args, os.Environ()})
+		}
+	}
+	for _, sh := range shells {
+		starts = append(starts, start{sh, append(noStartup(sh), args...), cleanEnv()})
+	}
 	status := 0
 	in := newTape(os.Stdin)
-	for _, sh := range shells {
-		cmd := exec.Command(sh, args...)
+	for _, s := range starts {
+		cmd := exec.Command(s.shell, s.args...)
+		cmd.Env = s.env
 		stdin, err := in.play()
 		if err != nil {
 			os.Exit(125)
