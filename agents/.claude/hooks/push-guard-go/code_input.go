@@ -181,6 +181,12 @@ func (w *walker) checkCode(c *codeText, d dialect, ctx gitContext) *finding {
 		if f := w.inspection.parseAndWalk(text, d, false, w.depth+1, w.childContext(ctx)); f != nil {
 			return f
 		}
+		// The unknown parts can also be empty, as in "then$x".
+		if known := strings.ReplaceAll(text, unknownField, ""); known != text {
+			if f := w.inspection.parseAndWalk(known, d, false, w.depth+1, w.childContext(ctx)); f != nil {
+				return f
+			}
+		}
 	}
 	return nil
 }

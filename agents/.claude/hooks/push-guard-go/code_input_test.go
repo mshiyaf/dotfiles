@@ -276,6 +276,16 @@ func TestCodeBeforeSyntaxError(t *testing.T) {
 	})
 }
 
+// An unknown part of generated code can be empty, next to a keyword too.
+func TestUnknownTextAsNothing(t *testing.T) {
+	expectCases(t, []string{
+		"sh -c \"if :; then$nope\ngit p\\${y}ush\nfi\"",
+		"bash <<E\nif :; then$x\ngit p\\${y}ush\nfi\nE\n",
+	}, []string{
+		"sh -c \"if :; then$nope\ngit status\nfi\"",
+	})
+}
+
 // zsh's emulate runs the code after -c.
 func TestEmulateCode(t *testing.T) {
 	expectCases(t, []string{
