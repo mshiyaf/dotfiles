@@ -106,6 +106,7 @@ PREFIXES = [
 
 WRAPPERS = [
     "", "", "", "", "", "env", "env -i", "env -u X", "env A=$B", "env PATH=$PATH", "env -C /tmp", "env --",
+    "env -- A=b", "env a-b=c", "sudo A=b", "sudo A=b -u root",
     "sudo", "sudo -u root", "sudo -E", "sudo $x", "nohup", "nice -n 5", "nice", "timeout 5", "timeout -k 1 5",
     "timeout $t", "stdbuf -oL", "stdbuf -oL $(true)", "command", "builtin", "exec", "exec -a x", "noglob", "time",
     "nocorrect", "-", "xargs", "xargs -0", "xargs -a list.txt", "ionice -c3", "setsid", "flock /tmp/l", "chrt 0",

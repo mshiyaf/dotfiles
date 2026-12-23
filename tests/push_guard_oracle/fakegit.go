@@ -213,14 +213,18 @@ func splitCmdline(s string) []string {
 // sudo runs its command as the same user after dropping sudo's or doas's
 // options, so a push behind sudo still reaches the fake git. It is an ELF
 // file like the real one, so a shell cannot read it as a script.
-func sudo(args []string) {
+// takesAssignments is set for sudo itself, which also accepts VAR=value words
+// among its options.
+func sudo(args []string, takesAssignments bool) {
 	valued := "ugCDhprtUTR"
 	for len(args) > 0 {
 		a := args[0]
 		switch {
 		case a == "--":
 			args = args[1:]
-			goto run
+			if len(args) == 0 || !takesAssignments || args[0] == "" || args[0][0] == '/' || strings.IndexByte(args[0], '=') <= 0 {
+				goto run
+			}
 		case a == "-s" || a == "--shell":
 			argv := []string{"sh", "-c", strings.Join(args[1:], " ")}
 			syscall.Exec("/bin/sh", argv, os.Environ())
@@ -233,6 +237,10 @@ func sudo(args []string) {
 		case len(a) == 2 && a[0] == '-' && strings.IndexByte(valued, a[1]) >= 0:
 			args = args[min(2, len(args)):]
 		case strings.HasPrefix(a, "-"):
+			args = args[1:]
+		case takesAssignments && a != "" && a[0] != '/' && strings.IndexByte(a, '=') > 0:
+			name, value, _ := strings.Cut(a, "=")
+			_ = os.Setenv(name, value)
 			args = args[1:]
 		default:
 			goto run
@@ -490,7 +498,7 @@ func main() {
 	r := record{Argv0: os.Args[0], Args: os.Args[1:]}
 	base := filepath.Base(os.Args[0])
 	if base == "sudo" || base == "doas" {
-		sudo(os.Args[1:])
+		sudo(os.Args[1:], base == "sudo")
 	}
 	switch base {
 	case "su":
@@ -498,7 +506,7 @@ func main() {
 	case "runuser":
 		// With -u it takes a command like sudo, otherwise it is su.
 		if slices.Contains(os.Args[1:], "-u") {
-			sudo(os.Args[1:])
+			sudo(os.Args[1:], false)
 		}
 		su(os.Args[1:])
 	case "watch":
