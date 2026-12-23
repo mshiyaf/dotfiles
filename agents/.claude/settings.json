@@ -48,13 +48,20 @@
   },
   "enabledPlugins": {
     "rust-analyzer-lsp@claude-plugins-official": true,
-    "gopls-lsp@claude-plugins-official": true
+    "gopls-lsp@claude-plugins-official": true,
+    "hyperframes@hyperframes": true
   },
   "extraKnownMarketplaces": {
     "37signals": {
       "source": {
         "source": "github",
         "repo": "basecamp/claude-plugins"
+      }
+    },
+    "hyperframes": {
+      "source": {
+        "source": "github",
+        "repo": "heygen-com/hyperframes"
       }
     }
   },
