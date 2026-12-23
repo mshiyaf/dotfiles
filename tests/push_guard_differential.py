@@ -147,29 +147,29 @@ def run_batch(binary, data, total, *, inference_off=False):
 
 def verify_alias_fixture(cwd, env, base, branch, *, inference_off):
     cases = [command_case(command, cwd, env) for command in ("git p4a-safe", "git p4a-publish")]
-    for binary, off in ((base, False), (branch, inference_off)):
-        if run_batch(binary, b"\n".join(cases) + b"\n", len(cases), inference_off=off) != bytes([0, 7]):
+    for binary in (base, branch):
+        if run_batch(binary, b"\n".join(cases) + b"\n", len(cases), inference_off=inference_off) != bytes([0, 7]):
             raise ValueError(f"alias controls failed for {binary.name}")
 
 
-def verify_inference_switch(cwd, env, branch):
-    """Fail unless --inference-off really changes the branch's reading.
+def verify_inference_switch(cwd, env, binary):
+    """Fail unless --inference-off really changes a build's reading.
 
     Only inference reads the output of a literal echo, so this case must be
     denied with it and allowed without it; a switch without effect would
     otherwise pass as "identical to main" whenever inference finds nothing new.
     """
     data = command_case(INFERENCE_SENTINEL, cwd, env) + b"\n"
-    decisions = [run_batch(branch, data, 1, inference_off=off)[0] for off in (False, True)]
+    decisions = [run_batch(binary, data, 1, inference_off=off)[0] for off in (False, True)]
     if decisions != [7, 0]:
-        raise ValueError("the inference switch did not take effect")
+        raise ValueError(f"the inference switch did not take effect in {binary.name}")
 
 
 def compare(source, cases, base, branch, *, inference_off):
     if not cases:
         raise ValueError(f"no {source} fixtures recorded")
     data = b"\n".join(cases) + b"\n"
-    old = run_batch(base, data, len(cases))
+    old = run_batch(base, data, len(cases), inference_off=inference_off)
     new = run_batch(branch, data, len(cases), inference_off=inference_off)
     transitions = Counter(zip(old, new, strict=True))
     summary = {}
@@ -189,7 +189,7 @@ def compare(source, cases, base, branch, *, inference_off):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="private NUL-separated UTF-8 Phase 0 snapshot")
-    parser.add_argument("--inference-off", action="store_true", help="require identical decisions with branch inference disabled")
+    parser.add_argument("--inference-off", action="store_true", help="require identical decisions with inference disabled in both builds")
     args = parser.parse_args()
     try:
         require_clean_tree()
@@ -209,14 +209,15 @@ def main():
             build(branch_source, branch, env)
             main_hash, branch_hash = binary_hash(base), binary_hash(branch)
             print(json.dumps({
-                "main": {"commit": main_commit, "sha256": main_hash},
+                "main": {"commit": main_commit, "sha256": main_hash, "inference_off": args.inference_off},
                 "branch": {"commit": branch_commit, "sha256": branch_hash, "inference_off": args.inference_off},
             }), flush=True)
             if main_hash == branch_hash:
                 raise ValueError("main and branch Go binaries have identical SHA-256 hashes")
             fixture_cwd, fixture_env = make_alias_fixture(scratch)
             verify_alias_fixture(fixture_cwd, fixture_env, base, branch, inference_off=args.inference_off)
-            verify_inference_switch(fixture_cwd, fixture_env, branch)
+            for binary in (base, branch):
+                verify_inference_switch(fixture_cwd, fixture_env, binary)
             collected = collect_fixtures(scratch, env, fixture_cwd, fixture_env)
             regressions = sum(
                 compare(source, cases, base, branch, inference_off=args.inference_off) for source, cases in collected
