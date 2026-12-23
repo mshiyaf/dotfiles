@@ -506,6 +506,16 @@ func (w *walker) wrapperCode(args []value, ctx gitContext) *finding {
 }
 
 func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *finding {
+	f := w.wrapperCodeReading(args, appended, ctx, false)
+	if f == nil && w.inference && slices.ContainsFunc(args, func(a value) bool { return !a.known && a.multi }) {
+		f = w.wrapperCodeReading(args, appended, ctx, true)
+	}
+	return f
+}
+
+// wrapperCodeReading reads the joined words as code. With split, a word that
+// can be several fields stays unquoted, since the shell splits it again.
+func (w *walker) wrapperCodeReading(args, appended []value, ctx gitContext, split bool) *finding {
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
 		if a.limited {
@@ -513,6 +523,8 @@ func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *fi
 		}
 		if a.known {
 			parts = append(parts, a.text)
+		} else if split && a.multi {
+			parts = append(parts, a.prefix+`$__push_guard_unknown`+a.suffix)
 		} else {
 			parts = append(parts, a.prefix+`"$__push_guard_unknown"`+a.suffix)
 		}

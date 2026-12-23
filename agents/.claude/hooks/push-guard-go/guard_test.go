@@ -1415,3 +1415,18 @@ func TestBashCoprocAssignments(t *testing.T) {
 	}
 	expectRule(t, "coproc A=1 git push", "bash", "push")
 }
+
+// Phase 4 fuzz gate: watch and parallel join their words into shell code, so
+// a word that can be several fields is split again there.
+func TestWrapperCodeSplitsUnknownWords(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{"watch git -C *", "watch git -C $x status", "watch -n 1 git --git-dir $d log", "watch sudo -u $x ls"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{"watch ls *", "watch ls $x", "watch git log -- *.go", `watch "git -C $x status"`} {
+			expectRule(t, c, d, "")
+		}
+	}
+}
