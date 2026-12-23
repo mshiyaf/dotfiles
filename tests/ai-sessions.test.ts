@@ -318,6 +318,37 @@ describe("ai-sessions credential files", () => {
   });
 });
 
+describe("ai-sessions walk", () => {
+  test("does not follow a folder that turns into a link while the history is walked", () => {
+    const space = workspace();
+    const outside = path.join(space.root, "outside");
+    write(path.join(outside, "x.jsonl"), lines({ type: "session", id: "outside" }));
+    const victim = path.join(space.home, ".pi/agent/sessions/victim");
+    write(path.join(victim, "x.jsonl"), lines({ type: "session", id: "inside" }));
+    const log = path.join(space.root, "opened.log");
+    const swap = path.join(space.root, "swap.ts");
+    write(swap, `
+      import fs from "node:fs";
+      let swapped = false;
+      for (const name of ["openSync", "readdirSync"]) {
+        const original = (fs as any)[name];
+        (fs as any)[name] = function (file: unknown, ...rest: unknown[]) {
+          if (typeof file === "string" && file.endsWith("/victim") && !swapped) {
+            swapped = true;
+            fs.renameSync(file, file + ".moved");
+            fs.symlinkSync(${JSON.stringify(outside)}, file);
+          }
+          if (name === "openSync") fs.appendFileSync(${JSON.stringify(log)}, String(file) + "\\n");
+          return original.call(this, file, ...rest);
+        };
+      }
+    `);
+    expect(run(space, ["search", "a"], {}, swap).code).toBe(0);
+    expect(fs.lstatSync(victim).isSymbolicLink()).toBe(true);
+    expect(fs.readFileSync(log, "utf8")).not.toContain("/victim/x.jsonl");
+  });
+});
+
 describe("ai-sessions output", () => {
   test("never prints control characters that a transcript put there", () => {
     const space = workspace();

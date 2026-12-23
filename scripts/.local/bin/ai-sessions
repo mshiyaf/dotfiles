@@ -81,17 +81,42 @@ function realPath(file: string): string | null {
   }
 }
 
+// The entries of a folder that is still a folder at that path, listed through the descriptor so a
+// link put in its place is not followed.
+function listPinned(directory: string): fs.Dirent[] {
+  const { O_RDONLY, O_DIRECTORY, O_NOFOLLOW } = fs.constants;
+  let fd: number;
+  try {
+    fd = fs.openSync(directory, O_RDONLY | O_DIRECTORY | O_NOFOLLOW);
+  } catch {
+    return [];
+  }
+  try {
+    const linux = process.platform === "linux";
+    const pinned = linux ? `/proc/self/fd/${fd}` : directory;
+    const opened = linux ? fs.readlinkSync(pinned) : fs.realpathSync(directory);
+    return opened === directory ? listDirectory(pinned) : [];
+  } catch {
+    return [];
+  } finally {
+    fs.closeSync(fd);
+  }
+}
+
 // Regular files under root that look like transcripts. The root may be a link (login folders share
 // histories that way); links inside it are not followed.
-function* walk(root: string, wanted: (name: string) => boolean, seen: Set<string>, depth = 8): Generator<[string, string]> {
-  const realRoot = realPath(root);
+function* walk(
+  root: string, wanted: (name: string) => boolean, seen: Set<string>, depth = 8, resolved?: string,
+): Generator<[string, string]> {
+  const realRoot = resolved ?? realPath(root);
   if (!realRoot || seen.has(realRoot)) return;
   seen.add(realRoot);
-  for (const entry of listDirectory(realRoot)) {
+  for (const entry of listPinned(realRoot)) {
     const file = path.join(root, entry.name);
     const real = path.join(realRoot, entry.name);
     if (entry.isDirectory()) {
-      if (depth > 0) yield* walk(file, wanted, seen, depth - 1);
+      // Keep to the resolved path, so a swapped parent cannot lead outside the root.
+      if (depth > 0) yield* walk(file, wanted, seen, depth - 1, real);
     } else if (entry.isFile() && !seen.has(real)) {
       if (forbiddenName.test(entry.name) || !wanted(entry.name)) continue;
       seen.add(real);
