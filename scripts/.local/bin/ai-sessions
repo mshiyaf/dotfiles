@@ -24,7 +24,7 @@ const launchHome = path.join(home, ".local", "share", "ai-launch");
 const cacheHome = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "ai-sessions");
 const agyHome = path.join(home, ".gemini", "antigravity-cli");
 // Bump when parsing or the tables change, so old caches are rebuilt.
-const schemaVersion = 2;
+const schemaVersion = 3;
 const regexTimeoutMs = 10_000;
 // Marks the index as ours in the SQLite header ("aise").
 const applicationId = 0x61697365;
@@ -530,7 +530,7 @@ function refresh(db: Database) {
     const first = (parsed.messages.find((message) => message.role === "user")?.text ?? "")
       .replace(/^(\s*<(pasted_content|hc)\b[^<>]*>)+/, "");
     pending.push([source.real, source.tool, parsed.id, source.sub ? 1 : 0, stat.mtimeMs, stat.size, parsed.cwd,
-      oneLine(first, 160), parsed.last || Math.round(stat.mtimeMs), source.account, body, body.toLowerCase(), skipped,
+      oneLine(first, 160), parsed.last || null, source.account, body, body.toLowerCase(), skipped,
       old?.mtime ?? null, old?.size ?? null]);
     pendingLength += body.length;
     if (pendingLength > 16 * 1024 * 1024) flush.immediate();
@@ -598,12 +598,13 @@ function sessions(db: Database, withAgy: boolean): Session[] {
     if (!session) {
       session = {
         tool: row.tool, id: row.id, account: row.account ?? markers.get(key) ?? "default",
-        cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: row.last, files: [], matched: "",
+        cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: 0, files: [], matched: "",
         onlyIn: folders.get(`${row.tool}:${row.account}`) ?? null,
       };
       found.set(key, session);
     }
-    session.last = Math.max(session.last, row.last);
+    // 0 stands for no usable time: it sorts last and no --since lets it through.
+    session.last = Math.max(session.last, row.last ?? 0);
     session.cwd ??= row.cwd;
     session.first ||= row.first;
     if (!row.account) session.onlyIn = null;
@@ -730,6 +731,7 @@ function shellResume(session: Session): string {
 }
 
 function when(time: number): string {
+  if (!time) return "(unknown time)";
   const date = new Date(time);
   const pad = (value: number) => String(value).padStart(2, "0");
   return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
@@ -780,7 +782,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   refresh(db);
   // Filtered first, so a regular expression only scans what can be listed.
   const candidates = sessions(db, !tool || tool === "agy")
-    .filter((session) => (!tool || session.tool === tool) && session.last >= since &&
+    .filter((session) => (!tool || session.tool === tool) && (!since || (session.last > 0 && session.last >= since)) &&
       (!account || session.account.toLowerCase() === account));
 
   let matches = new Set<string>();
@@ -814,7 +816,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
     const found = results.map(({ session, snippet }) => ({
       tool: session.tool,
       account: session.account,
-      lastActivity: new Date(session.last).toISOString(),
+      lastActivity: session.last ? new Date(session.last).toISOString() : null,
       cwd: session.cwd,
       sessionId: session.id,
       firstMessage: session.first,

@@ -250,9 +250,11 @@ describe("ai-sessions search", () => {
     ));
     const results = search(space, "faraway-marker");
     expect(results).toHaveLength(2);
-    // The file's own time stands in.
-    for (const result of results) expect(Date.now() - Date.parse(result.lastActivity)).toBeLessThan(60_000);
-    expect(run(space, ["search", "faraway-marker"]).code).toBe(0);
+    for (const result of results) expect(result.lastActivity).toBeNull();
+    expect(search(space, "faraway-marker", "--since", "100000")).toEqual([]);
+    const text = run(space, ["search", "faraway-marker"]);
+    expect(text.code).toBe(0);
+    expect(text.out).toContain("unknown time");
   });
 
   const slowSession = (space: Workspace, messages: number) =>
