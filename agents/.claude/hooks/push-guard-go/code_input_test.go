@@ -247,3 +247,20 @@ func TestEnvSplitStringAbbreviations(t *testing.T) {
 		`env --spl='git log' --grep push`,
 	})
 }
+
+// A shell with interactive comments off runs what follows a # (F1).
+func TestCommentsReadAsCode(t *testing.T) {
+	expectCases(t, []string{
+		`zsh -i -c ': # ; git push'`,
+		`zsh -i -c 'setopt no_interactive_comments; : # ; git push'`,
+		"bash -i -c 'shopt -u interactive_comments\n: # ; git push'",
+		"bash -i -c \"shopt -u interactive_comments\n: # ; git push\n: # '\"",
+		"bash <<'E'\nbash -i\nshopt -u interactive_comments\n: # ; git push\n: # '\nE",
+	}, []string{
+		`bash -c 'ls # ; git push'`,
+		`ls # ; git push`,
+		"bash -i -c 'shopt -u interactive_comments\n: # git push'",
+		`bash -i -c 'ls # it'`,
+		`shopt -u interactive_comments; ls # it's`,
+	})
+}

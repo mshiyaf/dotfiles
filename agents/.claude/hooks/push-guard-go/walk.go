@@ -152,10 +152,15 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if d == zsh && in.inference {
 		dropUnknownEscapes(file)
 	}
+	if in.inference {
+		if f := in.commentsOff(src, d, depth+1, base); f != nil {
+			return f
+		}
+	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
 	constants.inheritConstants(base.vars)
 	args := base.args
-	base.args = nil
+	base.args, base.interactive = nil, false
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
@@ -679,6 +684,7 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		}
 	}
 	if w.inference {
+		ctx.interactive = interactiveShell(args)
 		return first(w.startupFile(args, d, ctx), w.inputCode(d, ctx))
 	}
 	return nil

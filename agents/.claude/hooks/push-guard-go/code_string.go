@@ -49,6 +49,7 @@ func (w *walker) codeArgument(v value, d dialect, ctx gitContext) *finding {
 // shellCode reads the -c argument of a shell, first with unknown positional
 // parameters and then with the ones that follow the code.
 func (w *walker) shellCode(code value, args []value, d dialect, ctx gitContext) *finding {
+	ctx.interactive = interactiveShell(args)
 	if f := first(w.startupFile(args, d, ctx), w.codeArgument(code, d, ctx)); f != nil {
 		return f
 	}

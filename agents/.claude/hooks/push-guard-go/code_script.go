@@ -73,6 +73,7 @@ func (w *walker) startupFile(args []value, d dialect, ctx gitContext) *finding {
 
 // shellScript reads the operands of a shell that seems to run a script file.
 func (w *walker) shellScript(args []value, d dialect, ctx gitContext) *finding {
+	ctx.interactive = interactiveShell(args)
 	if f := w.startupFile(args, d, ctx); f != nil {
 		return f
 	}
