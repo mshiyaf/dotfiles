@@ -420,6 +420,27 @@ describe("ai-sessions index", () => {
     expect(fs.readdirSync(target)).toEqual([]);
   });
 
+  test("does not write to a foreign database, or its write-ahead log, while finding out", () => {
+    const space = workspace();
+    const origin = path.join(space.root, "origin.db");
+    const db = new Database(origin, { create: true });
+    db.run("PRAGMA journal_mode = WAL");
+    db.run("CREATE TABLE files (keep TEXT)");
+    db.run("PRAGMA wal_checkpoint(TRUNCATE)");
+    db.run("INSERT INTO files VALUES ('only-in-the-log')");
+    fs.mkdirSync(path.dirname(index(space)), { recursive: true });
+    const before = ["", "-wal"].map((suffix) => {
+      fs.copyFileSync(origin + suffix, index(space) + suffix);
+      fs.chmodSync(index(space) + suffix, 0o600);
+      return fs.readFileSync(origin + suffix);
+    });
+    db.close();
+    expect(run(space, ["search", "zebra"]).err).toContain("moved it to");
+    const folder = path.dirname(index(space));
+    const aside = fs.readdirSync(folder).find((name) => /^index\.sqlite\.aside-\d+$/.test(name))!;
+    expect(["", "-wal"].map((suffix) => fs.readFileSync(path.join(folder, aside + suffix)))).toEqual(before);
+  });
+
   test("moves a database it did not make aside without touching its tables", () => {
     for (const foreign of ["database", "text"]) {
       const space = workspace();

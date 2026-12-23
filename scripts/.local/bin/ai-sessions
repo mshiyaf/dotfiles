@@ -406,37 +406,49 @@ function checkCacheFiles(file: string) {
   }
 }
 
-// An empty database, or one this tool made. Nothing is written while finding out.
+// An empty database, or one this tool made.
 function isOurs(db: Database): boolean {
+  return db.transaction(() => {
+    const { application_id } = db.query("PRAGMA application_id").get() as { application_id: number };
+    return application_id === applicationId ||
+      (application_id === 0 && !db.query("SELECT 1 FROM sqlite_master").get());
+  })();
+}
+
+// Looks at the main file only, without writing to it or to any journal beside it.
+function looksOurs(file: string): boolean {
+  if (!fs.existsSync(file)) return true;
+  let db: Database | undefined;
   try {
-    return db.transaction(() => {
-      const { application_id } = db.query("PRAGMA application_id").get() as { application_id: number };
-      return application_id === applicationId ||
-        (application_id === 0 && !db.query("SELECT 1 FROM sqlite_master").get());
-    })();
+    db = new Database(`${pathToFileURL(file).href}?mode=ro&immutable=1`,
+      constants.SQLITE_OPEN_READONLY | constants.SQLITE_OPEN_URI);
+    return isOurs(db);
   } catch (error) {
-    if ((error as { code?: string }).code === "SQLITE_NOTADB") return false;
+    const { code } = error as { code?: string };
+    if (code === "SQLITE_NOTADB") return false;
+    // Another run may be writing it; the check after opening it properly decides.
+    if (code?.startsWith("SQLITE_CORRUPT")) return true;
     throw error;
+  } finally {
+    db?.close();
   }
 }
 
 function openCache(): Database {
   const file = path.join(cacheHome, "index.sqlite");
   checkCacheFiles(file);
-  let db = new Database(file, { create: true });
-  db.run("PRAGMA busy_timeout = 120000");
-  if (!isOurs(db)) {
-    db.close();
+  if (!looksOurs(file)) {
     const aside = `${file}.aside-${Date.now()}`;
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       if (fs.existsSync(`${file}${suffix}`)) fs.renameSync(`${file}${suffix}`, `${aside}${suffix}`);
     }
     console.error(`ai-sessions: ${file} was not made by this tool; moved it to ${aside} and started a new index.`);
-    db = new Database(file, { create: true });
-    db.run("PRAGMA busy_timeout = 120000");
   }
-  db.run("PRAGMA journal_mode = WAL");
+  const db = new Database(file, { create: true });
+  db.run("PRAGMA busy_timeout = 120000");
   db.transaction(() => {
+    // The log may hold what the first look could not see.
+    if (!isOurs(db)) throw new Error(`Refusing ${file}: it was not made by this tool. Remove it and rerun.`);
     const { user_version } = db.query("PRAGMA user_version").get() as { user_version: number };
     if (user_version === schemaVersion) return;
     db.run("DROP TABLE IF EXISTS files");
@@ -447,6 +459,7 @@ function openCache(): Database {
     db.run(`PRAGMA application_id = ${applicationId}`);
     db.run(`PRAGMA user_version = ${schemaVersion}`);
   }).immediate();
+  db.run("PRAGMA journal_mode = WAL");
   return db;
 }
 
