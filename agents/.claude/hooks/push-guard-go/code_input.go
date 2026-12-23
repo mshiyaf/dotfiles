@@ -333,6 +333,7 @@ func (w *walker) printedCode(nodes []syntax.Node) []string {
 	var texts []string
 	all := []string{""}
 	pieces := 0
+	reads := false // a shell can run what an earlier command prints
 	add := func(alts []string) {
 		if len(alts) == 0 {
 			return
@@ -366,7 +367,19 @@ func (w *walker) printedCode(nodes []syntax.Node) []string {
 		case *syntax.CallExpr:
 			var alts []string
 			for _, args := range w.expandWords(x.Args) {
-				for _, s := range printedBy(args) {
+				var passed []string
+				if runsCode(args) {
+					reads = true
+					// The code can print its own arguments, too.
+					var code []string
+					for _, a := range args {
+						code = append(code, a.code())
+					}
+					// Empty first: the code may print nothing of its own.
+					passed = append([]string{""}, w.printedByCode(code)...)
+					texts = append(texts, code...)
+				}
+				for _, s := range append(printedBy(args), passed...) {
 					if !slices.Contains(alts, s) {
 						alts = append(alts, s)
 					}
@@ -377,6 +390,9 @@ func (w *walker) printedCode(nodes []syntax.Node) []string {
 	})
 	if pieces > 1 {
 		texts = append(texts, all...)
+	}
+	if reads {
+		texts = append(texts, w.printedByCode(texts)...)
 	}
 	return texts
 }
@@ -415,18 +431,47 @@ func (w *walker) visitRun(nodes []syntax.Node, visit func(syntax.Node)) {
 	}
 }
 
-var printPrefixes = set("builtin", "command", "env", "exec", "noglob", "nocorrect", "nohup", "sudo", "time", "-")
+var printers = set("echo", "print", "printf")
 var octalEscape = regexp.MustCompile(`\\0([0-7]{1,3})`)
+
+// printedByCode is what the given pieces of code print.
+func (w *walker) printedByCode(code []string) []string {
+	if w.printDepth >= maxPrintDepth {
+		return nil
+	}
+	child := *w
+	child.printDepth++
+	var texts []string
+	for _, src := range code {
+		if !strings.ContainsAny(src, " \t\n") {
+			continue
+		}
+		stmts := stmtsBeforeError(src, w.dialect)
+		markUnknownFields(&syntax.File{Stmts: stmts})
+		texts = append(texts, child.printedCode(stmtNodes(stmts))...)
+	}
+	return texts
+}
+
+// maxPrintDepth bounds code that prints code that prints code.
+const maxPrintDepth = 3
+
+func runsCode(args []value) bool {
+	return slices.ContainsFunc(args, func(a value) bool {
+		_, shell := shells[programName(a.text)]
+		return a.known && (shell || a.text == "eval")
+	})
+}
 
 // printedBy is what an echo, printf or print call prints, one string for each
 // way its shell can read the escapes.
 func printedBy(args []value) []string {
-	for len(args) > 1 && args[0].known && printPrefixes[programName(args[0].text)] {
-		args = args[1:]
-	}
-	if len(args) < 2 || !args[0].known {
+	// Any wrapper can come first, as in timeout 5 echo.
+	at := slices.IndexFunc(args, func(a value) bool { return a.known && printers[programName(a.text)] })
+	if at < 0 || at == len(args)-1 {
 		return nil
 	}
+	args = args[at:]
 	prog, args := programName(args[0].text), args[1:]
 	switch prog {
 	case "echo", "print":

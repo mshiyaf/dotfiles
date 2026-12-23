@@ -286,6 +286,37 @@ func TestUnknownTextAsNothing(t *testing.T) {
 	})
 }
 
+// Text printed by a command under a wrapper, eval or another shell reaches the
+// shell as well.
+func TestPrintedThroughWrapper(t *testing.T) {
+	expectCases(t, []string{
+		`coproc printf 'git p${y}ush' | sh`,
+		`nice -n 5 echo 'git p${y}ush' | sh`,
+		`timeout 5 echo 'git p${y}ush' | sh`,
+		`env A=1 echo 'git p${y}ush' | sh`,
+		`command -p echo 'git p${y}ush' | sh`,
+		`find . -maxdepth 0 -exec echo 'git p${y}ush' \; | sh`,
+		`bash -c "echo 'git p\${y}ush'" | sh`,
+		`eval "echo 'git p\${y}ush'" | sh`,
+		`sh -c 'echo "git p\${y}ush"' | bash`,
+		"bash -c 'cat <<\"E\"\ngit p${y}ush\nE' | sh",
+		`sh -c 'printf %s "$1"' _ 'git p${y}ush' | sh`,
+		`sudo -u me bash -c "echo 'git p\${y}ush'" | sh`,
+		`sh <(bash -c "echo 'git p\${y}ush'")`,
+		`bash -c "bash -c \"echo 'git p\\\${y}ush'\"" | sh`,
+		`echo "echo 'git p\${y}ush'" | sh | sh`,
+		`sh -c "$(timeout 5 echo 'git p${y}ush')"`,
+		`{ { printf %s 'git pu'; printf %s 'sh'; }; } > >(sh)`,
+		`{ printf %s 'git pu'; printf %s 'sh'; } > >(sh)`,
+		`{ printf %s 'git pu'; bash -c 'printf sh'; } | sh`,
+		`{ printf %s 'git pu'; printf %s 'sh'; } > >(sh -c 'cat | sh')`,
+	}, []string{
+		`bash -c "echo 'git status'" | sh`,
+		`timeout 5 echo 'git status' | sh`,
+		`grep -n echo notes.txt | sh`,
+	})
+}
+
 // zsh's emulate runs the code after -c.
 func TestEmulateCode(t *testing.T) {
 	expectCases(t, []string{

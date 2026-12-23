@@ -210,6 +210,7 @@ type walker struct {
 	stdin         value
 	initEval      *syntax.CallExpr
 	file          *syntax.File
+	printDepth    int                       // see printedByCode
 	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed
 	current       *syntax.Stmt              // the statement being walked
 }
