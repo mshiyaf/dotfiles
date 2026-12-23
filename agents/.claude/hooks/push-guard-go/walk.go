@@ -116,9 +116,6 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if len(aliasArgs) > 0 {
 		src += ` "$@"`
 	}
-	if !base.generated && strings.Contains(strings.ReplaceAll(src, "\\\n", ""), unknownFieldName) {
-		return &finding{Rule: "reserved-name", Detail: "a variable name the guard uses for unknown text"}
-	}
 	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
 	file, err := parser.Parse(strings.NewReader(src), "")
 	if err != nil {
@@ -151,6 +148,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	}
 	if d == zsh && in.inference {
 		dropUnknownEscapes(file)
+	}
+	if base.generated {
+		markUnknownFields(file)
 	}
 	if in.inference {
 		if f := in.commentsOff(src, d, depth+1, base); f != nil {

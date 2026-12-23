@@ -56,15 +56,18 @@ func TestHeredocCodeWithExpansions(t *testing.T) {
 	})
 }
 
-// The name that stands for unknown text in code the guard builds is not
-// available to a command.
-func TestReservedUnknownName(t *testing.T) {
+// The name that stands for unknown text in code the guard builds means nothing
+// special in a command.
+func TestUnknownFieldName(t *testing.T) {
 	expectCases(t, []string{
 		`git -C ${__push_guard_field} status`,
-		`ls $__push_guard_field`,
-		`bash -c 'ls $__push_guard_field'`,
+		`git -C '${__push_guard_field}' push`,
+		`sh -c "git '$x'"`,
+		`sh -c "git $'$x'"`,
 	}, []string{
-		`ls $__push_guard`,
+		`ls $__push_guard_field`,
+		`git log '${__push_guard_field}'`,
+		`sh -c "git log '$x'"`,
 	})
 }
 

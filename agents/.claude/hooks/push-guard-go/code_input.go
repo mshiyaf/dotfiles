@@ -18,12 +18,29 @@ import (
 // worked out, or passes through a pipeline, the mention rule (decision Q3)
 // denies when the literal text behind it mentions a push.
 
-// unknownField stands for an unknown part of code. evalPart reads it as one
-// field of unknown text, also between single quotes.
+// unknownField stands for an unknown part of code the guard builds. After such
+// code is parsed, markUnknownFields renames it to unknownMark, which no source
+// can hold, so a command cannot use the name itself. evalPart reads the mark as
+// one field of unknown text, also between single quotes.
 const (
 	unknownFieldName = "__push_guard_field"
 	unknownField     = "${" + unknownFieldName + "}"
+	unknownMark      = "\x00"
 )
+
+func markUnknownFields(file *syntax.File) {
+	syntax.Walk(file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.ParamExp:
+			if x.Param != nil && x.Param.Value == unknownFieldName {
+				x.Param.Value = unknownMark
+			}
+		case *syntax.SglQuoted:
+			x.Value = strings.ReplaceAll(x.Value, unknownField, unknownMark)
+		}
+		return true
+	})
+}
 
 // codeInput is the standard input of a command. It is worked out only when a
 // shell reads it.

@@ -82,23 +82,25 @@ func evalPart(v *value, part syntax.WordPart, quoted bool) {
 			v.known = false
 		}
 	case *syntax.SglQuoted:
-		text := p.Value
-		if p.Dollar {
-			text = decodeANSIC(p.Value)
+		for i, text := range strings.Split(p.Value, unknownMark) {
+			if i > 0 {
+				// Quotes around an unknown part of generated code.
+				v.marked += unknownField
+				v.known = false
+			}
+			if p.Dollar {
+				text = decodeANSIC(text)
+			}
+			v.text += text
+			v.marked += text
 		}
-		v.marked += text
-		if strings.Contains(text, unknownField) {
-			// Quotes around an unknown part of generated code.
-			text, v.known = strings.ReplaceAll(text, unknownField, ""), false
-		}
-		v.text += text
 	case *syntax.DblQuoted:
 		for _, q := range p.Parts {
 			evalPart(v, q, true)
 		}
 	case *syntax.ParamExp:
 		v.marked += unknownField
-		if p.Param != nil && p.Param.Value == unknownFieldName {
+		if p.Param != nil && p.Param.Value == unknownMark {
 			v.known = false
 			return
 		}
