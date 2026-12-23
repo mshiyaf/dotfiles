@@ -1577,3 +1577,19 @@ func TestConstantsAfterUnsetAndRead(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: zsh drops the backslash of an escape it does not know in
+// $'...'; bash keeps it.
+func TestZshUnknownANSICEscapes(t *testing.T) {
+	for _, c := range []string{
+		`git $'\push'`, `$'\git' push`, `git pu$'\sh'`, `s=$'\push'; git $s`, `git "$(echo $'\push')"`, `eval $'\git push'`,
+	} {
+		if f := check(t, c, "zsh"); f == nil {
+			t.Errorf("%q: want deny, got allow", c)
+		}
+	}
+	for _, c := range []string{`grep $'\d+\\push' x`, `echo $'\git push'`, `git log --grep $'\push'`, `git $'\status'`} {
+		expectRule(t, c, "zsh", "")
+	}
+	expectRule(t, `$'\git' push`, "bash", "")
+}

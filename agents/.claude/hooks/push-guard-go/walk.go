@@ -144,6 +144,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 			if f := checkZshWords(file); f != nil {
 				return f
 			}
+			dropUnknownEscapes(file)
 		}
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)

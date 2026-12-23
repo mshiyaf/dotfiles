@@ -283,3 +283,26 @@ func decodeANSIC(s string) string {
 func isHex(c byte) bool {
 	return c >= '0' && c <= '9' || c >= 'a' && c <= 'f' || c >= 'A' && c <= 'F'
 }
+
+// dropUnknownEscapes rewrites $'...' words as zsh reads them: it drops the
+// backslash of an escape it does not know, where bash keeps it.
+func dropUnknownEscapes(file *syntax.File) {
+	syntax.Walk(file, func(n syntax.Node) bool {
+		q, ok := n.(*syntax.SglQuoted)
+		if !ok || !q.Dollar || !strings.Contains(q.Value, `\`) {
+			return true
+		}
+		var b strings.Builder
+		for i := 0; i < len(q.Value); i++ {
+			if q.Value[i] == '\\' && i+1 < len(q.Value) {
+				i++
+				if strings.IndexByte(`abeEfnrtvcCMxuU01234567\'"?`, q.Value[i]) >= 0 {
+					b.WriteByte('\\')
+				}
+			}
+			b.WriteByte(q.Value[i])
+		}
+		q.Value = b.String()
+		return true
+	})
+}
