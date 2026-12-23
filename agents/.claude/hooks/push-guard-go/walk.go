@@ -344,11 +344,54 @@ func (w *walker) word(x *syntax.Word) *finding {
 		return nil
 	}
 	for _, p := range x.Parts {
-		if f := w.part(p); f != nil {
+		if f := first(w.part(p), w.globGroup(p)); f != nil {
 			return f
 		}
 	}
 	return nil
+}
+
+// globGroup visits the substitutions inside a zsh glob group or an extended
+// glob, whose text mvdan keeps as one literal. The shell runs them before it
+// matches the pattern. Quotes are not read, so a single-quoted substitution is
+// visited too.
+func (w *walker) globGroup(p syntax.WordPart) *finding {
+	if !w.inference {
+		return nil
+	}
+	var text string
+	switch x := p.(type) {
+	case *syntax.Lit:
+		if !isGlobGroup(x) {
+			return nil
+		}
+		text = x.Value
+	case *syntax.ExtGlob:
+		text = x.Pattern.Value
+	}
+	// The here-document reading finds every $ and ` expansion. A process
+	// substitution runs its code just as a command substitution does.
+	text = strings.NewReplacer("<(", " $(", ">(", " $(").Replace(text)
+	if !strings.ContainsAny(text, "$`") {
+		return nil
+	}
+	parser := syntax.NewParser(syntax.Variant(w.dialect.lang()))
+	doc, err := parser.Document(strings.NewReader(text))
+	if err != nil {
+		return &finding{Rule: "parse-error", Detail: "could not parse a glob group as " + w.dialect.String()}
+	}
+	for _, part := range doc.Parts {
+		if f := w.part(part); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// isGlobGroup reports a literal holding a whole zsh glob group. An unquoted
+// parenthesis cannot start any other literal part of a word.
+func isGlobGroup(lit *syntax.Lit) bool {
+	return strings.HasPrefix(lit.Value, "(") && strings.HasSuffix(lit.Value, ")")
 }
 
 func (w *walker) part(p syntax.WordPart) *finding {

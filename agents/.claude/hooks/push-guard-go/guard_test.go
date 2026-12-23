@@ -1302,3 +1302,42 @@ func TestNestedFunctionCallsKeepUnknownArgumentCheck(t *testing.T) {
 		expectRule(t, nesting+`! outer true`, "both", "")
 	}
 }
+
+// Phase 4 fuzz gate: mvdan keeps the text of a glob group as one literal, but
+// zsh runs the substitutions in it, and bash those in an extended glob.
+func TestGlobGroupSubstitutions(t *testing.T) {
+	for _, c := range []string{
+		"echo x($(git push))",
+		"echo x(`git push`)",
+		`echo x("$(git push)")`,
+		"echo x(a|$(git 'push'))",
+		"echo x(${x:-$(git push)})",
+		"echo x(<(git push))",
+		"echo x(a>(git push))",
+		"echo x(a)(b|$(git push))",
+		"echo {a,x($(git push))}",
+		"x=y(a|$(git push))",
+		"[[ x == (a|$(git push)) ]]",
+		"case x in x($(git push))) ls;; esac",
+		"for i in x($(git push)); do :; done",
+		"ls > x($(git push))",
+		`"$(echo x($(git push)))"`,
+		"echo x($(echo y($(git push))))",
+	} {
+		expectRule(t, c, "zsh", "push")
+	}
+	for _, c := range []string{"echo @($(git push))", "echo x!(a|`git push`)", "[[ x == @(a|$(git push)) ]]"} {
+		for _, d := range allDialects {
+			expectRule(t, c, d, "push")
+		}
+	}
+	for _, c := range []string{
+		"ls *(.)", "ls *(.om[1,3])", "ls x(a|b)", "ls x(<1-5>|<->)", "ls *(e:'reply=x':)", "echo x($(date))",
+		"echo x(`date`|<(ls))", `echo "(a <(git push))"`, "echo x($a|${b:-c})", `echo x(\;)`, "[[ $x == (a|b) ]]",
+	} {
+		expectRule(t, c, "zsh", "")
+	}
+	for _, c := range []string{"echo @(a|b)", "echo !(x$(date))", "[[ $x == @(a|b) ]]"} {
+		expectRule(t, c, "bash", "")
+	}
+}
