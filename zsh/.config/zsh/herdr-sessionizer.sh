@@ -4,7 +4,8 @@
 # Mixes our tmux-sessionizer (local repos + GitHub search/clone via gh) with
 # ideas from andrewchng/herdr-sessionizer and thanhdat77/herdr-navigator:
 # open workspaces and running agents are jump targets, projects open as
-# new workspaces, GitHub search is behind an explicit ctrl-g.
+# new workspaces, your uncloned GitHub repos clone on enter, and public
+# GitHub search is behind an explicit ctrl-g.
 # Inside the Herdr GUI it drives spaces through herdr-app and hc instead.
 
 # shellcheck disable=SC1010  # "herdr-app do" is a subcommand, not a loop keyword.
@@ -26,8 +27,7 @@ gui=0
 
 script_path="${BASH_SOURCE[0]}"
 base_dir="$HOME/dev/github.com"
-gh_search_repo_jq='.[] | [.fullName, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
-gh_list_repo_jq='.[] | [.nameWithOwner, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
+github_repos="$(dirname "$(readlink -f "$script_path")")/github-repos.sh"
 search_dirs=(
     "$base_dir"/*/*
     "$base_dir/mshiyaf/dotfiles"
@@ -39,27 +39,6 @@ c_yellow=$'\033[33m'
 c_red=$'\033[31m'
 c_cyan=$'\033[36m'
 c_dim=$'\033[2m'
-
-if [[ "${1:-}" == "--github-source" ]]; then
-    query="${2:-}"
-
-    if [[ -n "$query" ]]; then
-        gh search repos "$query" --limit 100 --json fullName,description,isPrivate --jq "$gh_search_repo_jq" 2>/dev/null || true
-    else
-        login=$(gh api user --jq .login)
-        owners=("$login")
-
-        while IFS= read -r owner; do
-            [[ -n "$owner" ]] && owners+=("$owner")
-        done < <(gh api user/orgs --jq '.[].login' 2>/dev/null || true)
-
-        for owner in "${owners[@]}"; do
-            gh repo list "$owner" --limit 200 --json nameWithOwner,description,isPrivate --jq "$gh_list_repo_jq" 2>/dev/null || true
-        done | sort -u
-    fi
-
-    exit 0
-fi
 
 if [[ "$gui" == 1 ]]; then
     if ! herdr-app status >/dev/null 2>&1; then
@@ -169,6 +148,15 @@ if [[ "${1:-}" == "--preview" ]]; then
     exit 0
 fi
 
+# Your GitHub repos that are not cloned yet.
+build_github_entries() {
+    local ref visibility
+    while IFS=$'\t' read -r ref visibility _; do
+        [[ -d "$base_dir/$ref" ]] && continue
+        printf '%s\t%s\t%s\t%s\n' "${c_dim}github${c_reset}" "$ref" "${c_dim}${visibility}${c_reset}" "gh:$ref"
+    done < <("$github_repos" list)
+}
+
 collect_local_dirs() {
     local dirs=()
     local dir
@@ -193,9 +181,9 @@ agent_status_color() {
 }
 
 # Rows are `kind \t name \t detail \t target` where target is a project
-# path, `ws:<workspace_id>`, or `agent:<terminal_id>`.
+# path, `ws:<workspace_id>`, `agent:<terminal_id>`, or `gh:<owner/repo>`.
 # Rows stream to fzf as they are ready: herdr-backed rows (workspaces,
-# agents) print first, the local project scan fills in below them.
+# agents) print first, then local projects, then GitHub repos to clone.
 build_entries() {
     local dir owner repo rest label id ws_label tabs panes cwd wsid
     local tid agent status title color
@@ -247,34 +235,7 @@ build_entries() {
     done < <(herdr_agents_tsv)
 
     printf '%s' "$local_lines"
-}
-
-search_github_repo() {
-    local query="${1:-}"
-    local selected reload_cmd
-
-    reload_cmd="sleep 0.25; \"$script_path\" --github-source {q}"
-
-    selected=$(fzf \
-        --height=100% \
-        --reverse \
-        --border \
-        --disabled \
-        --query "$query" \
-        --delimiter=$'\t' \
-        --with-nth=1,2,3 \
-        --accept-nth=1 \
-        --prompt="gh > " \
-        --header="type to search · enter clone · esc back" \
-        --input-label=" Query " \
-        --list-label=" Loading GitHub repos... " \
-        --info=inline-right \
-        --bind "start:reload($reload_cmd || true)" \
-        --bind "change:change-list-label( Searching GitHub... )+reload($reload_cmd || true)" \
-        --bind "result:change-list-label( GitHub results )" \
-    ) || return 1
-
-    printf '%s\n' "$selected"
+    build_github_entries
 }
 
 ensure_repo_local() {
@@ -374,7 +335,7 @@ pick_target() {
         --bind="ctrl-n:transform[test -z {q} || printf '%s\n' 'print(ctrl-n)+accept']" \
         --print-query \
         --prompt="jump > " \
-        --header="enter jump · owner/repo clones · ctrl-g github · ctrl-n new" \
+        --header="enter jump · owner/repo clones · ctrl-g public github · ctrl-n new" \
         --preview="$(printf '%q' "$script_path") --preview {4}" \
         --preview-window=right:40% \
     ) || [[ -n "$result" ]] || return 1
@@ -415,8 +376,10 @@ else
         new_project=1
         project_query="$PICK_QUERY"
     elif [[ "$PICK_KEY" == "force-github" ]]; then
-        repo_ref=$(search_github_repo "$PICK_QUERY") || exit 0
+        repo_ref=$("$github_repos" pick "$PICK_QUERY" --height=100%) || exit 0
         selected=$(ensure_repo_local "$repo_ref")
+    elif [[ "$PICK_SELECTION" == gh:* ]]; then
+        selected=$(ensure_repo_local "${PICK_SELECTION#gh:}")
     elif [[ -n "$PICK_SELECTION" ]]; then
         selected="$PICK_SELECTION"
     elif is_repo_ref "$PICK_QUERY"; then

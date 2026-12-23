@@ -20,7 +20,7 @@ function fixture() {
   writeFileSync(calls, "");
   writeFileSync(join(home, ".gitconfig"), "[init]\n\tdefaultBranch = fixture-main\n");
 
-  for (const tool of ["bash", "cat", "git", "jq", "mkdir", "rm", "rmdir", "sort"]) {
+  for (const tool of ["bash", "cat", "dirname", "git", "jq", "mkdir", "readlink", "rm", "rmdir", "sort"]) {
     const path = Bun.which(tool);
     if (!path) throw new Error(`Missing system tool: ${tool}`);
     symlinkSync(path, join(bin, tool));
@@ -41,14 +41,16 @@ case "$1 $2" in
 esac`);
   fake("fzf", String.raw`
 if [[ " $* " == *" --print-query "* ]]; then
-  cat >/dev/null
+  cat > "$HOME/picker-rows"
   printf '%s\n' "$@" > "$HOME/picker-args"
   case "$TEST_PICKER_KEY" in
     ctrl-n) [[ " $* " == *"ctrl-n:transform["*"print(ctrl-n)+accept"* ]] || exit 1 ;;
     force-github) [[ " $* " == *"ctrl-g:print(force-github)+accept"* ]] || exit 1 ;;
+    "") ;;
     *) exit 1 ;;
   esac
-  printf '%s\n' "$TEST_PICKER_QUERY" "$TEST_PICKER_KEY"
+  printf '%s\n' "$TEST_PICKER_QUERY"
+  [[ -z "$TEST_PICKER_KEY" ]] || printf '%s\n' "$TEST_PICKER_KEY"
   [[ -n "$TEST_PICKER_SELECTION" ]] || exit 1
   printf '%s\n' "$TEST_PICKER_SELECTION"
   exit 0
@@ -315,4 +317,45 @@ test("ctrl-n with an empty query leaves the highlighted project alone", () => {
   expect(readFileSync(join(env.home, "picker-args"), "utf8")).toContain("ctrl-n new");
   expect(existsSync(join(env.home, "owner-choices"))).toBe(false);
   expect(result.herdrCalls).toEqual([]);
+});
+
+test("the first picker lists uncloned GitHub repos and clones the chosen one", () => {
+  const env = fixture();
+  const target = join(env.projects, "org-one", "remote-only");
+  mkdirSync(join(env.projects, "org-one", "cloned"), { recursive: true });
+  mkdirSync(join(env.home, ".cache/github-repos"), { recursive: true });
+  writeFileSync(
+    join(env.home, ".cache/github-repos/repos.tsv"),
+    "org-one/cloned\tprivate\t\norg-one/remote-only\tprivate\tA description\n",
+  );
+  const result = env.run([], {
+    TEST_PICKER_KEY: "",
+    TEST_PICKER_QUERY: "remote",
+    TEST_PICKER_SELECTION: "gh:org-one/remote-only",
+  });
+
+  expect(result.exitCode).toBe(0);
+  const rows = readFileSync(join(env.home, "picker-rows"), "utf8");
+  expect(rows).toContain("\tgh:org-one/remote-only\n");
+  expect(rows).not.toContain("gh:org-one/cloned");
+  expect(readFileSync(join(env.home, "gh-calls"), "utf8")).toBe(`repo clone org-one/remote-only ${target}\n`);
+  expect(result.herdrCalls).toEqual([["do", "space.new", "--name", "remote-only", "--folder", target]]);
+});
+
+test.each([
+  { gh: "printf 'org-one/entaura\\t5\\nstranger/entaura\\t9\\n'", last: "public stranger/entaura" },
+  { gh: "exit 1", last: "error " },
+])("GitHub search shows partial matches in your repos first, then: $last", ({ gh, last }) => {
+  const home = mkdtempSync(join(tmpdir(), "github-repos-test-"));
+  roots.push(home);
+  mkdirSync(join(home, "github-repos"));
+  writeFileSync(join(home, "github-repos/repos.tsv"), "org-one/other\tprivate\t\norg-one/entaura\tprivate\t\n");
+  writeFileSync(join(home, "gh"), `#!/usr/bin/env bash\n${gh}\n`, { mode: 0o755 });
+  const result = Bun.spawnSync([join(script, "../github-repos.sh"), "search", "one enta"], {
+    env: { HOME: home, XDG_CACHE_HOME: home, PATH: `${home}:${process.env.PATH}` },
+  });
+
+  const rows = Bun.stripANSI(result.stdout.toString()).trimEnd().split("\n")
+    .map((row) => row.split("\t").slice(0, 2).join(" "));
+  expect(rows).toEqual(["mine org-one/entaura", last]);
 });

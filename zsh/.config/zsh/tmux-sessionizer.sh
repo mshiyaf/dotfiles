@@ -5,8 +5,7 @@ shopt -s nullglob
 
 script_path="${BASH_SOURCE[0]}"
 base_dir="$HOME/dev/github.com"
-gh_search_repo_jq='.[] | [.fullName, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
-gh_list_repo_jq='.[] | [.nameWithOwner, (if .isPrivate then "private" else "public" end), (.description // "")] | @tsv'
+github_repos="$(dirname "$(readlink -f "$script_path")")/github-repos.sh"
 force_github_flag="/tmp/tmux-sessionizer-force-github-$$"
 search_dirs=(
     "$base_dir"/*/*
@@ -25,29 +24,17 @@ cleanup() {
 
 trap cleanup EXIT
 
-if [[ "${1:-}" == "--github-source" ]]; then
-    query="${2:-}"
-
-    if [[ -n "$query" ]]; then
-        gh search repos "$query" --limit 100 --json fullName,description,isPrivate --jq "$gh_search_repo_jq" 2>/dev/null || true
-    else
-        login=$(gh api user --jq .login)
-        owners=("$login")
-
-        while IFS= read -r owner; do
-            [[ -n "$owner" ]] && owners+=("$owner")
-        done < <(gh api user/orgs --jq '.[].login' 2>/dev/null || true)
-
-        for owner in "${owners[@]}"; do
-            gh repo list "$owner" --limit 200 --json nameWithOwner,description,isPrivate --jq "$gh_list_repo_jq" 2>/dev/null || true
-        done | sort -u
-    fi
-
-    exit 0
-fi
-
 is_repo_ref() {
     [[ "$1" =~ ^[A-Za-z0-9._-]+/[A-Za-z0-9._-]+$ ]]
+}
+
+# Your GitHub repos that are not cloned yet.
+build_github_entries() {
+    local ref visibility
+    while IFS=$'\t' read -r ref visibility _; do
+        [[ -d "$base_dir/$ref" ]] && continue
+        printf '%s\t%s\t%s\t%s\n' "${c_dim}github${c_reset}" "$ref" "${c_dim}${visibility}${c_reset}" "gh:$ref"
+    done < <("$github_repos" list)
 }
 
 collect_local_dirs() {
@@ -78,34 +65,7 @@ build_local_entries() {
 
 build_entries() {
     build_local_entries
-}
-
-search_github_repo() {
-    local query="${1:-}"
-    local selected reload_cmd
-
-    reload_cmd="sleep 0.25; \"$script_path\" --github-source {q}"
-
-    selected=$(fzf \
-        --height=55% \
-        --reverse \
-        --border \
-        --disabled \
-        --query "$query" \
-        --delimiter=$'\t' \
-        --with-nth=1,2,3 \
-        --accept-nth=1 \
-        --prompt="gh > " \
-        --header="type to search · enter clone · esc back" \
-        --input-label=" Query " \
-        --list-label=" Loading GitHub repos... " \
-        --info=inline-right \
-        --bind "start:reload($reload_cmd || true)" \
-        --bind "change:change-list-label( Searching GitHub... )+reload($reload_cmd || true)" \
-        --bind "result:change-list-label( GitHub results )" \
-    ) || return 1
-
-    printf '%s\n' "$selected"
+    build_github_entries
 }
 
 ensure_repo_local() {
@@ -139,7 +99,7 @@ pick_repo() {
         --bind="ctrl-g:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept,alt-g:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept,f3:execute-silent(sh -c 'printf github > \"$force_github_flag\"')+accept" \
         --print-query \
         --prompt="jump > " \
-        --header="enter jump · owner/repo clones · ctrl-g github" \
+        --header="enter jump · owner/repo clones · ctrl-g public github" \
         --preview='target={4}; case "$target" in
             *) [[ -d "$target" ]] && eza --icons --git -l "$target";;
         esac' \
@@ -186,8 +146,10 @@ else
     pick_repo || exit 0
 
     if [[ "$PICK_KEY" == "force-github" ]]; then
-        repo_ref=$(search_github_repo "$PICK_QUERY") || exit 0
+        repo_ref=$("$github_repos" pick "$PICK_QUERY" --height=55%) || exit 0
         selected=$(ensure_repo_local "$repo_ref")
+    elif [[ "$PICK_SELECTION" == gh:* ]]; then
+        selected=$(ensure_repo_local "${PICK_SELECTION#gh:}")
     elif [[ -n "$PICK_SELECTION" ]]; then
         selected="$PICK_SELECTION"
     elif is_repo_ref "$PICK_QUERY"; then
