@@ -199,9 +199,8 @@ Handled in the zsh tree, or by a zsh overlay on the bash tree if Phase 0 shows g
    - Every command both `bash -n` and `zsh -n` reject must be denied by Go.
 5. **Pi and Amp.**
    Pi already pipes the payload to `~/.claude/hooks/push-guard.sh deny` and treats stderr, a timeout or bad output as a block; no change.
-   Amp currently has its own tokenizer in `workflow-guardrails.ts` (`blockedCommandReason`).
-   When it delegates, it should spawn `push-guard.sh deny` the same way Pi does, keep its own check as an extra reading (union), and block when the hook is missing in worker mode.
-   In orbs, the binary (or the Python fallback) must be present; until it is, the wrapper's existing "helper missing" path denies.
+   Amp's plugin (`workflow-guardrails.ts`) spawns `push-guard.sh deny --dialect both`, keeps its own tokenizer (`blockedCommandReason`) as an extra reading (union), and blocks when the hook fails or is missing outside orbs.
+   Orbs do not receive the hook, so a missing hook there falls back to the plugin's own push check (see "Phase 5 status").
 6. **Fallback when the binary is missing** (for example a fresh machine before `make push-guard`): the wrapper runs the Python guard alone, which is today's behaviour, so a missing build is never weaker than today.
 
 ## 4. Phased plan
@@ -237,7 +236,7 @@ The fuzz generator, the `bwrap` execution oracle and the corpus replay as script
 Acceptance: gate clean as defined in section 3; numbers in the brief's Result.
 
 **Phase 5: Amp delegation.**
-Amp's plugin spawns the shared hook, keeps its own check as a second reading, blocks when the hook is missing for workers.
+Amp's plugin spawns the shared hook, keeps its own check as a second reading, blocks when the hook is missing (orbs excepted, see "Phase 5 status").
 Acceptance: `tests/push-guard.test.ts` "Amp push guard" plus `deepPushCommands` through the Amp plugin.
 
 **Phase 6: graduation (user decision).**
@@ -549,3 +548,23 @@ python3 -I tests/push_guard_differential.py "$phase0_snapshot"
 
 Phase 4c still needs the fuzz generator and the sandbox execution oracle before running the fuzz gate in section 3.
 The oracle needs a completion signal that code running inside the sandbox cannot forge.
+
+## Phase 5 status
+
+Done.
+
+- **Delegation.** The plugin runs `~/.claude/hooks/push-guard.sh deny --dialect both` for every shell tool call (`shell_command` and `Bash`) and keeps `blockedCommandReason` as a second reading.
+  A hook that times out, fails, writes to stderr or prints anything but a deny blocks the call without prompting.
+  Only the Python reading's own push finding, or the plugin's own finding, can be approved, and only outside worker mode.
+- **Dialect.** Amp's plugin API and docs do not say which shell its shell tool runs, and the Amp binary refers to `SHELL` beside its bash paths, so the plugin passes `both`.
+- **Folder.** The payload carries no `cwd`, on purpose.
+  Amp does provide one (`shellCommandFromToolCall` returns the tool's `workdir` or `cwd` as `dir`), but without a `cwd` the Go reading does not fall back to the plugin's process folder: it cannot look up aliases at all, and denies every unknown Git subcommand (`git-alias-unknown`).
+  Sending a folder could only turn such denials into allows, which this phase must not do.
+- **Known false positive.** With the Go binary built, any Git alias or other unknown subcommand is rejected in Amp, in worker and interactive mode alike, with no prompt.
+  This includes harmless ones such as `git st` for `status`, and the `git pushd` entry of the tests' safe commands.
+  Lifting it means sending the tool's folder as `cwd` (and checking every folder the command could run in), which is a deliberate relaxation left for the user to decide.
+- **Orbs.** The hook does not reach orbs: `make amp-global-sync` copies only skills and the plugin, this repo has no `.agents/setup`, a per-repo setup would not cover other projects' orbs, and Amp documents no custom image for its hosted orbs.
+  A missing hook in an orb therefore keeps the plugin's own push check instead of denying every command.
+  That check reads far fewer spellings than the shared guard.
+  An installed hook that fails in an orb still blocks.
+- **Tests.** `tests/push-guard.test.ts` "Amp push guard" runs every push, deep push and safe command through the plugin's `tool.call` handler with the real hook; `tests/agent-workflow.test.ts` "Amp shell tool integration" covers the arguments, orbs and hook failures.

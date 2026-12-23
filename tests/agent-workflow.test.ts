@@ -235,6 +235,17 @@ describe("Amp shell tool integration", () => {
     expect(await check("echo $HOME")).toEqual({ action: "allow" });
   });
 
+  // Amp does not say which shell runs its commands, and a cwd would only let
+  // the guard allow unknown git subcommands it now rejects.
+  test("runs the shared hook in both dialects without a cwd", async () => {
+    const seen = resolve(home, "seen");
+    writeGuard(`printf '%s\\n' "$*" > '${seen}'\ncat >> '${seen}'`);
+    expect(await check("git status")).toEqual({ action: "allow" });
+    const [args, payload] = readFileSync(seen, "utf8").split("\n");
+    expect(args).toBe("deny --dialect both");
+    expect(JSON.parse(payload)).toEqual({ tool_name: "shell_command", tool_input: { command: "git status" } });
+  });
+
   test("preserves interactive approval and rejects managed worker pushes without prompting", async () => {
     linkSharedGuard();
     delete process.env.AGENT_WORKER;
@@ -340,6 +351,7 @@ describe("Amp shell tool integration", () => {
     process.env.AMP_ORB = "1";
     delete process.env.AGENT_WORKER;
     expect(await check("sudo apt-get update")).toEqual({ action: "allow" });
+    expect(await check("git status")).toEqual({ action: "allow" });
     const command = "git push origin HEAD:orb/amp-guard-shared";
     expect((await check(command)).action).toBe("reject-and-continue");
     expect((await check(command, "Bash", async () => true)).action).toBe("allow");

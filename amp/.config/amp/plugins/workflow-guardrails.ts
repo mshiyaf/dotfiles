@@ -18,7 +18,8 @@ async function checkSharedPush(hook: string, toolName: string, command: string, 
   let stdout: string;
   let stderr: string;
   try {
-    const result = execGuard(hook, ["deny"], {
+    // Amp does not say which shell runs its commands, so both dialects are read.
+    const result = execGuard(hook, ["deny", "--dialect", "both"], {
       encoding: "utf8",
       timeout: 5_000,
       killSignal: "SIGKILL",
@@ -28,6 +29,8 @@ async function checkSharedPush(hook: string, toolName: string, command: string, 
       inputFailed = true;
       result.child.kill("SIGKILL");
     });
+    // No cwd on purpose: without one the guard rejects every unknown git
+    // subcommand, so sending the tool's folder could only allow more.
     input?.end(JSON.stringify({ tool_name: toolName, tool_input: { command } }));
     ({ stdout, stderr } = await result);
     if (!input || inputFailed) return pushCheckFailure("hook input failed");
@@ -36,6 +39,7 @@ async function checkSharedPush(hook: string, toolName: string, command: string, 
     if (failure.code === "ENOENT") {
       // ENOENT from exec can also mean the hook exists but its interpreter is missing.
       const missing = await lstat(hook).then(() => false, (err: NodeJS.ErrnoException) => err.code === "ENOENT");
+      // Orbs do not receive the hook, so they keep the plugin's own push check.
       if (missing) return isOrb ? "missing" : pushCheckFailure("hook missing");
       return pushCheckFailure("hook could not start");
     }

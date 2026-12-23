@@ -6,7 +6,7 @@ import { relative, resolve } from "node:path";
 
 import { recordGuardCommand, spawnGuardFixture } from "./push_guard_differential_fixtures";
 
-import { blockedCommandReason } from "../amp/.config/amp/plugins/workflow-guardrails";
+import workflowGuardrails, { blockedCommandReason } from "../amp/.config/amp/plugins/workflow-guardrails";
 
 const repo = resolve(import.meta.dir, "..");
 
@@ -1808,6 +1808,97 @@ describe("Amp legacy push check", () => {
     recordGuardCommand(command);
     expect(blockedCommandReason(command, legacyPolicy)).toBeNull();
   });
+});
+
+// Phase 5: the plugin's tool.call handler with the real shared hook (built above).
+describe("Amp push guard", () => {
+  const saved = { AGENT_WORKER: process.env.AGENT_WORKER, AMP_ORB: process.env.AMP_ORB };
+  let handler: (event: unknown, ctx: unknown) => Promise<{ action: string; message?: string }>;
+
+  beforeAll(() => {
+    delete process.env.AMP_ORB;
+    const home = resolve(scratch, "amp-home");
+    mkdirSync(resolve(home, ".claude"), { recursive: true });
+    symlinkSync(resolve(scratch, "hooks"), resolve(home, ".claude/hooks"));
+    const previous = process.env.HOME;
+    process.env.HOME = home;
+    workflowGuardrails({
+      on: (name: string, callback: typeof handler) => {
+        if (name === "tool.call") handler = callback;
+      },
+      helpers: {
+        shellCommandFromToolCall: (event: { input: { command: string; workdir?: string } }) =>
+          ({ command: event.input.command, dir: event.input.workdir }),
+      },
+    } as any);
+    process.env.HOME = previous;
+  });
+
+  afterAll(() => {
+    for (const [key, value] of Object.entries(saved)) {
+      if (value === undefined) delete process.env[key];
+      else process.env[key] = value;
+    }
+  });
+
+  async function call(command: string, worker: boolean, workdir?: string) {
+    recordGuardCommand(command, "shell_command");
+    if (worker) process.env.AGENT_WORKER = "1";
+    else delete process.env.AGENT_WORKER;
+    let confirms = 0;
+    const result = await handler(
+      { tool: "shell_command", input: { command, workdir } },
+      { ui: { confirm: async () => (confirms++, false) } },
+    );
+    return { action: result.action, message: result.message ?? "", confirms };
+  }
+
+  const denied = [...pushCommands, ...deepPushCommands];
+
+  test.each(denied)("worker mode rejects %s without prompting", async (command) => {
+    const result = await call(command, true);
+    expect(result.action).toBe("reject-and-continue");
+    expect(result.confirms).toBe(0);
+  });
+
+  // Only the Python reading's own push finding can be approved; every other
+  // finding (the Go reading's, or a check failure) is rejected outright.
+  test.each(denied)("interactive mode rejects a declined %s", async (command) => {
+    const result = await call(command, false);
+    expect(result.action).toBe("reject-and-continue");
+    const approvable = result.message.startsWith("push guard: this command publishes commits to a remote: ") ||
+      !result.message.startsWith("push guard");
+    expect(result.confirms).toBe(approvable ? 1 : 0);
+  });
+
+  test("asks for every pushCommands entry in interactive mode", async () => {
+    const silent: string[] = [];
+    for (const command of pushCommands) if ((await call(command, false)).confirms !== 1) silent.push(command);
+    expect(silent).toEqual([]);
+  });
+
+  // The plugin sends no cwd, so the Go reading cannot look up Git aliases and
+  // rejects every unknown subcommand, in any folder the tool names. Sending the
+  // folder could only allow more than before (docs: "Phase 5 status").
+  test.skipIf(!hasGo).each([undefined, repo, scratch])("rejects an unknown git subcommand with workdir %p", async (workdir) => {
+    for (const worker of [true, false]) {
+      for (const command of ["git deploy", "git pushd"]) {
+        const result = await call(command, worker, workdir);
+        expect(result.action).toBe("reject-and-continue");
+        expect(result.message).toContain("git-alias-unknown");
+        expect(result.confirms).toBe(0);
+      }
+    }
+  });
+
+  const allowed = safeCommands.filter((command) => command !== "git pushd");
+
+  test.each(allowed.flatMap((command) => [[command, true], [command, false]] as const))(
+    "allows %s (worker: %p)",
+    async (command, worker) => {
+      expect(await call(command, worker)).toEqual({ action: "allow", message: "", confirms: 0 });
+    },
+  );
 });
 
 describe("Codex push guard hook (deny under --yolo)", () => {
