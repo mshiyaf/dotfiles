@@ -547,8 +547,95 @@ python3 -I tests/push_guard_differential.py --inference-off "$phase0_snapshot"
 python3 -I tests/push_guard_differential.py "$phase0_snapshot"
 ```
 
-Phase 4c still needs the fuzz generator and the sandbox execution oracle before running the fuzz gate in section 3.
-The oracle needs a completion signal that code running inside the sandbox cannot forge.
+The fuzz gate in section 3 is covered by Phase 4c below.
+
+## Phase 4c status
+
+Phase 4c adds the fuzz generator (`tests/push_guard_fuzz.py`) and the execution oracle (`tests/push_guard_oracle.py`), and runs the gate from section 3.
+Both are opt-in and not part of `bun test`.
+
+```sh
+python3 -I tests/push_guard_oracle.py --self-test
+fuzz_dir=$(mktemp -d)
+for seed in 1 2 3 4 5 6 7 8 9 10; do
+    python3 -I tests/push_guard_fuzz.py --seed "$seed" --count 100000 --jobs 6 "$fuzz_dir/seed-$seed.json"
+done
+```
+
+### Oracle design
+
+Each command runs in bash, bash with `extglob`, zsh and zsh with `extendedglob`, each in its own `bwrap` sandbox without a network.
+A fake Git replaces every Git program, and fake versions of `sudo`, `doas`, `su`, `runuser`, `watch` and `ssh` run their command once inside the sandbox.
+`su` and `ssh` run it in bash and in zsh, each with its own copy of standard input.
+
+The oracle does not rely on anything the command can rewrite.
+
+- **Hits** arrive as datagrams on a Unix socket whose reading end only the oracle holds.
+  The command cannot take a report back, and a forged report is at worst a false hit.
+- **Completion** comes from `bwrap --json-status-fd`, on a pipe that is not open in the sandbox.
+  Pid 1 is the oracle's own program and exits with a fixed status only when no process is left, background jobs included.
+  A run that does not report that status within the timeout is unchecked, never "no hit".
+- **Startup files** are covered by empty ones, and control commands prove when the oracle starts that every shell runs its command and that a push is seen.
+
+The self-test includes commands that forge an end marker, delete or truncate the log after a push, or leave a process running behind a fake marker.
+
+### Gate numbers
+
+Ten seeds of 100,000 commands on `bc776e6`, zsh dialect:
+
+| Measure | Count |
+|---|---|
+| Unique commands | 997,699 |
+| Python denies | 432,705 |
+| Go allows | 244,537 |
+| Python denies, Go allows (all run in the oracle) | 36,062 |
+| Oracle hits | 1,401 |
+| Unchecked commands | 18 |
+| Sandbox runs that timed out | 58 of 144,328 |
+| Syntax-gate failures | 16 |
+| Go failures | 0 |
+
+The gate is not clean yet: 1,400 of the hits need Phase 3, and Python denies all of them today.
+The remaining hit is `$(ls git push)`, which runs because the sandbox directory holds files with those names.
+Nothing in the text says what `ls` prints, so section 2's bare-unknown rule allows it.
+
+None of the 18 unchecked commands pushed when run again with an 8 second limit.
+They are endless loops, or wait for input or a terminal, so they never finish.
+
+The hits outside Phase 3 found by earlier runs are fixed, each with a test that failed first.
+All of these fixes sit behind the inference switch, so they can only add asks.
+Two of them were allowed by the Python guard as well: `g=git; unset x; $g push`, and `$'\git' push` in zsh, which drops the backslash of an escape it does not know.
+
+### Phase 3 input
+
+Each hit was shrunk to a minimal command and counted once, under the first class in this order that its minimal form matched: alias, trap, PS4, ssh, xargs, source, heredoc, pipe, `eval`, `-c`.
+
+| Class | Hits |
+|---|---|
+| Heredoc or here-string into a shell | 338 |
+| `trap` | 331 |
+| Pipe into a shell | 243 |
+| `source` or a shell reading `<(...)` or `/dev/stdin` | 239 |
+| `ssh` | 90 |
+| `xargs` and `parallel` | 60 |
+| Shell aliases | 54 |
+| `PS4` with `-x` | 39 |
+| Shell `-c` with code built by expansions | 3 |
+| `eval` | 3 |
+
+### Open syntax tail
+
+These 16 commands are rejected by all four shell modes but allowed by Go, because `mvdan.cc/sh` reads them as valid zsh.
+The first gate run had 96.
+
+| Shape | Count |
+|---|---|
+| Unbalanced text in a parameter expansion, as in `${:b${}` | 5 |
+| A brace group after `coproc` or `nocorrect` that zsh refuses | 3 |
+| Glob groups and numeric ranges next to other words, as in `()<2>1` | 3 |
+| An operator or open quote in an assignment's subscript, as in `o[;;]=` | 2 |
+| `}` directly after a redirect target | 2 |
+| `coproc` at the end of a pipeline | 1 |
 
 ## Phase 5 status
 
