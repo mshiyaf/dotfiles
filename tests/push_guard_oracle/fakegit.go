@@ -1,8 +1,8 @@
 //go:build ignore
 
-// Fake git (and sudo, doas, su) for the push guard execution oracle
+// Fake git (and sudo, doas, su, runuser, watch, ssh) for the push guard execution oracle
 // (tests/push_guard_oracle.py). It is installed inside a bwrap sandbox in place
-// of every git and git-push on the path, and of sudo, doas and su. It never
+// of every git and git-push on the path, and of the others. It never
 // talks to a remote: it reads Git's global options the way git.c does, resolves
 // aliases with the real git's read-only `git config`, and sends one JSON
 // datagram per call to /oracle/hits/sock saying whether this call would have
@@ -22,6 +22,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -374,22 +375,30 @@ func su(args []string) {
 			operands = append(operands, a)
 		}
 	}
-	shells := []string{"/usr/bin/bash", "/usr/bin/zsh"}
+	shells := loginShells
 	if shell != "" {
 		shells = []string{shell}
 	}
-	var rest []string
-	if len(operands) > 1 {
-		rest = operands[1:]
+	var argv []string
+	if hasCommand {
+		argv = append(argv, "-c", command)
 	}
+	if len(operands) > 1 {
+		argv = append(argv, operands[1:]...)
+	}
+	runIn(shells, argv)
+}
+
+// loginShells stand for a user's shell, which is unknown.
+var loginShells = []string{"/usr/bin/bash", "/usr/bin/zsh"}
+
+// runIn runs each shell in turn with args and its own copy of standard input,
+// and exits with the last status.
+func runIn(shells, args []string) {
 	status := 0
 	in := newTape(os.Stdin)
 	for _, sh := range shells {
-		argv := []string{}
-		if hasCommand {
-			argv = append(argv, "-c", command)
-		}
-		cmd := exec.Command(sh, append(argv, rest...)...)
+		cmd := exec.Command(sh, args...)
 		stdin, err := in.play()
 		if err != nil {
 			os.Exit(125)
@@ -408,14 +417,94 @@ func su(args []string) {
 	os.Exit(status)
 }
 
+// skipOptions drops leading short and long options. valued lists the short
+// options and long the long ones that take a value; flags collects the short
+// options seen and "x" for --exec.
+func skipOptions(args []string, valued string, long map[string]bool) (rest []string, flags string) {
+	for len(args) > 0 {
+		a := args[0]
+		if a == "--" {
+			return args[1:], flags
+		}
+		if len(a) < 2 || a[0] != '-' {
+			break
+		}
+		args = args[1:]
+		if name, ok := strings.CutPrefix(a, "--"); ok {
+			if name == "exec" {
+				flags += "x"
+			}
+			if long[name] && len(args) > 0 {
+				args = args[1:]
+			}
+			continue
+		}
+		for i := 1; i < len(a); i++ {
+			flags += a[i : i+1]
+			if strings.IndexByte(valued, a[i]) >= 0 {
+				if i == len(a)-1 && len(args) > 0 {
+					args = args[1:]
+				}
+				break
+			}
+		}
+	}
+	return args, flags
+}
+
+// watch runs its command once, as procps watch runs it each time: the words
+// joined for sh -c, or with -x as they are.
+func watch(args []string) {
+	args, flags := skipOptions(args, "nqs", map[string]bool{"interval": true, "equexit": true, "shotsdir": true})
+	if len(args) == 0 {
+		os.Exit(1)
+	}
+	if !strings.Contains(flags, "x") {
+		args = []string{"sh", "-c", strings.Join(args, " ")}
+	}
+	path, err := exec.LookPath(args[0])
+	if err != nil {
+		os.Exit(127)
+	}
+	syscall.Exec(path, args, os.Environ())
+	os.Exit(126)
+}
+
+// ssh runs the remote command line here, in both shells the remote user might
+// have; without one, those shells read standard input.
+func ssh(args []string) {
+	const valued = "BbcDEeFIiJLlmOoPpQRSWw"
+	args, _ = skipOptions(args, valued, nil)
+	if len(args) == 0 {
+		os.Exit(255)
+	}
+	// Options may also follow the host.
+	args, _ = skipOptions(args[1:], valued, nil)
+	if len(args) == 0 {
+		runIn(loginShells, nil)
+	}
+	runIn(loginShells, []string{"-c", strings.Join(args, " ")})
+}
+
 func main() {
 	r := record{Argv0: os.Args[0], Args: os.Args[1:]}
 	base := filepath.Base(os.Args[0])
 	if base == "sudo" || base == "doas" {
 		sudo(os.Args[1:])
 	}
-	if base == "su" {
+	switch base {
+	case "su":
 		su(os.Args[1:])
+	case "runuser":
+		// With -u it takes a command like sudo, otherwise it is su.
+		if slices.Contains(os.Args[1:], "-u") {
+			sudo(os.Args[1:])
+		}
+		su(os.Args[1:])
+	case "watch":
+		watch(os.Args[1:])
+	case "ssh":
+		ssh(os.Args[1:])
 	}
 	if strings.HasPrefix(base, "git-") {
 		r.Sub = strings.TrimPrefix(base, "git-")

@@ -5,9 +5,9 @@ zsh and `zsh -o extendedglob`, each in its own bwrap sandbox: no network (all
 namespaces unshared), a tmpfs home, /tmp and working directory, the working
 directory holding empty files named `push` and `git`, and a fake ELF git
 (tests/push_guard_oracle/fakegit.go) in place of every git and git-push on the
-path, /usr/bin/git and the git-core directory included, and as sudo, doas and
-su, which run their command as the same user (su in both bash and zsh unless
--s names its shell, since the user's shell is unknown). The fake git records its
+path, /usr/bin/git and the git-core directory included. The same program stands
+in for sudo, doas, su, runuser, watch and ssh, which run their command once as
+the same user (su and ssh in both bash and zsh, since the user's shell is unknown). The fake git records its
 argv and reports a hit when it would have published. Nothing can push: there
 is no network and no real git on the path.
 
@@ -68,6 +68,9 @@ VARIANTS = {
     "zsh-extendedglob": ["/usr/bin/zsh", "-f", "-o", "extendedglob", "-c"],
 }
 
+# Wrappers the fake stands in for: the real ones need a password, a terminal or
+# a network, so a command behind them would never run.
+WRAPPERS = ("sudo", "doas", "su", "runuser", "watch", "ssh")
 # The status of init.go when every process in the sandbox has finished.
 FINISHED = 77
 ZDOTDIR = "/oracle/zdotdir"
@@ -128,7 +131,7 @@ class Oracle:
         self.bin.mkdir()
         for name in ("git", "git-push", "git-send-pack", "git-http-push"):
             shutil.copy2(fake, self.bin / name)
-        for name in ("sudo", "doas", "su"):
+        for name in WRAPPERS:
             shutil.copy2(fake, self.bin / name)
         commands = subprocess.run(
             ["/usr/bin/git", "--list-cmds=builtins,main,others,nohelpers"],
@@ -187,7 +190,7 @@ class Oracle:
             "--ro-bind", str(self.real_git), "/oracle/real/git",
             "--ro-bind", fake, "/usr/bin/git",
         ]
-        for name in ("sudo", "doas", "su"):
+        for name in WRAPPERS:
             if Path("/usr/bin", name).exists():
                 argv += ["--ro-bind", str(self.bin / name), f"/usr/bin/{name}"]
         if self.git_core.is_dir():
@@ -354,6 +357,15 @@ SELF_TEST = [
     ("echo x | su -c 'read v; [ \"$v\" = x ] && [ -n \"$ZSH_VERSION\" ] && git push'", True),
     ("echo 'git push' | su root -s /usr/bin/zsh", True),
     ("sleep 1 | su -c 'git push'", True),
+    ("runuser -c 'git push'", True),
+    ("runuser -u root -- git push", True),
+    ("watch -n 1 'git push'", True),
+    ("watch -x git push", True),
+    ("watch -x 'git push'", False),
+    ("watch 'git status'", False),
+    ("ssh -t -o X=1 host 'git push'", True),
+    ("ssh host git status", False),
+    ("echo 'git push' | ssh host", True),
     # A push that outlives the target shell is waited for.
     ("git push & exit", True),
     ("(sleep 1; git push) & exec true", True),
