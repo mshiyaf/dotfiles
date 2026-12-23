@@ -1258,10 +1258,10 @@ print(json.dumps([denies(c) for c in json.load(sys.stdin)]))
 
 // Phase 4 gate (docs/push-guard-parser.md, section 3): the Go reading alone may
 // allow a command the Python guard denies only when it is listed here, with
-// a reason. Oracle evidence was recorded on the parked Phase 4 branch.
+// a reason. "Phase 4c run" is the current oracle, "parked run" the parked branch.
 const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
   {
-    reason: "Python raises ValueError on these apostrophes in comments, heredocs or ANSI-C quotes. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Python raises ValueError on these apostrophes in comments, heredocs or ANSI-C quotes. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "# it's fine\nls 2>&1",
       "$x # it's fine\nls",
@@ -1283,7 +1283,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "The shell handles these heredoc bodies as input data. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "The shell handles these heredoc bodies as input data. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "bash -c 'cat <<EOF\ngit push\nEOF'",
       "bash -c 'git commit -F - <<'\\''EOF'\\''\nit'\\''s \"unbalanced\ngit push now\n$(git push)\nEOF'",
@@ -1292,7 +1292,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Git refuses these command spellings and alias names. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob)",
+    reason: "Git refuses these command spellings and alias names. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "bash -c 'git push%'",
       "bash -c 'git push:x'",
@@ -1309,7 +1309,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "The script file named git holds code outside the command text (section 2). (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
+    reason: "The script file named git holds code outside the command text (section 2). (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
     commands: [
       "$x . $(echo) git push",
       "$x bash $(echo) git push",
@@ -1326,7 +1326,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Under section 2's bare-unknown rule, a leading $x supplies no literal evidence of a Git executable and the Go reading allows these cases. The union still denies through Python. (oracle: parked run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
+    reason: "Under section 2's bare-unknown rule, a leading $x supplies no literal evidence of a Git executable and the Go reading allows these cases. The union still denies through Python. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
     commands: [
       "$x echo git push",
       "$x gh pr create --body 'Document `git push`'",
