@@ -1693,7 +1693,8 @@ describe("shared wrapper --client commandcode", () => {
     writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
     writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
     const go = (tool_input: unknown) => {
-      const proc = spawnGuardFixture([liveHook, "deny", "--client", "commandcode"], {
+      const proc = Bun.spawnSync([liveHook, "deny", "--client", "commandcode"], {
+        cwd: safe,
         env: { ...f.env, PATH: `${f.env.PATH}:/usr/bin:/bin` },
         stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "shell", cwd: safe, tool_input })),
       });
@@ -1705,6 +1706,29 @@ describe("shared wrapper --client commandcode", () => {
       expect(go({ command: "git", args: ["deploy"], [key]: publishing })).toBe(true);
       expect(go({ command: "git deploy", [key]: safe })).toBe(false);
     }
+  });
+
+  // Command Code may drop `workdir` (a `cwd: null` after it) and run in the session
+  // folder or the hook's own.
+  test.skipIf(!hasGo)("also resolves Git aliases in the session and hook folders", () => {
+    const f = aliasFixture("/bin/cat aliases");
+    const safe = mkdtempSync(resolve(scratch, "cc-workdir-safe-"));
+    const publishing = mkdtempSync(resolve(scratch, "cc-workdir-publishing-"));
+    writeFileSync(resolve(safe, "aliases"), "alias.deploy\nstatus\0");
+    writeFileSync(resolve(publishing, "aliases"), "alias.deploy\npush\0");
+    const go = (cwd: string, processCwd: string) => {
+      const proc = Bun.spawnSync([liveHook, "deny", "--client", "commandcode"], {
+        cwd: processCwd,
+        env: { ...f.env, PATH: `${f.env.PATH}:/usr/bin:/bin` },
+        stdin: new TextEncoder().encode(
+          JSON.stringify({ tool_name: "shell", cwd, tool_input: { command: "git deploy", workdir: safe, cwd: null } }),
+        ),
+      });
+      return proc.stdout.toString().includes('"permissionDecision":"deny"');
+    };
+    expect(go(safe, safe)).toBe(false);
+    expect(go(publishing, safe)).toBe(true);
+    expect(go(safe, publishing)).toBe(true);
   });
 });
 

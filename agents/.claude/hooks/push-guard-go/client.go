@@ -3,6 +3,7 @@ package main
 import (
 	"encoding/json"
 	"fmt"
+	"os"
 	"path/filepath"
 	"slices"
 	"strings"
@@ -64,7 +65,19 @@ func commandCodeCommands(raw []byte) ([]any, []string, error) {
 
 	var commands []any
 	var argLists [][]string
+	// The folder the guard reads (workdir, else the session's), then the others it
+	// could be: Command Code may drop `workdir` and run in the session folder or
+	// in the one it runs the hook in.
 	dirs := []string{base}
+	addDir := func(dir string) {
+		if !slices.Contains(dirs, dir) {
+			dirs = append(dirs, dir)
+		}
+	}
+	addDir(session)
+	if process, err := os.Getwd(); err == nil {
+		addDir(process)
+	}
 	for _, key := range keys {
 		value := input[key]
 		name, found := strings.CutSuffix(key, "?")
@@ -82,9 +95,7 @@ func commandCodeCommands(raw []byte) ([]any, []string, error) {
 			if dir != "" && !filepath.IsAbs(dir) && filepath.IsAbs(session) {
 				dir = session + string(filepath.Separator) + dir
 			}
-			if !slices.Contains(dirs, dir) {
-				dirs = append(dirs, dir)
-			}
+			addDir(dir)
 			continue
 		}
 		if !isArgs && !isCommand {
