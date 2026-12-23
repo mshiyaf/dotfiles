@@ -1866,6 +1866,8 @@ describe("Amp push guard", () => {
   test.each(denied)("interactive mode rejects a declined %s", async (command) => {
     const result = await call(command, false);
     expect(result.action).toBe("reject-and-continue");
+    // A hook failure is also rejected without a prompt; require a real finding.
+    expect(result.message).not.toMatch(/could not check this command \((hook|invalid hook)/);
     const approvable = result.message.startsWith("push guard: this command publishes commits to a remote: ") ||
       !result.message.startsWith("push guard");
     expect(result.confirms).toBe(approvable ? 1 : 0);

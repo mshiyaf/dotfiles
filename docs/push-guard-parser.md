@@ -249,6 +249,7 @@ Acceptance: the four ValueError cases are allowed end to end through `push-guard
    Build the binary locally with `make push-guard` and keep it out of git.
 2. **Q2 decided.** Run the make target during dotfiles installation and from `.agents/setup` on orbs.
    If Go is unavailable and there is no built binary, use the Python fallback.
+   The orb part is superseded by Phase 5: nothing installs the hook in orbs, so the Amp plugin's legacy check runs there (see "Phase 5 status").
 3. **Q3 decided.** In Phase 3, deny a pipeline when a shell reads its stdin from a pipeline whose literal text mentions `push`.
    `echo 'git push' | sh` denies and `curl url | sh` stays allowed.
 4. **Q4 decided.** Use the Phase 0 parse results and proceed without a zsh fallback overlay.
@@ -560,7 +561,7 @@ Done.
 - **Folder.** The payload carries no `cwd`, on purpose.
   Amp does provide one (`shellCommandFromToolCall` returns the tool's `workdir` or `cwd` as `dir`), but without a `cwd` the Go reading does not fall back to the plugin's process folder: it cannot look up aliases at all, and denies every unknown Git subcommand (`git-alias-unknown`).
   Sending a folder could only turn such denials into allows, which this phase must not do.
-- **Known false positive.** With the Go binary built, any Git alias or other unknown subcommand is rejected in Amp, in worker and interactive mode alike, with no prompt.
+- **Known false positive.** With the Go binary built, any Git alias the guard cannot resolve without a folder (every alias except ones defined inline, such as `git -c alias.info=status info`) or other unknown subcommand is rejected in Amp, in worker and interactive mode alike, with no prompt.
   This includes harmless ones such as `git st` for `status`, and the `git pushd` entry of the tests' safe commands.
   Lifting it means sending the tool's folder as `cwd` (and checking every folder the command could run in), which is a deliberate relaxation left for the user to decide.
 - **Orbs.** The hook does not reach orbs: `make amp-global-sync` copies only skills and the plugin, this repo has no `.agents/setup`, a per-repo setup would not cover other projects' orbs, and Amp documents no custom image for its hosted orbs.
