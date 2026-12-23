@@ -1,6 +1,8 @@
 package main
 
 import (
+	"maps"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -86,6 +88,12 @@ var gitOptions = map[string]gitOption{
 	"--version": {}, "-v": {}, "--help": {}, "-h": {},
 }
 
+// gitValueOptions are the options that can take the next word, in a fixed order
+// so that an unknown option word is read the same way on every run.
+var gitValueOptions = slices.DeleteFunc(slices.Sorted(maps.Keys(gitOptions)), func(opt string) bool {
+	return gitOptions[opt].arity == gitFlag
+})
+
 func unknownGitSubcommand() *finding {
 	return &finding{Rule: "git-unknown-subcommand", Detail: "a git option or subcommand that can expand to a publishing command"}
 }
@@ -112,12 +120,12 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			// A one-field expansion starting with "-" cannot be a
 			// subcommand. Check it as both a flag and a consuming option.
 			ctx.uncertain = true
-			for opt, spec := range gitOptions {
+			for _, opt := range gitValueOptions {
 				// The baseline only reads the literal spelling both ways.
 				if !w.inference && opt == "--shallow-file" {
 					continue
 				}
-				if spec.arity != gitFlag && strings.HasPrefix(opt, a.prefix) {
+				if strings.HasPrefix(opt, a.prefix) {
 					if f := w.gitOptionValue(args, i, ctx, opt, aliasDepth, branches); f != nil {
 						return f
 					}
