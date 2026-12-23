@@ -1624,6 +1624,14 @@ describe("Command Code push guard: both readings", () => {
     expect(typeof out?.permissionDecisionReason).toBe("string");
   });
 
+  test("denies when the shared guard takes too long", () => {
+    const guard = fakeGuard("slow", `#!/bin/sh\nsleep 30\nprintf '%s\\n' '${allowMarker}'\n`);
+    const start = performance.now();
+    expect(run(shell({ command: "echo a" }), { PUSH_GUARD_SH: guard })?.permissionDecision).toBe("deny");
+    // Command Code gives the hook 10 s.
+    expect(performance.now() - start).toBeLessThan(8000);
+  }, 40_000);
+
   test("passes stdin to the shared guard unchanged, with the client flag", () => {
     const seen = resolve(scratch, "cc-seen");
     const args = resolve(scratch, "cc-args");

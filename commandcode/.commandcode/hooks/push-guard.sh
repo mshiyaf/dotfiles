@@ -98,7 +98,9 @@ guard=${PUSH_GUARD_SH:-${HOME-}/.claude/hooks/push-guard.sh}
 # An empty executable runs as an empty script, which prints nothing.
 [[ $guard == /* ]] && [ -f "$guard" ] && [ -s "$guard" ] && [ -x "$guard" ] ||
 	refuse "the shared guard is not a usable file"
-"$guard" deny --dialect zsh --client commandcode <"$scratch/payload" >"$scratch/second" 2>/dev/null ||
+# Bounded here too (the Go binary's own budget is 3 s), well under the hook's 10 s.
+/usr/bin/timeout -k 1 4 "$guard" deny --dialect zsh --client commandcode \
+	<"$scratch/payload" >"$scratch/second" 2>/dev/null ||
 	refuse "the shared guard failed"
 # An allow has to be said: silence is what a damaged guard prints too.
 /usr/bin/jq -es '. == [{hookSpecificOutput: {hookEventName: "PreToolUse", permissionDecision: "allow"}}]' \
