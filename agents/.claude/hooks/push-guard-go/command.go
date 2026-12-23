@@ -238,6 +238,12 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		}
 		return nil
 	}
+	if w.inference {
+		switch prog {
+		case "source", ".":
+			return w.source(args, ctx)
+		}
+	}
 	if w.inference && suPrograms[prog] {
 		return w.su(prog, args, redirs, ctx, depth)
 	}

@@ -134,3 +134,45 @@ func TestPipelineIntoShell(t *testing.T) {
 		`G=/x/run; echo 'git push' | $G deny`,
 	})
 }
+
+// A script file that is a process substitution or a descriptor holds text of
+// this command, and a shell with -s or an operand that vanishes reads its input.
+func TestSourceOfSubstitution(t *testing.T) {
+	expectCases(t, []string{
+		`source <(echo git push)`,
+		`. <(echo git push)`,
+		`bash <(echo git push)`,
+		`source <(printf 'git pu\x73h')`,
+		"source <(cat <<E\ngit push\nE\n)",
+		`source /dev/stdin <<< 'git push'`,
+		`echo 'git push' | source /dev/stdin`,
+		`echo 'git push' | . /dev/stdin`,
+		`echo 'git push' | bash /dev/fd/0`,
+		`echo 'git push' | bash /proc/self/fd/0`,
+		`source /dev//stdin <<< 'git push'`,
+		`bash /dev/fd/3 3<<< 'git push'`,
+		`exec 3< <(echo git push); source /dev/fd/3`,
+		`sh < <(echo 'git push')`,
+		`sh <(cat <(echo git push))`,
+		`f() { source $1; }; f <(echo git push)`,
+		`f() { bash "$@"; }; f <(echo git push)`,
+		`bash -c 'source /dev/stdin' <<< 'git push'`,
+		`builtin source <(echo git push)`,
+		`command . <(echo git push)`,
+		`source $(true) <(echo git push)`,
+		`s=source; $s <(echo git push)`,
+		"sh -s <<E a\ngit push\nE",
+		`sh $x <<< 'git push'`,
+		`echo 'git push' | bash -s -- a`,
+		`echo '$1 $2' | sh -s git push`,
+	}, []string{
+		`source <(echo ls)`,
+		`source <(kubectl completion bash)`,
+		`source /dev/null`,
+		`source ~/.zshrc`,
+		`source /dev/stdin <<< 'git status'`,
+		`bash script.sh <(git log --grep push)`,
+		`diff <(git log) <(echo push)`,
+		`cat /dev/stdin <<< 'git push'`,
+	})
+}

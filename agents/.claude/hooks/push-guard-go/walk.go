@@ -185,6 +185,7 @@ type walker struct {
 	indirectCalls []*syntax.ParamExp
 	functions     *functionScan
 	positionals   []value // nil when the current argument list is unknown
+	callArgs      []value // the current function call's arguments, known or not
 	cwdChanged    bool
 	inspection    *inspection
 	base          gitContext
@@ -638,6 +639,9 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		return w.inspection.parseAndWalk(code.text, d, true, w.depth+1, ctx)
 	}
 	if script {
+		if w.inference {
+			return w.shellScript(args, d, ctx)
+		}
 		return nil
 	}
 	for _, r := range redirs {
@@ -669,7 +673,7 @@ func (w *walker) shell(d dialect, args []value, redirs []*syntax.Redirect, ctx g
 		}
 	}
 	if w.inference {
-		return w.inputCode(d, ctx)
+		return first(w.startupFile(args, d, ctx), w.inputCode(d, ctx))
 	}
 	return nil
 }

@@ -48,6 +48,7 @@ func (w *walker) invokeFunction(decl *syntax.FuncDecl, args []value, ctx gitCont
 	child.base = ctx
 	child.aliasArgs = nil
 	child.positionals = append([]value{}, args...)
+	child.callArgs = args
 	for _, arg := range args {
 		if !arg.known {
 			child.positionals = nil
@@ -65,6 +66,7 @@ func (w *walker) unboundFunctions() *finding {
 	child := *w
 	child.aliasArgs = nil
 	child.positionals = nil
+	child.callArgs = nil
 	for _, decl := range scan.decls {
 		if !scan.called[decl] {
 			if f := first(child.words(decl.Args), child.stmt(decl.Body)); f != nil {
