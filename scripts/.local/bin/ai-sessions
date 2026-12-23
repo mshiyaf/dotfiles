@@ -46,10 +46,13 @@ function usage(exitCode: number): never {
   ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--hc]
 
 search matches user and assistant text, newest session first (${defaultLimit} by default).
-The query is a case-insensitive substring, or a case-insensitive regular expression with --regex.
+The query is a case-insensitive substring, or a case-insensitive regular expression with --regex
+(stopped after ${regexTimeoutMs / 1000} s; AI_SESSIONS_REGEX_TIMEOUT_MS changes that).
+--json prints {"results": [...], "stats": {"skipped": [...]}}.
 open prints the resume command; --hc also starts it in a new hc terminal in the session's folder.
 
 Limits:
+  any  transcripts over ${maxTranscriptMiB} MiB, links inside a history and hard-linked files are not read.
   amp  only threads saved under ~/.local/share/amp/threads; newer Amp threads live on the server
        and are not searchable here (use: amp threads search).
   agy  only conversations that have a transcript under ~/.gemini/antigravity-cli/brain.

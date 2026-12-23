@@ -72,14 +72,23 @@ ai-sessions open claude <session-id> --hc        # and start it in a new hc term
 
 Only the text of user and assistant messages is searched, not tool output or thinking.
 Matching ignores case.
-Sessions stay where each CLI keeps them and are only read; credential files are never opened.
+Sessions stay where each CLI keeps them and are only read; credential files are never read.
+A `--regex` search is stopped after 10 seconds (`AI_SESSIONS_REGEX_TIMEOUT_MS`).
+`--json` prints `{"results": [...], "stats": {"skipped": [...]}}`.
+
+The resume command keeps the login that used the session: `ai-launch <claude|codex> <personal|work> ...` for a shared history,
+and `env CLAUDE_CONFIG_DIR=...` or `env CODEX_HOME=...` when the session is only in that login folder.
 
 A private index under `${XDG_CACHE_HOME:-~/.cache}/ai-sessions/` holds a copy of that text.
 It is updated from file modification times on every run, so the first run takes a while and later ones do not.
 Delete the folder to rebuild it.
+The index is refused if it, or one of its journal files, is a link, belongs to someone else or is not mode 0600.
+A database there that this tool did not make is moved aside, not changed.
 
 Limits:
 
+- Transcripts over 256 MiB (on disk or decompressed), links inside a history and hard-linked files are not read.
+  `--json` lists the oversized ones.
 - Amp: only threads saved under `~/.local/share/amp/threads` are searched.
   Newer threads live on Amp's server; use `amp threads search` for those.
 - agy: only conversations that have a transcript under `~/.gemini/antigravity-cli/brain` are searched.
