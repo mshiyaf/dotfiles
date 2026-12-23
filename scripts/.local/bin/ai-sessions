@@ -4,6 +4,7 @@ import { Database, constants } from "bun:sqlite";
 import fs from "node:fs";
 import os from "node:os";
 import path from "node:path";
+import { Readable } from "node:stream";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import zlib from "node:zlib";
 
@@ -22,7 +23,7 @@ const launchHome = path.join(home, ".local", "share", "ai-launch");
 const cacheHome = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "ai-sessions");
 const agyHome = path.join(home, ".gemini", "antigravity-cli");
 // Bump when parsing or the tables change, so old caches are rebuilt.
-const schemaVersion = 3;
+const schemaVersion = 4;
 const regexTimeoutMs = 10_000;
 // Marks the index as ours in the SQLite header ("aise").
 const applicationId = 0x61697365;
@@ -237,20 +238,13 @@ function uriFolder(value: unknown): string | null {
   }
 }
 
-function* records(text: string, wanted?: (line: string) => boolean): Generator<Record<string, any>> {
-  let start = 0;
-  while (start < text.length) {
-    let end = text.indexOf("\n", start);
-    if (end === -1) end = text.length;
-    const line = text.slice(start, end);
-    start = end + 1;
-    if (!line || (wanted && !wanted(line))) continue;
-    try {
-      const value = JSON.parse(line);
-      if (isRecord(value)) yield value;
-    } catch {
-      // Half-written or damaged lines are skipped.
-    }
+// Half-written or damaged lines are skipped.
+function record(line: string): Record<string, any> | null {
+  try {
+    const value = JSON.parse(line);
+    return isRecord(value) ? value : null;
+  } catch {
+    return null;
   }
 }
 
@@ -264,103 +258,127 @@ function claudeUserText(text: string): string {
   return `${command[1]} ${args?.[1] ?? ""}`.trim();
 }
 
-const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
-  claude(text, source) {
+// A parser is given the transcript line by line and keeps only what is searched.
+type Parser = { line: (text: string) => void; done: () => Parsed };
+
+const parsers: Record<Tool, (source: Source) => Parser> = {
+  claude(source) {
     const parsed: Parsed = { id: source.id!, cwd: null, messages: [], last: 0 };
     // A session can change folders; --resume only finds it from the one it was started in,
     // which is the one the project folder is named after.
     const project = path.basename(path.dirname(source.file));
     let launched = false;
-    const relevant = (line: string) => line.includes('"type":"user"') || line.includes('"type":"assistant"');
-    for (const record of records(text, relevant)) {
-      if (record.type !== "user" && record.type !== "assistant") continue;
-      const cwd = folder(record.cwd);
-      if (cwd && !launched) {
-        launched = cwd.replace(/[^A-Za-z0-9]/g, "-") === project;
-        if (launched || !parsed.cwd) parsed.cwd = cwd;
-      }
-      parsed.last = latest(parsed.last, timestamp(record.timestamp));
-      if (record.isMeta) continue;
-      for (const block of textBlocks(record.message?.content, ["text"])) {
-        const value = record.type === "user" ? claudeUserText(block) : block;
-        if (value) parsed.messages.push({ role: record.type, text: value });
-      }
-    }
-    return parsed;
+    return {
+      done: () => parsed,
+      line(text) {
+        if (!text.includes('"type":"user"') && !text.includes('"type":"assistant"')) return;
+        const entry = record(text);
+        if (entry?.type !== "user" && entry?.type !== "assistant") return;
+        const cwd = folder(entry.cwd);
+        if (cwd && !launched) {
+          launched = cwd.replace(/[^A-Za-z0-9]/g, "-") === project;
+          if (launched || !parsed.cwd) parsed.cwd = cwd;
+        }
+        parsed.last = latest(parsed.last, timestamp(entry.timestamp));
+        if (entry.isMeta) return;
+        for (const block of textBlocks(entry.message?.content, ["text"])) {
+          const value = entry.type === "user" ? claudeUserText(block) : block;
+          if (value) parsed.messages.push({ role: entry.type, text: value });
+        }
+      },
+    };
   },
 
-  codex(text, source) {
+  codex(source) {
     const named = /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl/.exec(path.basename(source.file))?.[1];
     const parsed: Parsed = { id: named ?? "", cwd: null, messages: [], last: 0 };
     let described = false;
-    const relevant = (line: string) => line.includes('"session_meta"') || line.includes('"message"');
-    for (const record of records(text, relevant)) {
-      const payload = isRecord(record.payload) ? record.payload : record;
-      // Forks copy their parent's metadata further down; the first one is this session's own.
-      if (record.type === "session_meta" && !described) {
-        described = true;
-        if (typeof payload.id === "string") parsed.id = payload.id;
-        parsed.cwd = folder(payload.cwd);
-      }
-      if (payload.type !== "message" || (payload.role !== "user" && payload.role !== "assistant")) continue;
-      parsed.last = latest(parsed.last, timestamp(record.timestamp));
-      for (const block of textBlocks(payload.content, ["input_text", "output_text", "text"])) {
-        if (payload.role === "user" && codexInjected.test(block)) continue;
-        if (block) parsed.messages.push({ role: payload.role, text: block });
-      }
-    }
-    return parsed;
-  },
-
-  pi(text) {
-    const parsed: Parsed = { id: "", cwd: null, messages: [], last: 0 };
-    for (const record of records(text)) {
-      if (record.type === "session") {
-        if (typeof record.id === "string") parsed.id = record.id;
-        parsed.cwd = folder(record.cwd);
-      }
-      const role = record.message?.role;
-      if (record.type !== "message" || (role !== "user" && role !== "assistant")) continue;
-      parsed.last = latest(parsed.last, timestamp(record.timestamp));
-      for (const block of textBlocks(record.message.content, ["text"])) {
-        if (block) parsed.messages.push({ role, text: block });
-      }
-    }
-    return parsed;
-  },
-
-  amp(text) {
-    const thread = JSON.parse(text);
-    const parsed: Parsed = {
-      id: typeof thread?.id === "string" ? thread.id : "",
-      cwd: uriFolder(thread?.env?.initial?.trees?.[0]?.uri),
-      messages: [],
-      last: latest(timestamp(thread?.created)),
+    return {
+      done: () => parsed,
+      line(text) {
+        if (!text.includes('"session_meta"') && !text.includes('"message"')) return;
+        const entry = record(text);
+        if (!entry) return;
+        const payload = isRecord(entry.payload) ? entry.payload : entry;
+        // Forks copy their parent's metadata further down; the first one is this session's own.
+        if (entry.type === "session_meta" && !described) {
+          described = true;
+          if (typeof payload.id === "string") parsed.id = payload.id;
+          parsed.cwd = folder(payload.cwd);
+        }
+        if (payload.type !== "message" || (payload.role !== "user" && payload.role !== "assistant")) return;
+        parsed.last = latest(parsed.last, timestamp(entry.timestamp));
+        for (const block of textBlocks(payload.content, ["input_text", "output_text", "text"])) {
+          if (payload.role === "user" && codexInjected.test(block)) continue;
+          if (block) parsed.messages.push({ role: payload.role, text: block });
+        }
+      },
     };
-    for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
-      if (message?.role !== "user" && message?.role !== "assistant") continue;
-      parsed.last = latest(parsed.last, timestamp(message.meta?.sentAt), timestamp(message.usage?.timestamp));
-      for (const block of textBlocks(message.content, ["text"])) {
-        if (block) parsed.messages.push({ role: message.role, text: block });
-      }
-    }
-    return parsed;
   },
 
-  agy(text, source) {
+  pi() {
+    const parsed: Parsed = { id: "", cwd: null, messages: [], last: 0 };
+    return {
+      done: () => parsed,
+      line(text) {
+        const entry = record(text);
+        if (entry?.type === "session") {
+          if (typeof entry.id === "string") parsed.id = entry.id;
+          parsed.cwd = folder(entry.cwd);
+        }
+        const role = entry?.message?.role;
+        if (entry?.type !== "message" || (role !== "user" && role !== "assistant")) return;
+        parsed.last = latest(parsed.last, timestamp(entry.timestamp));
+        for (const block of textBlocks(entry.message.content, ["text"])) {
+          if (block) parsed.messages.push({ role, text: block });
+        }
+      },
+    };
+  },
+
+  // A thread is one JSON document, so it is put together again.
+  amp() {
+    const all: string[] = [];
+    return {
+      line: (text) => all.push(text),
+      done() {
+        const thread = JSON.parse(all.join("\n"));
+        const parsed: Parsed = {
+          id: typeof thread?.id === "string" ? thread.id : "",
+          cwd: uriFolder(thread?.env?.initial?.trees?.[0]?.uri),
+          messages: [],
+          last: latest(timestamp(thread?.created)),
+        };
+        for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
+          if (message?.role !== "user" && message?.role !== "assistant") continue;
+          parsed.last = latest(parsed.last, timestamp(message.meta?.sentAt), timestamp(message.usage?.timestamp));
+          for (const block of textBlocks(message.content, ["text"])) {
+            if (block) parsed.messages.push({ role: message.role, text: block });
+          }
+        }
+        return parsed;
+      },
+    };
+  },
+
+  agy(source) {
     const parsed: Parsed = { id: source.id!, cwd: null, messages: [], last: 0 };
-    for (const record of records(text)) {
-      parsed.last = latest(parsed.last, timestamp(record.created_at));
-      if (typeof record.content !== "string") continue;
-      if (record.type === "USER_INPUT") {
-        const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(record.content);
-        const value = (request?.[1] ?? record.content).trim();
-        if (value) parsed.messages.push({ role: "user", text: value });
-      } else if (record.type === "PLANNER_RESPONSE" && record.content) {
-        parsed.messages.push({ role: "assistant", text: record.content });
-      }
-    }
-    return parsed;
+    return {
+      done: () => parsed,
+      line(text) {
+        const entry = record(text);
+        if (!entry) return;
+        parsed.last = latest(parsed.last, timestamp(entry.created_at));
+        if (typeof entry.content !== "string") return;
+        if (entry.type === "USER_INPUT") {
+          const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(entry.content);
+          const value = (request?.[1] ?? entry.content).trim();
+          if (value) parsed.messages.push({ role: "user", text: value });
+        } else if (entry.type === "PLANNER_RESPONSE" && entry.content) {
+          parsed.messages.push({ role: "assistant", text: entry.content });
+        }
+      },
+    };
   },
 };
 
@@ -452,7 +470,7 @@ function openCache(): Database {
     db.run("DROP TABLE IF EXISTS files");
     db.run("DROP TABLE IF EXISTS accounts");
     db.run(`CREATE TABLE files (path TEXT PRIMARY KEY, tool TEXT, id TEXT, sub INTEGER, mtime REAL, size INTEGER,
-      cwd TEXT, first TEXT, last INTEGER, account TEXT, body TEXT, lower TEXT, skipped TEXT)`);
+      cwd TEXT, first TEXT, last INTEGER, account TEXT, body TEXT, skipped TEXT)`);
     db.run("CREATE TABLE accounts (key TEXT PRIMARY KEY, account TEXT)");
     db.run(`PRAGMA application_id = ${applicationId}`);
     db.run(`PRAGMA user_version = ${schemaVersion}`);
@@ -461,39 +479,70 @@ function openCache(): Database {
   return db;
 }
 
-// The transcript as text, or null when it is larger than the limit.
-function readTranscript(fd: number, size: number, compressed: boolean): string | null {
-  if (size > maxTranscriptBytes) return null;
-  const buffer = Buffer.allocUnsafe(size);
-  let length = 0;
-  while (length < size) {
-    const read = fs.readSync(fd, buffer, length, size - length, length);
-    if (!read) break;
-    length += read;
+function* chunks(fd: number, size: number, length: number): Generator<Buffer> {
+  for (let position = 0; position < size;) {
+    const buffer = Buffer.allocUnsafe(Math.min(length, size - position));
+    const read = fs.readSync(fd, buffer, 0, buffer.length, position);
+    if (!read) return;
+    position += read;
+    yield buffer.subarray(0, read);
   }
-  const raw = buffer.subarray(0, length);
-  if (!compressed) return raw.toString("utf8");
-  try {
-    return zlib.zstdDecompressSync(raw, { maxOutputLength: maxTranscriptBytes }).toString("utf8");
-  } catch (error) {
-    if ((error as NodeJS.ErrnoException).code === "ERR_BUFFER_TOO_LARGE") return null;
-    throw error;
+}
+
+// Calls `each` with every line, holding no more than a chunk and a line at a time.
+// False when the transcript, on disk or decompressed, is over the limit.
+async function readLines(fd: number, size: number, compressed: boolean, each: (line: string) => void): Promise<boolean> {
+  if (size > maxTranscriptBytes) return false;
+  let total = 0;
+  let partial: Buffer[] = [];
+  const take = (chunk: Buffer): boolean => {
+    total += chunk.length;
+    if (total > maxTranscriptBytes) return false;
+    let start = 0;
+    for (let end; (end = chunk.indexOf(10, start)) !== -1; start = end + 1) {
+      const piece = chunk.subarray(start, end);
+      const line = partial.length ? Buffer.concat([...partial, piece]) : piece;
+      partial = [];
+      if (line.length) each(line.toString("utf8"));
+    }
+    // A copy: the chunk's memory is reused or released.
+    if (start < chunk.length) partial.push(Buffer.from(chunk.subarray(start)));
+    return true;
+  };
+
+  if (compressed) {
+    const input = Readable.from(chunks(fd, size, 1 << 16), { objectMode: false });
+    const output = zlib.createZstdDecompress();
+    input.on("error", (error) => output.destroy(error));
+    for await (const chunk of input.pipe(output)) {
+      if (!take(chunk as Buffer)) return false;
+    }
+  } else {
+    const buffer = Buffer.allocUnsafe(1 << 20);
+    for (let position = 0; position < size;) {
+      const read = fs.readSync(fd, buffer, 0, Math.min(buffer.length, size - position), position);
+      if (!read) break;
+      position += read;
+      if (!take(buffer.subarray(0, read))) return false;
+    }
   }
+  if (partial.length) each(Buffer.concat(partial).toString("utf8"));
+  return true;
 }
 
 // Re-read only the transcripts whose size or modification time changed. Files are read with no
 // transaction open, and written in batches, so other runs are not kept waiting.
-function refresh(db: Database) {
+async function refresh(db: Database) {
   const cached = new Map(
     (db.query("SELECT path, mtime, size FROM files").all() as { path: string; mtime: number; size: number }[])
       .map((row) => [row.path, row]),
   );
   // Another run may have written a row since `cached` was read. It is replaced only if it is still
   // the one seen then, or older than what was read here.
-  const insert = db.query(`INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+  const insert = db.query(`INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12)
     ON CONFLICT (path) DO UPDATE SET tool = ?2, id = ?3, sub = ?4, mtime = ?5, size = ?6, cwd = ?7, first = ?8,
-      last = ?9, account = ?10, body = ?11, lower = ?12, skipped = ?13
-    WHERE (files.mtime IS ?14 AND files.size IS ?15) OR files.mtime < ?5 OR (files.mtime = ?5 AND files.size < ?6)`);
+      last = ?9, account = ?10, body = ?11, skipped = ?12
+    WHERE (files.mtime IS ?13 AND files.size IS ?14) OR files.mtime < ?5 OR (files.mtime = ?5 AND files.size < ?6)`);
   let pending: (string | number | null)[][] = [];
   let pendingLength = 0;
   const flush = db.transaction(() => {
@@ -513,9 +562,9 @@ function refresh(db: Database) {
     try {
       cached.delete(source.real);
       if (old && old.mtime === stat.mtimeMs && old.size === stat.size) continue;
-      const text = readTranscript(fd, stat.size, source.real.endsWith(".zst"));
-      if (text === null) skipped = "too large";
-      else parsed = parsers[source.tool](text, source);
+      const parser = parsers[source.tool](source);
+      if (await readLines(fd, stat.size, source.real.endsWith(".zst"), parser.line)) parsed = parser.done();
+      else skipped = "too large";
     } catch {
       continue;
     } finally {
@@ -523,12 +572,12 @@ function refresh(db: Database) {
     }
     // The id ends up on a command line, so anything unusual is left out.
     if (!validId.test(parsed.id)) parsed.messages = [];
-    const body = parsed.messages.map((message) => message.text.replaceAll(separator, " ")).join(separator);
+    const body = parsed.messages.map((message) => message.text.replace(/[\u0000\u0001]/g, " ")).join(separator);
     // Without the tags that only say where the message came from.
     const first = (parsed.messages.find((message) => message.role === "user")?.text ?? "")
       .replace(/^(\s*<(pasted_content|hc)\b[^<>]*>)+/, "");
     pending.push([source.real, source.tool, parsed.id, source.sub ? 1 : 0, stat.mtimeMs, stat.size, parsed.cwd,
-      oneLine(first, 160), parsed.last || null, source.account, body, body.toLowerCase(), skipped,
+      oneLine(first, 160), parsed.last || null, source.account, body, skipped,
       old?.mtime ?? null, old?.size ?? null]);
     pendingLength += body.length;
     if (pendingLength > 16 * 1024 * 1024) flush.immediate();
@@ -624,8 +673,17 @@ function matcher(query: string, regex: boolean): RegExp {
 }
 
 function matchingFiles(db: Database, query: string): Set<string> {
-  const rows = db.query("SELECT path FROM files WHERE instr(lower, ?) > 0").all(query.toLowerCase()) as { path: string }[];
-  return new Set(rows.map((row) => row.path));
+  const wanted = query.toLowerCase();
+  // SQLite folds only ASCII, so other queries are compared here.
+  if (/^[\x00-\x7f]*$/.test(wanted)) {
+    const rows = db.query("SELECT path FROM files WHERE instr(lower(body), ?) > 0").all(wanted) as { path: string }[];
+    return new Set(rows.map((row) => row.path));
+  }
+  const matches = new Set<string>();
+  for (const row of db.query("SELECT path, body FROM files").iterate() as Iterable<{ path: string; body: string }>) {
+    if (row.body.toLowerCase().includes(wanted)) matches.add(row.path);
+  }
+  return matches;
 }
 
 // Terminal escape sequences in a transcript must not reach the terminal.
@@ -773,7 +831,7 @@ function parseArguments(args: string[]) {
   return { positional, flags, values };
 }
 
-function search(query: string, flags: Set<string>, values: Map<string, string>) {
+async function search(query: string, flags: Set<string>, values: Map<string, string>) {
   const tool = values.has("--tool") ? toolNamed(values.get("--tool")) : null;
   const account = values.get("--account")?.toLowerCase();
   const since = values.has("--since") ? Date.now() - positiveNumber("--since", values.get("--since")!) * 86_400_000 : 0;
@@ -782,7 +840,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   const pattern = matcher(query, regex);
 
   const db = openCache();
-  refresh(db);
+  await refresh(db);
   // Filtered first, so a regular expression only scans what can be listed.
   const candidates = sessions(db, !tool || tool === "agy")
     .filter((session) => (!tool || session.tool === tool) && (!since || (session.last > 0 && session.last >= since)) &&
@@ -845,9 +903,9 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   }
 }
 
-function open(tool: Tool, id: string, inHc: boolean, account: string | undefined) {
+async function open(tool: Tool, id: string, inHc: boolean, account: string | undefined) {
   const db = openCache();
-  refresh(db);
+  await refresh(db);
   const matching = sessions(db, tool === "agy").filter((entry) =>
     entry.tool === tool && entry.id === id && (!account || entry.account.toLowerCase() === account));
   const session = matching[0];
@@ -866,7 +924,7 @@ function open(tool: Tool, id: string, inHc: boolean, account: string | undefined
   process.exit(result.exitCode ?? 1);
 }
 
-function main() {
+async function main() {
   // Everything this process creates is private.
   process.umask(0o077);
   const [command, ...rest] = process.argv.slice(2);
@@ -874,7 +932,7 @@ function main() {
   if (command === "search") {
     const { positional, flags, values } = parseArguments(rest);
     if (positional.length !== 1 || !positional[0] || flags.has("--hc")) usage(1);
-    search(positional[0], flags, values);
+    await search(positional[0], flags, values);
     return;
   }
   if (command === "__regex" && rest.length === 1) {
@@ -885,14 +943,14 @@ function main() {
     const { positional, flags, values } = parseArguments(rest);
     if (positional.length !== 2 || [...values.keys()].some((flag) => flag !== "--account") ||
       flags.has("--regex") || flags.has("--json")) usage(1);
-    open(toolNamed(positional[0]), positional[1]!, flags.has("--hc"), values.get("--account")?.toLowerCase());
+    await open(toolNamed(positional[0]), positional[1]!, flags.has("--hc"), values.get("--account")?.toLowerCase());
     return;
   }
   usage(1);
 }
 
 try {
-  main();
+  await main();
 } catch (error) {
   console.error(printable(`ai-sessions: ${error instanceof Error ? error.message : error}`));
   process.exit(1);

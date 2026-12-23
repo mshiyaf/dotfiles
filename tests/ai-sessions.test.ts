@@ -585,6 +585,34 @@ describe("ai-sessions unusual files", () => {
   });
 });
 
+describe("ai-sessions memory", () => {
+  test("reads a large transcript, plain or compressed, without holding it whole", () => {
+    const space = workspace();
+    const output = JSON.stringify({ type: "message", message: { role: "toolResult", content: "x".repeat(1 << 20) } }) + "\n";
+    const said = JSON.stringify({ type: "message", message: { role: "user", content: "after-the-bulk" } }) + "\n";
+    const big = Buffer.concat([...Array.from({ length: 200 }, () => Buffer.from(output)), Buffer.from(said)]);
+    write(path.join(space.home, ".pi/agent/sessions/big.jsonl"),
+      Buffer.concat([Buffer.from(lines({ type: "session", id: "big" })), big]));
+    write(path.join(space.home, ".codex/sessions/rollout-big.jsonl.zst"), Bun.zstdCompressSync(Buffer.concat([
+      Buffer.from(codexRollout("big-codex", space.work, 2, "packed-bulk", "ok")), big,
+    ])));
+    const report = path.join(space.root, "memory");
+    const measure = path.join(space.root, "measure.ts");
+    write(measure, `
+      import fs from "node:fs";
+      // VmHWM starts afresh here; maxRSS would include the test runner's own peak.
+      process.on("exit", () => fs.writeFileSync(${JSON.stringify(report)},
+        /VmHWM:\\s*(\\d+)/.exec(fs.readFileSync("/proc/self/status", "utf8"))![1]!));
+    `);
+    const result = run(space, ["search", "after-the-bulk", "--json"], {}, measure);
+    expect(JSON.parse(result.out).results.map((r: any) => r.sessionId)).toEqual(["big"]);
+    expect(search(space, "packed-bulk")).toHaveLength(1);
+    const megabytes = Number(fs.readFileSync(report, "utf8")) / 1024;
+    console.log("peak MiB", Math.round(megabytes));
+    expect(megabytes).toBeLessThan(350);
+  }, 60_000);
+});
+
 describe("ai-sessions agy summaries", () => {
   const database = (space: Workspace) => path.join(space.home, ".gemini/antigravity-cli/conversation_summaries.db");
 
