@@ -423,7 +423,20 @@ Implemented on `feat/push-guard-go-p1`, 2026-12-08.
   `--go-only` prints the Go reading alone; it exists only in a test build (`-tags pushguard_goonly`) and denies in the hook's binary.
 - `--dialect zsh` for Claude Code (`agents/.claude/settings.json`) and Codex (`agents/.codex/hooks.json`): zsh is parsed strictly, the bash tree is walked when it parses.
   Pi keeps the default `both`.
-  Command Code's own hook calls `push-guard.py` directly, not `push-guard.sh`, so it has no Go reading and no `--dialect` yet.
+- Command Code's hook (`commandcode/.commandcode/hooks/push-guard.sh`) takes the union of two readings of the same stdin, saved to a temporary file so both get its exact bytes.
+  Reading 1 is the hook as it was before (Python guard alone, coarse fallback, destructive-command patterns), kept byte for byte in a function; a test pins its hash.
+  It runs first, so its denial is not delayed.
+  Reading 2 is `push-guard.sh deny --dialect zsh --client commandcode` (`PUSH_GUARD_SH` overrides the path in tests; it must be absolute).
+  A wrapper that is missing, not a non-empty executable file, exits non-zero or prints anything but one deny object denies; exit 0 with no output is the wrapper's allow.
+  A damaged wrapper that stays silent therefore loses only the Go reading and the `args` check; reading 1 still applies.
+- `--client commandcode` (or `--client=commandcode`) makes both readings check more, after the unchanged check, so it can only add denials.
+  Every command field (`command`, `cmd`, `argv`, `script`, `shell_command`, and Command Code's `bash`, `shell`, `commandLine`, each also with a trailing `?` or `*`) is checked on its own and followed by each `args` field, single-quoted as Command Code runs it (argv arrays are concatenated).
+  `args` is a list of words, one word, or a string holding a JSON list; any other value in these fields denies.
+  The Go reading also resolves Git aliases in every directory the payload names (`cwd`, `directory`, `dir`, `working_directory`, `workingDirectory`, `workdir`, `folder`).
+  The key names follow Command Code 1.89.2 (`repairToolInput`); recheck them on upgrades.
+  Without the flag, nothing changes for Claude Code, Codex or Pi.
+  A Go binary built before the flag existed denies it, so run `make push-guard` with this change.
+- Not covered for Command Code: the destructive-command patterns (`sudo`, `rm -rf`, `git reset --hard` ...) read only `command` or `shell_command`, not `args` or the aliases.
 - Rules that can fire: `push`, `parse-error`, `unsupported-syntax`, `dollar-continuation`, `heredoc-continuation`, `git-unknown-subcommand`, `git-option-fields`, `git-alias-unknown`, `git-alias-depth`, `depth`, `bad-payload`, `panic`.
 - Shadow log: `~/.local/state/push-guard/disagree.jsonl` (`XDG_STATE_HOME` is ignored, review 3), fields `command` (capped at 4 KB, then `truncated`), `python` (`allow`, `push` or `error`), `go`, `denied_by` and `rule` (`python-push` or `python-error` for a Python-only denial), mode 0600, rotated to `.1` at 1 MB.
   It is written after the decision, only to a regular file owned by the user, with `O_NOFOLLOW` and `O_NONBLOCK`; every directory below `$HOME` is opened with `openat` and `O_NOFOLLOW` (created 0700 when missing) and must be owned by the user, so a symlinked `~/.local` or `~/.local/state` is refused; a missing or relative `HOME` logs nothing.
