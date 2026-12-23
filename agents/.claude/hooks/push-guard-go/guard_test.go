@@ -1516,3 +1516,30 @@ func TestPartlyLiteralSubstitutionOutput(t *testing.T) {
 		t.Errorf("200 nested substitutions took %v", took)
 	}
 }
+
+// Phase 4 fuzz gate: env takes every operand with = as an assignment, whatever
+// its name and also after --. sudo takes them too, and more options after them.
+func TestWrapperAssignmentOperands(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"env -- A=b git push", "env -i -- A=b C=d git push", "env '{A=b' git push", "env a-b=c git push", "env 1=2 git push",
+			"env -- a-b=c git push", "env -- --x=y git push", "env -S '{A=b git push'", "env -S '-- A=b git push'",
+			"env --split-string '{A='\\''x y'\\'' git push'",
+			"sudo A=b git push", "sudo -- A=b git push", "sudo a-b=c git push", "sudo A=b -u root git push", "sudo A=b C=d git push",
+			"sudo A=$x git push", "sudo -u bob A=b env -- C=d git push",
+		} {
+			expectRule(t, c, d, "push")
+		}
+		for _, c := range []string{"env -- A=b *", "sudo A=b *", "sudo -- A=b *", "env a-b=$x git push"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{
+			"env -- A=b git status", "env a-b=c git status", "env -- A=b", "env a-b=c", "env -- git log a=b push",
+			"sudo A=b git status", "sudo A=b", "sudo A=b -u root ls push", "sudo A=$x ls", "env -- ls x=git push", "env -- $x ls",
+		} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

@@ -251,6 +251,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.wrapperCode([]value{*invocation.code}, ctx)
 		}
 		child := args[invocation.pos:]
+		if w.inference && prog == "sudo" && len(child) > 0 && isEnvOperand(child[0].prefix) && child[0].prefix[0] != '/' {
+			// sudo takes assignments with any name, then more options.
+			name, val, _ := strings.Cut(child[0].prefix, "=")
+			return w.namedCall(prog, child[1:], redirs, ctx.withEnv(name, knownOrUnknown(val, child[0].known)), depth)
+		}
 		if w.inference && (prog == "coproc" || prog == "nocorrect") {
 			if next := skipLiteralAssignments(child); len(next) < len(child) {
 				if f := w.callWithContext(next, redirs, ctx, depth+1); f != nil {
@@ -548,10 +553,15 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 	if depth > maxWrappers {
 		return &finding{Rule: "depth", Detail: "too many nested env expansions"}
 	}
+	operands := false // after --
+	assigns := isAssignment
+	if w.inference {
+		assigns = func(t string) bool { return isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-")) }
+	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
-		if !a.known && !isAssignment(a.prefix) {
-			if a.multi {
+		if !a.known && !assigns(a.prefix) {
+			if a.multi && !operands {
 				return wrapperFields("env")
 			}
 			return w.callWithContext(args[i:], redirs, ctx, depth+1)
@@ -561,15 +571,18 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 			t = a.prefix
 		}
 		switch {
-		case t == "--":
-			return w.callWithContext(args[i+1:], redirs, ctx, depth+1)
-		case isAssignment(t):
+		case t == "--" && !operands:
+			if !w.inference {
+				return w.callWithContext(args[i+1:], redirs, ctx, depth+1)
+			}
+			operands = true
+		case assigns(t):
 			k, v, _ := strings.Cut(t, "=")
 			ctx = ctx.withEnv(k, knownOrUnknown(v, a.known))
 			if a.multi {
 				ctx.uncertain = true
 			}
-		case strings.HasPrefix(t, "-") && t != "-":
+		case strings.HasPrefix(t, "-") && t != "-" && !operands:
 			if raw, separate, split := envSplitOption(t); split {
 				if separate {
 					i++
@@ -603,6 +616,10 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 	}
 	return nil
 }
+
+// isEnvOperand reports an operand env and sudo take as an assignment: any word
+// with = after its first character, whatever the name.
+func isEnvOperand(t string) bool { return strings.IndexByte(t, '=') > 0 }
 
 func envSplitOption(option string) (text string, separate, ok bool) {
 	if option == "--split-string" {
