@@ -347,12 +347,17 @@ func TestEnvSplitStringAbbreviations(t *testing.T) {
 	})
 }
 
-// env takes a word that starts with = as an assignment as well.
+// env takes a word that starts with = as an assignment as well, and zsh
+// expands =git to a path.
 func TestEnvAssignmentWithoutName(t *testing.T) {
 	expectCases(t, []string{
 		"env = git p`echo ush`",
 		`env ''= git push`,
 		"env = taskset 1 git `echo push`",
+		`env - = git push`,
+		`env a-= =git -c v push`,
+		`env - = git -c '' push`,
+		`env = =git push`,
 	}, []string{
 		`env = git status`,
 		`env ''= ls`,

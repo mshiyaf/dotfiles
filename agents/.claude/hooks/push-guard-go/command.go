@@ -609,10 +609,7 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 	assigns := isAssignment
 	if w.inference {
 		assigns = func(t string) bool {
-			if w.inference && strings.HasPrefix(t, "=") {
-				return true
-			}
-			return isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-"))
+			return strings.HasPrefix(t, "=") || isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-"))
 		}
 	}
 	for i := 0; i < len(args); i++ {
@@ -636,7 +633,19 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 				return w.callWithContext(args[i+1:], redirs, ctx, depth+1)
 			}
 			operands = true
+		case w.inference && t == "-" && !operands:
+			// The same as -i, or the zsh modifier in the older reading.
+			if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil {
+				return f
+			}
+			ctx.uncertain = true
 		case assigns(t):
+			if strings.HasPrefix(t, "=") {
+				// zsh expands =git to the program's path.
+				if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil {
+					return f
+				}
+			}
 			k, v, _ := strings.Cut(t, "=")
 			ctx = ctx.withEnv(k, knownOrUnknown(v, a.known))
 			if a.multi {
