@@ -13,7 +13,11 @@ type Tool = (typeof tools)[number];
 type Parsed = { id: string; cwd: string | null; messages: { role: string; text: string }[]; last: number };
 type Source = { tool: Tool; file: string; real: string; sub: boolean; id?: string; account: string | null };
 type FileRow = { path: string; tool: Tool; id: string; sub: number; cwd: string | null; first: string; last: number };
-type Session = { tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; matched: string };
+type Session = {
+  tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; matched: string;
+  // The login folder, when no copy of the session is in the shared history.
+  onlyIn: string | null;
+};
 
 const home = os.homedir();
 const launchHome = path.join(home, ".local", "share", "ai-launch");
@@ -537,6 +541,8 @@ function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): 
   );
   const agy = withAgy ? agyFolders() : new Map<string, string>();
   const found = new Map<string, Session>();
+  const folders = new Map((["claude", "codex"] as const)
+    .flatMap((tool) => accountFolders(tool).map(([name, path_]): [string, string] => [`${tool}:${name}`, path_])));
   for (const row of rows) {
     const key = `${row.tool}:${row.id}`;
     let session = found.get(key);
@@ -544,12 +550,14 @@ function sessions(db: Database, matches: Set<string> | null, withAgy: boolean): 
       session = {
         tool: row.tool, id: row.id, account: row.account ?? markers.get(key) ?? "default",
         cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: row.last, matched: "",
+        onlyIn: folders.get(`${row.tool}:${row.account}`) ?? null,
       };
       found.set(key, session);
     }
     session.last = Math.max(session.last, row.last);
     session.cwd ??= row.cwd;
     session.first ||= row.first;
+    if (!row.account) session.onlyIn = null;
     if (!session.matched && (!matches || matches.has(row.path))) session.matched = row.path;
   }
   return [...found.values()].filter((session) => session.matched).sort((a, b) => b.last - a.last);
@@ -617,14 +625,20 @@ function regexMatches(query: string): Map<string, string> {
   return new Map(JSON.parse(worker.stdout.toString()));
 }
 
-function resumeCommand(tool: Tool, id: string): string[] {
-  return {
+// The command that reopens a session under the login that used it.
+function resumeCommand({ tool, id, account, onlyIn }: Session): string[] {
+  const command = {
     claude: ["claude", "--resume", id],
     codex: ["codex", "resume", id],
     pi: ["pi", "--session", id],
     agy: ["agy", "--conversation", id],
     amp: ["amp", "threads", "continue", id],
   }[tool];
+  if (onlyIn) return ["env", `${tool === "claude" ? "CLAUDE_CONFIG_DIR" : "CODEX_HOME"}=${onlyIn}`, ...command];
+  if ((tool === "claude" || tool === "codex") && (account === "Personal" || account === "Work")) {
+    return ["ai-launch", tool, account.toLowerCase(), ...command.slice(1)];
+  }
+  return command;
 }
 
 // Control and formatting characters, which a terminal would act on.
@@ -646,7 +660,7 @@ function quote(word: string): string {
 }
 
 function shellResume(session: Session): string {
-  const command = resumeCommand(session.tool, session.id).map(quote).join(" ");
+  const command = resumeCommand(session).map(quote).join(" ");
   return session.cwd ? `cd ${quote(session.cwd)} && ${command}` : command;
 }
 
@@ -720,7 +734,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
       sessionId: session.id,
       firstMessage: session.first,
       snippet,
-      resume: resumeCommand(session.tool, session.id),
+      resume: resumeCommand(session),
       resumeShell: shellResume(session),
     }));
     console.log(json({ results: found, stats: { skipped } }));
@@ -750,7 +764,7 @@ function open(tool: Tool, id: string, inHc: boolean) {
   if (!session.cwd || !fs.existsSync(session.cwd)) throw new Error("The session's folder is unknown or gone, so it was not started.");
   if (!Bun.which("hc")) throw new Error("hc was not found.");
   const result = Bun.spawnSync(
-    ["hc", "run", "--bg", "--keep", "--cwd", session.cwd, "--", ...resumeCommand(tool, id)],
+    ["hc", "run", "--bg", "--keep", "--cwd", session.cwd, "--", ...resumeCommand(session)],
     { stdin: "inherit", stdout: "inherit", stderr: "inherit" },
   );
   process.exit(result.exitCode ?? 1);

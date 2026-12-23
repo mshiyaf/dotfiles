@@ -156,7 +156,7 @@ describe("ai-sessions search", () => {
     const space = workspace();
     const cases = [
       ["zebra migration", "claude", ids.claude, "Plan the Zebra migration", ["claude", "--resume", ids.claude]],
-      ["okapi is FIXED", "codex", ids.codex, "Fix the okapi build", ["codex", "resume", ids.codex]],
+      ["okapi is FIXED", "codex", ids.codex, "Fix the okapi build", ["ai-launch", "codex", "personal", "resume", ids.codex]],
       ["compressed-marker", "codex", ids.codexZst, "Review the okapi diff", ["codex", "resume", ids.codexZst]],
       ["quokka traced", "pi", ids.pi, "Trace the quokka bug", ["pi", "--session", ids.pi]],
       ["narwhal drawn", "agy", ids.agy, "Draw the narwhal flow", ["agy", "--conversation", ids.agy]],
@@ -486,12 +486,38 @@ describe("ai-sessions agy summaries", () => {
   });
 });
 
+describe("ai-sessions resume commands", () => {
+  const resumeOf = (space: Workspace, query: string) => search(space, query)[0]!.resume;
+
+  test("go through the login that used the session", () => {
+    const space = workspace();
+    expect(resumeOf(space, "office")).toEqual(["ai-launch", "claude", "work", "--resume", ids.claudeWork]);
+    expect(resumeOf(space, "zebra migration")).toEqual(["claude", "--resume", ids.claude]);
+  });
+
+  test("point at the login folder when the session is only there", () => {
+    const space = workspace();
+    const claude = path.join(space.launch, "claude-work");
+    fs.rmSync(path.join(claude, "projects"));
+    write(path.join(claude, "projects/p/only-claude.jsonl"),
+      lines(claudeMessage("user", "lonely-claude", 2, space.work)));
+    const codex = path.join(space.launch, "codex-work");
+    write(path.join(codex, "sessions/rollout-only.jsonl"),
+      codexRollout("only-codex", space.work, 2, "lonely-codex", "ok"));
+    expect(resumeOf(space, "lonely-claude")).toEqual(["env", `CLAUDE_CONFIG_DIR=${claude}`, "claude", "--resume", "only-claude"]);
+    expect(resumeOf(space, "lonely-codex")).toEqual(["env", `CODEX_HOME=${codex}`, "codex", "resume", "only-codex"]);
+    expect(search(space, "lonely-codex")[0]!.resumeShell).toBe(
+      `cd '${space.work}' && env 'CODEX_HOME=${codex}' codex resume only-codex`);
+  });
+});
+
 describe("ai-sessions open", () => {
   test("prints the resume command and folder", () => {
     const space = workspace();
     const result = run(space, ["open", "codex", ids.codex]);
     expect(result.code).toBe(0);
-    expect(result.out).toBe(`folder: ${space.work}\nresume: cd '${space.work}' && codex resume ${ids.codex}\n`);
+    expect(result.out).toBe(
+      `folder: ${space.work}\nresume: cd '${space.work}' && ai-launch codex personal resume ${ids.codex}\n`);
     expect(run(space, ["open", "codex", "nope"]).err).toContain("No codex session");
   });
 
