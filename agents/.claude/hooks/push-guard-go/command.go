@@ -154,7 +154,7 @@ var argumentReaders = set("git", "git-push", "git-send-pack", "git-http-push", "
 func (w *walker) readsArguments(prog string) bool {
 	_, shell := shells[prog]
 	_, wrapper := w.lookupWrapper(prog)
-	return argumentReaders[prog] || shell || wrapper || w.functions != nil && len(w.functions.byName[prog]) > 0
+	return argumentReaders[prog] || w.inference && suPrograms[prog] || shell || wrapper || w.functions != nil && len(w.functions.byName[prog]) > 0
 }
 
 func (w *walker) lookupWrapper(prog string) (wrapper, bool) {
@@ -233,6 +233,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		}
 		return nil
 	}
+	if w.inference && suPrograms[prog] {
+		return w.su(prog, args, redirs, ctx, depth)
+	}
 	if d, ok := shells[prog]; ok {
 		return w.shell(d, args, redirs, ctx, true)
 	}
@@ -272,6 +275,72 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return w.callWithContext(child, redirs, ctx, depth+1)
 	}
 	return nil
+}
+
+var suPrograms = set("su", "runuser")
+
+// runuser -u takes a command after its options.
+var runuserOptions = wrapper{short: "ugGwscC", long: set("user", "group", "supp-group", "whitelist-environment", "shell", "command", "session-command")}
+
+// su reads the code su or runuser hands to a shell. Options may follow
+// operands, and words after -- go to the shell, which has its own -c, so every
+// word is tried as the option.
+func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	ctx.uncertain = true // user, environment and cwd can change
+	userCommand := false
+	for i, a := range args {
+		code, attached, found := suCode(a.prefix)
+		if a.known && prog == "runuser" && (strings.HasPrefix(a.text, "-u") || strings.HasPrefix(a.text, "--u")) {
+			userCommand = true
+		}
+		if !found {
+			continue
+		}
+		v := a
+		v.prefix = code
+		if a.known {
+			v = knownValue(code)
+			if !attached {
+				if i+1 == len(args) {
+					continue
+				}
+				v = args[i+1]
+			}
+		}
+		if f := w.wrapperCode([]value{v}, ctx); f != nil {
+			return f
+		}
+	}
+	if !userCommand {
+		return nil
+	}
+	invocation, f := wrapperCommand(prog, runuserOptions, args)
+	if f != nil {
+		return f
+	}
+	return w.callWithContext(args[invocation.pos:], redirs, ctx, depth+1)
+}
+
+// suCode finds a -c or --command option in a word and the code attached to it.
+func suCode(word string) (code string, attached, found bool) {
+	if long, ok := strings.CutPrefix(word, "--"); ok {
+		name, val, eq := strings.Cut(long, "=")
+		// getopt_long accepts any unambiguous abbreviation.
+		found := name != "" && (strings.HasPrefix("command", name) || strings.HasPrefix("session-command", name))
+		return val, eq, found
+	}
+	if !strings.HasPrefix(word, "-") {
+		return "", false, false
+	}
+	for i := 1; i < len(word); i++ {
+		switch word[i] {
+		case 'c', 'C':
+			return word[i+1:], i+1 < len(word), true
+		case 's', 'g', 'G', 'w', 'u':
+			return "", false, false // The rest is that option's value.
+		}
+	}
+	return "", false, false
 }
 
 var findExec = set("-exec", "-execdir", "-ok", "-okdir")

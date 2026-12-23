@@ -1374,3 +1374,26 @@ func TestZshRejectedWords(t *testing.T) {
 		expectRule(t, c, "bash", "")
 	}
 }
+
+// Phase 4 fuzz gate: su and runuser hand their -c string to a shell, and
+// runuser -u runs a command as sudo does.
+func TestSuCommands(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"su -c 'git push'", "su root -c 'git push'", "su - root -c 'git push origin'", "su -lc 'git push' root",
+			"su -c'git push'", "su --command='git push'", "su --command 'git push' root", "su --com 'git push'",
+			"su --session-command='git push'", "su -s /bin/zsh -c 'git push' root", "su root -- -c 'git push'",
+			"su $user -c 'git push'", `su -c "cd $dir && git push"`, `su -c"cd $dir; git push"`,
+			"sudo su -c 'git push'", "su -c 'su -c \"git push\"'",
+			"runuser -c 'git push'", "runuser -l bob -c 'git push'", "runuser -u bob -- git push", "runuser -u bob git push",
+		} {
+			expectRule(t, c, d, "push")
+		}
+		for _, c := range []string{
+			"su", "su -", "su root", "su -c 'git status'", "su -s /bin/sh -c ls root", "su -c", "su -g wheel root",
+			"runuser -u bob -- git status", "runuser -u bob ls push", "echo su -c 'git push'",
+		} {
+			expectRule(t, c, d, "")
+		}
+	}
+}
