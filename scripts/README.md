@@ -26,6 +26,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   Claude and Codex manage their own login renewal.
   The active-account flag and Codex email used for Amp routing are derived at read time and kept out of the snapshot.
   See [OpenCode Go usage](../pi/README.md#opencode-go-usage) to enable its 5-hour, weekly, and monthly quotas.
+- `ai-sessions` - search every agent CLI's local sessions and print the command that resumes each one ([details](#ai-sessions---search-every-clis-sessions)).
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
 - `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
 - `ai-commit` (`commit` alias, lazygit Ctrl+A) - commit staged changes in the current repository and any child repositories with Conventional Commit messages written by a cheap model through Pi (`AI_COMMIT_MODEL`, default `opencode-go/deepseek-v4.1-flash`); it never stages or pushes, and it does not call the model when nothing is staged.
@@ -56,6 +57,35 @@ If Kimi is used again, restore and update its integration in these places:
 Use `git log -p -G 'kimi' -- <path>` to find the removed implementation for a particular file.
 Confirm the current Kimi CLI and API contracts before restoring it, then update the workflow documentation and tests.
 At minimum, verify `ai-usage --json` and `bun test tests/agent-workflow.test.ts tests/ai-account.test.ts`.
+
+## ai-sessions - search every CLI's sessions
+
+Answers "which session did I discuss X in?" across Claude Code, Codex, Pi, agy and Amp.
+
+```sh
+ai-sessions search "stall numbers"               # newest first, with the resume command
+ai-sessions search 'push.?guard' --regex --tool codex --account work --since 14
+ai-sessions search invoice --json --limit 5      # for other tools
+ai-sessions open claude <session-id>             # print the resume command and folder
+ai-sessions open claude <session-id> --hc        # and start it in a new hc terminal there
+```
+
+Only the text of user and assistant messages is searched, not tool output or thinking.
+Matching ignores case.
+Sessions stay where each CLI keeps them and are only read; credential files are never opened.
+
+A private index under `${XDG_CACHE_HOME:-~/.cache}/ai-sessions/` holds a copy of that text.
+It is updated from file modification times on every run, so the first run takes a while and later ones do not.
+Delete the folder to rebuild it.
+
+Limits:
+
+- Amp: only threads saved under `~/.local/share/amp/threads` are searched.
+  Newer threads live on Amp's server; use `amp threads search` for those.
+- agy: only conversations that have a transcript under `~/.gemini/antigravity-cli/brain` are searched.
+- Account: Personal and Work share one history, so the account comes from the per-session files each login folder keeps.
+  A session is listed as `default` when there are none, including old sessions whose files were cleaned up before the first index.
+- Codex sessions moved to `~/.codex/archived_sessions` are not searched.
 
 ## ai-account - Claude and Codex login profiles
 

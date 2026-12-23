@@ -190,7 +190,7 @@ Caveats: CodeBrief's author ranks their own app first, and [Cloudroom's blog](ht
 | 6 | Tasks that outlive chats, todos that block merges | Traycer, Cloudroom, Diri, Conductor | Medium to high | Brief contract and merge gate |
 | 7 | Automatic PR review | Orca, Paseo | Medium | Reviewer worker on every branch |
 | 8 | Diff-line comments back to the agent | super.engineering | Medium | Plannotator |
-| 9 | Search across every CLI's sessions | Orca, Codealong | Medium | `ai-sessions` (decision 21) |
+| 9 | Search across every CLI's sessions | Orca, Codealong | Medium | [`ai-sessions`](../scripts/README.md#ai-sessions---search-every-clis-sessions) (decision 21) |
 | 10 | Remote machines in one sidebar | Herdr, Diri, MonoCode, Zeron | Low | Already in Herdr |
 
 Linux-ready apps: T3 Code (dropped, decision 9), Paseo, Cloudroom, super.engineering, Herdr.

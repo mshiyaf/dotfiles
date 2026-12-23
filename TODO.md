@@ -72,4 +72,4 @@ Research it builds on: [Agentic development setup: Herdr, Claude, and Pi](https:
   Toggle on `Ctrl+Shift+B`, pause polling while hidden. Look approved 2026-12-05; mock-up in the [Agentic setup map](https://claude.ai/artifact/4PJAFWL26uEwyBqihKfuY6), spec in the plan doc.
   Built 2026-12-06 (`space-board`, `worker-strip` and `pane-header` mods), in daily use.
 - [x] Read live sessions from `hc` in the Noctalia agents plugin (`noctalia/.config/noctalia/local-plugins/agents/usage.py`).
-- [ ] Cross-CLI session search `ai-sessions` (plan decision 21): search Claude, Codex, Amp, Pi and agy sessions across every login folder and print the resume command.
+- [x] Cross-CLI session search `ai-sessions` (plan decision 21): search Claude, Codex, Amp, Pi and agy sessions across every login folder and print the resume command.

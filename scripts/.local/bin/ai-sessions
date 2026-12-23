@@ -1,0 +1,634 @@
+#!/usr/bin/env bun
+
+import { Database } from "bun:sqlite";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+import { fileURLToPath } from "node:url";
+
+const tools = ["claude", "codex", "pi", "agy", "amp"] as const;
+type Tool = (typeof tools)[number];
+
+type Parsed = { id: string; cwd: string | null; messages: { role: string; text: string }[]; last: number };
+type Source = { tool: Tool; file: string; real: string; sub: boolean; id?: string; account: string | null };
+type FileRow = { path: string; tool: Tool; id: string; sub: number; cwd: string | null; first: string; last: number };
+type Session = { tool: Tool; id: string; account: string; cwd: string | null; first: string; last: number; matched: string };
+
+const home = os.homedir();
+const launchHome = path.join(home, ".local", "share", "ai-launch");
+const cacheHome = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cache"), "ai-sessions");
+const agyHome = path.join(home, ".gemini", "antigravity-cli");
+// Bump when parsing or the tables change, so old caches are rebuilt.
+const schemaVersion = 1;
+const separator = "\u0001";
+const defaultLimit = 20;
+const validId = /^[A-Za-z0-9][A-Za-z0-9._-]*$/;
+// Applied to file names only: project folders may well be called "auth-service".
+const forbiddenName = /auth|credential|secret|token|\.key$/i;
+// Text Codex adds itself under the user role. Other tags, such as <hc>, are real requests.
+const codexInjected = /^\s*(<\/?(environment_context|user_instructions|recommended_plugins|codex_internal_context|external_codex_apps_open_page|skill|turn_aborted|user_action|image)\b|# AGENTS\.md instructions)/;
+
+function usage(exitCode: number): never {
+  const text = `Usage:
+  ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|default>]
+                     [--since <days>] [--limit <n>] [--json]
+  ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--hc]
+
+search matches user and assistant text, newest session first (${defaultLimit} by default).
+The query is a case-insensitive substring, or a case-insensitive regular expression with --regex.
+open prints the resume command; --hc also starts it in a new hc terminal in the session's folder.
+
+Limits:
+  amp  only threads saved under ~/.local/share/amp/threads; newer Amp threads live on the server
+       and are not searchable here (use: amp threads search).
+  agy  only conversations that have a transcript under ~/.gemini/antigravity-cli/brain.
+  Personal and Work share histories, so the account comes from the per-session files each login
+  folder keeps; a session without one is listed as default.`;
+  (exitCode ? console.error : console.log)(text);
+  process.exit(exitCode);
+}
+
+const isRecord = (value: unknown): value is Record<string, any> =>
+  value !== null && typeof value === "object" && !Array.isArray(value);
+
+function listDirectory(directory: string): fs.Dirent[] {
+  try {
+    return fs.readdirSync(directory, { withFileTypes: true });
+  } catch {
+    return [];
+  }
+}
+
+function realPath(file: string): string | null {
+  try {
+    return fs.realpathSync(file);
+  } catch {
+    return null;
+  }
+}
+
+// Regular files under root that look like transcripts. Links are followed, each real path once.
+function* walk(root: string, wanted: (name: string) => boolean, seen: Set<string>, depth = 8): Generator<[string, string]> {
+  const realRoot = realPath(root);
+  if (!realRoot || seen.has(realRoot)) return;
+  seen.add(realRoot);
+  for (const entry of listDirectory(root)) {
+    const file = path.join(root, entry.name);
+    const real = entry.isSymbolicLink() ? realPath(file) : path.join(realRoot, entry.name);
+    if (!real) continue;
+    let stat: fs.Stats | fs.Dirent = entry;
+    if (entry.isSymbolicLink()) {
+      try {
+        stat = fs.statSync(real);
+      } catch {
+        continue;
+      }
+    }
+    if (stat.isDirectory()) {
+      if (depth > 0) yield* walk(file, wanted, seen, depth - 1);
+    } else if (stat.isFile() && !seen.has(real)) {
+      const names = [entry.name, path.basename(real)];
+      if (names.some((name) => forbiddenName.test(name)) || !names.every(wanted)) continue;
+      seen.add(real);
+      yield [file, real];
+    }
+  }
+}
+
+// The login folders ai-launch keeps, e.g. claude-work -> ["Work", path].
+function accountFolders(tool: "claude" | "codex"): [string, string][] {
+  return listDirectory(launchHome)
+    .filter((entry) => entry.name.startsWith(`${tool}-`) && entry.isDirectory())
+    .map((entry) => {
+      const name = entry.name.slice(tool.length + 1);
+      return [name[0]!.toUpperCase() + name.slice(1), path.join(launchHome, entry.name)];
+    });
+}
+
+function discover(): Source[] {
+  const sources: Source[] = [];
+  const seen = new Set<string>();
+  const jsonl = (name: string) => name.endsWith(".jsonl");
+
+  // The default folder goes first, so shared (linked) histories are not credited to one login.
+  const claudeRoots: [string | null, string][] = [
+    [null, path.join(home, ".claude", "projects")],
+    ...accountFolders("claude").map(([name, folder]): [string, string] => [name, path.join(folder, "projects")]),
+  ];
+  for (const [account, root] of claudeRoots) {
+    for (const [file, real] of walk(root, jsonl, seen)) {
+      // <project>/<id>.jsonl is a session; anything deeper (subagents) belongs to <project>/<id>/.
+      const parts = path.relative(root, file).split(path.sep);
+      const sub = parts.length > 2;
+      const id = sub ? parts[1]! : path.basename(file, ".jsonl");
+      sources.push({ tool: "claude", file, real, sub, id, account });
+    }
+  }
+
+  const codexRoots: [string | null, string][] = [
+    [null, path.join(home, ".codex", "sessions")],
+    ...accountFolders("codex").map(([name, folder]): [string, string] => [name, path.join(folder, "sessions")]),
+  ];
+  for (const [account, root] of codexRoots) {
+    for (const [file, real] of walk(root, (name) => jsonl(name) || name.endsWith(".jsonl.zst"), seen)) {
+      sources.push({ tool: "codex", file, real, sub: false, account });
+    }
+  }
+
+  for (const [file, real] of walk(path.join(home, ".pi", "agent", "sessions"), jsonl, seen)) {
+    sources.push({ tool: "pi", file, real, sub: false, account: null });
+  }
+
+  const ampThreads = path.join(home, ".local", "share", "amp", "threads");
+  for (const [file, real] of walk(ampThreads, (name) => /^T-.*\.json$/.test(name), seen, 0)) {
+    sources.push({ tool: "amp", file, real, sub: false, account: null });
+  }
+
+  // brain/ also holds scratch files and uploads, so only the transcript itself is looked at.
+  const brain = path.join(agyHome, "brain");
+  for (const entry of listDirectory(brain)) {
+    const logs = path.join(brain, entry.name, ".system_generated", "logs");
+    for (const name of ["transcript_full.jsonl", "transcript.jsonl"]) {
+      const file = path.join(logs, name);
+      const real = realPath(file);
+      if (!real || path.basename(real) !== name || seen.has(real)) continue;
+      seen.add(real);
+      sources.push({ tool: "agy", file, real, sub: false, id: entry.name, account: null });
+      break;
+    }
+  }
+  return sources;
+}
+
+function textBlocks(content: unknown, types: string[]): string[] {
+  if (typeof content === "string") return [content];
+  if (!Array.isArray(content)) return [];
+  return content.flatMap((block) =>
+    isRecord(block) && types.includes(block.type) && typeof block.text === "string" ? [block.text] : []);
+}
+
+const timestamp = (value: unknown) => {
+  const time = typeof value === "number" ? value : typeof value === "string" ? Date.parse(value) : NaN;
+  return Number.isFinite(time) ? time : 0;
+};
+
+const folder = (value: unknown) => (typeof value === "string" && path.isAbsolute(value) ? value : null);
+
+function uriFolder(value: unknown): string | null {
+  try {
+    return typeof value === "string" ? fileURLToPath(value) : null;
+  } catch {
+    return null;
+  }
+}
+
+function* records(text: string, wanted?: (line: string) => boolean): Generator<Record<string, any>> {
+  let start = 0;
+  while (start < text.length) {
+    let end = text.indexOf("\n", start);
+    if (end === -1) end = text.length;
+    const line = text.slice(start, end);
+    start = end + 1;
+    if (!line || (wanted && !wanted(line))) continue;
+    try {
+      const value = JSON.parse(line);
+      if (isRecord(value)) yield value;
+    } catch {
+      // Half-written or damaged lines are skipped.
+    }
+  }
+}
+
+// What the user typed, without the wrappers Claude Code stores around commands and reminders.
+function claudeUserText(text: string): string {
+  const stripped = text.replace(/<system-reminder>[\s\S]*?<\/system-reminder>/g, "").trim();
+  if (stripped.startsWith("<local-command-") || stripped.startsWith("Caveat:")) return "";
+  const command = /<command-name>([\s\S]*?)<\/command-name>/.exec(stripped);
+  if (!command) return stripped;
+  const args = /<command-args>([\s\S]*?)<\/command-args>/.exec(stripped);
+  return `${command[1]} ${args?.[1] ?? ""}`.trim();
+}
+
+const parsers: Record<Tool, (text: string, source: Source) => Parsed> = {
+  claude(text, source) {
+    const parsed: Parsed = { id: source.id!, cwd: null, messages: [], last: 0 };
+    // A session can change folders; --resume only finds it from the one it was started in,
+    // which is the one the project folder is named after.
+    const project = path.basename(path.dirname(source.file));
+    let launched = false;
+    const relevant = (line: string) => line.includes('"type":"user"') || line.includes('"type":"assistant"');
+    for (const record of records(text, relevant)) {
+      if (record.type !== "user" && record.type !== "assistant") continue;
+      const cwd = folder(record.cwd);
+      if (cwd && !launched) {
+        launched = cwd.replace(/[^A-Za-z0-9]/g, "-") === project;
+        if (launched || !parsed.cwd) parsed.cwd = cwd;
+      }
+      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      if (record.isMeta) continue;
+      for (const block of textBlocks(record.message?.content, ["text"])) {
+        const value = record.type === "user" ? claudeUserText(block) : block;
+        if (value) parsed.messages.push({ role: record.type, text: value });
+      }
+    }
+    return parsed;
+  },
+
+  codex(text, source) {
+    const named = /([0-9a-f]{8}-[0-9a-f-]{27})\.jsonl/.exec(path.basename(source.file))?.[1];
+    const parsed: Parsed = { id: named ?? "", cwd: null, messages: [], last: 0 };
+    let described = false;
+    const relevant = (line: string) => line.includes('"session_meta"') || line.includes('"message"');
+    for (const record of records(text, relevant)) {
+      const payload = isRecord(record.payload) ? record.payload : record;
+      // Forks copy their parent's metadata further down; the first one is this session's own.
+      if (record.type === "session_meta" && !described) {
+        described = true;
+        if (typeof payload.id === "string") parsed.id = payload.id;
+        parsed.cwd = folder(payload.cwd);
+      }
+      if (payload.type !== "message" || (payload.role !== "user" && payload.role !== "assistant")) continue;
+      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      for (const block of textBlocks(payload.content, ["input_text", "output_text", "text"])) {
+        if (payload.role === "user" && codexInjected.test(block)) continue;
+        if (block) parsed.messages.push({ role: payload.role, text: block });
+      }
+    }
+    return parsed;
+  },
+
+  pi(text) {
+    const parsed: Parsed = { id: "", cwd: null, messages: [], last: 0 };
+    for (const record of records(text)) {
+      if (record.type === "session") {
+        if (typeof record.id === "string") parsed.id = record.id;
+        parsed.cwd = folder(record.cwd);
+      }
+      const role = record.message?.role;
+      if (record.type !== "message" || (role !== "user" && role !== "assistant")) continue;
+      parsed.last = Math.max(parsed.last, timestamp(record.timestamp));
+      for (const block of textBlocks(record.message.content, ["text"])) {
+        if (block) parsed.messages.push({ role, text: block });
+      }
+    }
+    return parsed;
+  },
+
+  amp(text) {
+    const thread = JSON.parse(text);
+    const parsed: Parsed = {
+      id: typeof thread?.id === "string" ? thread.id : "",
+      cwd: uriFolder(thread?.env?.initial?.trees?.[0]?.uri),
+      messages: [],
+      last: timestamp(thread?.created),
+    };
+    for (const message of Array.isArray(thread?.messages) ? thread.messages : []) {
+      if (message?.role !== "user" && message?.role !== "assistant") continue;
+      parsed.last = Math.max(parsed.last, timestamp(message.meta?.sentAt), timestamp(message.usage?.timestamp));
+      for (const block of textBlocks(message.content, ["text"])) {
+        if (block) parsed.messages.push({ role: message.role, text: block });
+      }
+    }
+    return parsed;
+  },
+
+  agy(text, source) {
+    const parsed: Parsed = { id: source.id!, cwd: null, messages: [], last: 0 };
+    for (const record of records(text)) {
+      parsed.last = Math.max(parsed.last, timestamp(record.created_at));
+      if (typeof record.content !== "string") continue;
+      if (record.type === "USER_INPUT") {
+        const request = /<USER_REQUEST>([\s\S]*?)<\/USER_REQUEST>/.exec(record.content);
+        const value = (request?.[1] ?? record.content).trim();
+        if (value) parsed.messages.push({ role: "user", text: value });
+      } else if (record.type === "PLANNER_RESPONSE" && record.content) {
+        parsed.messages.push({ role: "assistant", text: record.content });
+      }
+    }
+    return parsed;
+  },
+};
+
+// Which login used each session, going by the per-session entries its folder keeps.
+function accountMarkers(): Map<string, string> {
+  const found = new Map<string, { account: string; time: number }>();
+  const places = {
+    claude: ["session-env", "file-history"],
+    codex: ["thread-writer-locks", "tui-thread-reference-capabilities", "shell_snapshots"],
+  } as const;
+  for (const tool of ["claude", "codex"] as const) {
+    for (const [account, home_] of accountFolders(tool)) {
+      for (const place of places[tool]) {
+        for (const entry of listDirectory(path.join(home_, place))) {
+          const key = `${tool}:${entry.name.split(".")[0]}`;
+          let time = 0;
+          try {
+            time = fs.lstatSync(path.join(home_, place, entry.name)).mtimeMs;
+          } catch {}
+          if (time >= (found.get(key)?.time ?? 0)) found.set(key, { account, time });
+        }
+      }
+    }
+  }
+  return new Map([...found].map(([key, value]) => [key, value.account]));
+}
+
+function openCache(): Database {
+  process.umask(0o077);
+  fs.mkdirSync(cacheHome, { recursive: true, mode: 0o700 });
+  fs.chmodSync(cacheHome, 0o700);
+  const file = path.join(cacheHome, "index.sqlite");
+  const db = new Database(file, { create: true });
+  fs.chmodSync(file, 0o600);
+  db.run("PRAGMA busy_timeout = 120000");
+  db.run("PRAGMA journal_mode = WAL");
+  db.transaction(() => {
+    const { user_version } = db.query("PRAGMA user_version").get() as { user_version: number };
+    if (user_version === schemaVersion) return;
+    db.run("DROP TABLE IF EXISTS files");
+    db.run("DROP TABLE IF EXISTS accounts");
+    db.run(`CREATE TABLE files (path TEXT PRIMARY KEY, tool TEXT, id TEXT, sub INTEGER, mtime REAL, size INTEGER,
+      cwd TEXT, first TEXT, last INTEGER, account TEXT, body TEXT, lower TEXT)`);
+    db.run("CREATE TABLE accounts (key TEXT PRIMARY KEY, account TEXT)");
+    db.run(`PRAGMA user_version = ${schemaVersion}`);
+  }).immediate();
+  return db;
+}
+
+// Re-read only the transcripts whose size or modification time changed.
+function refresh(db: Database) {
+  const sources = discover();
+  db.transaction(() => {
+    const cached = new Map(
+      (db.query("SELECT path, mtime, size FROM files").all() as { path: string; mtime: number; size: number }[])
+        .map((row) => [row.path, row]),
+    );
+    const insert = db.query("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+    for (const source of sources) {
+      let stat: fs.Stats;
+      try {
+        stat = fs.statSync(source.real);
+      } catch {
+        continue;
+      }
+      const old = cached.get(source.real);
+      cached.delete(source.real);
+      if (old && old.mtime === stat.mtimeMs && old.size === stat.size) continue;
+      let parsed: Parsed;
+      try {
+        const raw = fs.readFileSync(source.real);
+        const text = (source.real.endsWith(".zst") ? Bun.zstdDecompressSync(raw) : raw).toString("utf8");
+        parsed = parsers[source.tool](text, source);
+      } catch {
+        continue;
+      }
+      // The id ends up on a command line, so anything unusual is left out.
+      if (!validId.test(parsed.id)) parsed.messages = [];
+      const body = parsed.messages.map((message) => message.text.replaceAll(separator, " ")).join(separator);
+      // Without the tags that only say where the message came from.
+      const first = (parsed.messages.find((message) => message.role === "user")?.text ?? "")
+        .replace(/^(\s*<(pasted_content|hc)\b[^<>]*>)+/, "");
+      insert.run(source.real, source.tool, parsed.id, source.sub ? 1 : 0, stat.mtimeMs, stat.size, parsed.cwd,
+        oneLine(first, 160), parsed.last || Math.round(stat.mtimeMs), source.account, body, body.toLowerCase());
+    }
+    const remove = db.query("DELETE FROM files WHERE path = ?");
+    for (const file of cached.keys()) remove.run(file);
+    // Kept after the CLI cleans up its own per-session entries.
+    const remember = db.query("INSERT OR REPLACE INTO accounts VALUES (?, ?)");
+    for (const [key, account] of accountMarkers()) remember.run(key, account);
+  }).immediate();
+}
+
+// agy keeps the folder of each conversation in its summary database, not in the transcript.
+function agyFolders(): Map<string, string> {
+  const folders = new Map<string, string>();
+  const file = path.join(agyHome, "conversation_summaries.db");
+  if (!fs.existsSync(file)) return folders;
+  try {
+    const db = new Database(file, { readonly: true });
+    try {
+      const rows = db.query("SELECT conversation_id, workspace_uris FROM conversation_summaries").all() as
+        { conversation_id: string; workspace_uris: string }[];
+      for (const row of rows) {
+        try {
+          const cwd = uriFolder(JSON.parse(row.workspace_uris)[0]);
+          if (cwd) folders.set(row.conversation_id, cwd);
+        } catch {}
+      }
+    } finally {
+      db.close();
+    }
+  } catch {
+    // Sessions are still searchable without their folder.
+  }
+  return folders;
+}
+
+// All sessions, or those for which some file is in `matches`.
+function sessions(db: Database, matches: Set<string> | null): Session[] {
+  const rows = db.query("SELECT path, tool, id, sub, cwd, first, last, account FROM files WHERE body != '' ORDER BY sub, path")
+    .all() as (FileRow & { account: string | null })[];
+  const markers = new Map(
+    (db.query("SELECT key, account FROM accounts").all() as { key: string; account: string }[])
+      .map((row) => [row.key, row.account]),
+  );
+  const agy = agyFolders();
+  const found = new Map<string, Session>();
+  for (const row of rows) {
+    const key = `${row.tool}:${row.id}`;
+    let session = found.get(key);
+    if (!session) {
+      session = {
+        tool: row.tool, id: row.id, account: row.account ?? markers.get(key) ?? "default",
+        cwd: row.tool === "agy" ? agy.get(row.id) ?? null : row.cwd, first: row.first, last: row.last, matched: "",
+      };
+      found.set(key, session);
+    }
+    session.last = Math.max(session.last, row.last);
+    session.cwd ??= row.cwd;
+    session.first ||= row.first;
+    if (!session.matched && (!matches || matches.has(row.path))) session.matched = row.path;
+  }
+  return [...found.values()].filter((session) => session.matched).sort((a, b) => b.last - a.last);
+}
+
+function matcher(query: string, regex: boolean): RegExp {
+  const source = regex ? query : query.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
+  try {
+    return new RegExp(source, "iu");
+  } catch {
+    // Some patterns are only valid without the unicode flag.
+    try {
+      return new RegExp(source, "i");
+    } catch (error) {
+      throw new Error(`Invalid regular expression: ${(error as Error).message}`);
+    }
+  }
+}
+
+function matchingFiles(db: Database, query: string, pattern: RegExp, regex: boolean): Set<string> {
+  if (!regex) {
+    const rows = db.query("SELECT path FROM files WHERE instr(lower, ?) > 0").all(query.toLowerCase()) as { path: string }[];
+    return new Set(rows.map((row) => row.path));
+  }
+  const matches = new Set<string>();
+  for (const row of db.query("SELECT path, body FROM files").iterate() as Iterable<{ path: string; body: string }>) {
+    if (row.body.split(separator).some((message) => pattern.test(message))) matches.add(row.path);
+  }
+  return matches;
+}
+
+// Terminal escape sequences in a transcript must not reach the terminal.
+function oneLine(text: string, length: number): string {
+  const flat = text.slice(0, length * 4).replace(/[\s\p{Cc}\p{Cf}]+/gu, " ").trim();
+  return flat.length > length ? `${flat.slice(0, length - 3)}...` : flat;
+}
+
+function snippet(db: Database, file: string, pattern: RegExp): string {
+  const { body } = db.query("SELECT body FROM files WHERE path = ?").get(file) as { body: string };
+  for (const message of body.split(separator)) {
+    const match = pattern.exec(message);
+    if (!match) continue;
+    const start = Math.max(0, match.index - 60);
+    return `${start ? "..." : ""}${oneLine(message.slice(start, match.index + 400), 160)}`;
+  }
+  return "";
+}
+
+function resumeCommand(tool: Tool, id: string): string[] {
+  return {
+    claude: ["claude", "--resume", id],
+    codex: ["codex", "resume", id],
+    pi: ["pi", "--session", id],
+    agy: ["agy", "--conversation", id],
+    amp: ["amp", "threads", "continue", id],
+  }[tool];
+}
+
+const quote = (word: string) => (/^[A-Za-z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
+
+function shellResume(session: Session): string {
+  const command = resumeCommand(session.tool, session.id).map(quote).join(" ");
+  return session.cwd ? `cd ${quote(session.cwd)} && ${command}` : command;
+}
+
+function when(time: number): string {
+  const date = new Date(time);
+  const pad = (value: number) => String(value).padStart(2, "0");
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())} ${pad(date.getHours())}:${pad(date.getMinutes())}`;
+}
+
+function toolNamed(value: string | undefined): Tool {
+  if (!tools.includes(value as Tool)) throw new Error(`Unknown tool "${value}". Use one of: ${tools.join(", ")}.`);
+  return value as Tool;
+}
+
+function positiveNumber(flag: string, value: string): number {
+  const number = Number(value);
+  if (!(number > 0)) throw new Error(`${flag} needs a positive number.`);
+  return number;
+}
+
+function parseArguments(args: string[]) {
+  const positional: string[] = [];
+  const flags = new Set<string>();
+  const values = new Map<string, string>();
+  for (let index = 0; index < args.length; index++) {
+    const argument = args[index]!;
+    if (argument === "--") {
+      positional.push(...args.slice(index + 1));
+      break;
+    }
+    if (argument === "--help" || argument === "-h") usage(0);
+    if (["--regex", "--json", "--hc"].includes(argument)) flags.add(argument);
+    else if (["--tool", "--account", "--since", "--limit"].includes(argument)) {
+      const value = args[++index];
+      if (value === undefined) throw new Error(`${argument} needs a value.`);
+      values.set(argument, value);
+    } else if (argument.startsWith("-") && argument.length > 1) throw new Error(`Unknown option ${argument}.`);
+    else positional.push(argument);
+  }
+  return { positional, flags, values };
+}
+
+function search(query: string, flags: Set<string>, values: Map<string, string>) {
+  const tool = values.has("--tool") ? toolNamed(values.get("--tool")) : null;
+  const account = values.get("--account")?.toLowerCase();
+  const since = values.has("--since") ? Date.now() - positiveNumber("--since", values.get("--since")!) * 86_400_000 : 0;
+  const limit = values.has("--limit") ? Math.ceil(positiveNumber("--limit", values.get("--limit")!)) : defaultLimit;
+  const regex = flags.has("--regex");
+  const pattern = matcher(query, regex);
+
+  const db = openCache();
+  refresh(db);
+  const results = sessions(db, matchingFiles(db, query, pattern, regex))
+    .filter((session) => (!tool || session.tool === tool) && session.last >= since &&
+      (!account || session.account.toLowerCase() === account))
+    .slice(0, limit)
+    .map((session) => ({ session, snippet: snippet(db, session.matched, pattern) }));
+
+  if (flags.has("--json")) {
+    console.log(JSON.stringify(results.map(({ session, snippet }) => ({
+      tool: session.tool,
+      account: session.account,
+      lastActivity: new Date(session.last).toISOString(),
+      cwd: session.cwd,
+      sessionId: session.id,
+      firstMessage: session.first,
+      snippet,
+      resume: resumeCommand(session.tool, session.id),
+      resumeShell: shellResume(session),
+    })), null, 2));
+    return;
+  }
+  if (!results.length) console.log("No matching sessions.");
+  for (const { session, snippet } of results) {
+    const cwd = session.cwd?.startsWith(`${home}/`) ? `~${session.cwd.slice(home.length)}` : session.cwd ?? "(unknown folder)";
+    console.log(`${session.tool}  ${session.account}  ${when(session.last)}  ${oneLine(cwd, 200)}  ${session.id}
+  first:  ${session.first}
+  match:  ${snippet}
+  resume: ${shellResume(session)}
+`);
+  }
+}
+
+function open(tool: Tool, id: string, inHc: boolean) {
+  const db = openCache();
+  refresh(db);
+  const session = sessions(db, null).find((entry) => entry.tool === tool && entry.id === id);
+  if (!session) throw new Error(`No ${tool} session with id ${id}.`);
+  console.log(`folder: ${session.cwd ?? "(unknown)"}\nresume: ${shellResume(session)}`);
+  if (!inHc) return;
+  if (!session.cwd || !fs.existsSync(session.cwd)) throw new Error("The session's folder is unknown or gone, so it was not started.");
+  if (!Bun.which("hc")) throw new Error("hc was not found.");
+  const result = Bun.spawnSync(
+    ["hc", "run", "--bg", "--keep", "--cwd", session.cwd, "--", ...resumeCommand(tool, id)],
+    { stdin: "inherit", stdout: "inherit", stderr: "inherit" },
+  );
+  process.exit(result.exitCode ?? 1);
+}
+
+function main() {
+  const [command, ...rest] = process.argv.slice(2);
+  if (command === "--help" || command === "-h" || command === "help") usage(0);
+  if (command === "search") {
+    const { positional, flags, values } = parseArguments(rest);
+    if (positional.length !== 1 || !positional[0] || flags.has("--hc")) usage(1);
+    search(positional[0], flags, values);
+    return;
+  }
+  if (command === "open") {
+    const { positional, flags, values } = parseArguments(rest);
+    if (positional.length !== 2 || values.size || flags.has("--regex") || flags.has("--json")) usage(1);
+    open(toolNamed(positional[0]), positional[1]!, flags.has("--hc"));
+    return;
+  }
+  usage(1);
+}
+
+try {
+  main();
+} catch (error) {
+  console.error(`ai-sessions: ${error instanceof Error ? error.message : error}`);
+  process.exit(1);
+}

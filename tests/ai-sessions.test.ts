@@ -1,0 +1,307 @@
+import { Database } from "bun:sqlite";
+import { afterEach, describe, expect, test } from "bun:test";
+import fs from "node:fs";
+import os from "node:os";
+import path from "node:path";
+
+const script = path.resolve(import.meta.dir, "../scripts/.local/bin/ai-sessions");
+const temporaryDirectories: string[] = [];
+
+afterEach(() => {
+  for (const directory of temporaryDirectories.splice(0)) fs.rmSync(directory, { recursive: true, force: true });
+});
+
+const at = (day: number) => `2026-01-${String(day).padStart(2, "0")}T10:00:00.000Z`;
+const lines = (...records: unknown[]) => records.map((r) => (typeof r === "string" ? r : JSON.stringify(r))).join("\n") + "\n";
+
+function write(file: string, contents: string | Uint8Array) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.writeFileSync(file, contents);
+}
+
+function link(target: string, file: string) {
+  fs.mkdirSync(path.dirname(file), { recursive: true });
+  fs.symlinkSync(target, file);
+}
+
+const claudeMessage = (type: "user" | "assistant", content: unknown, day: number, cwd: string, extra = {}) =>
+  ({ type, cwd, timestamp: at(day), message: { role: type, content }, ...extra });
+
+function codexRollout(id: string, cwd: string, day: number, user: string, reply: string) {
+  const message = (role: string, type: string, text: string) =>
+    ({ type: "response_item", timestamp: at(day), payload: { type: "message", role, content: [{ type, text }] } });
+  return lines(
+    { type: "session_meta", timestamp: at(day), payload: { id, cwd } },
+    message("user", "input_text", "<environment_context>injected-context-marker</environment_context>"),
+    message("user", "input_text", "# AGENTS.md instructions for /x\ninjected-context-marker"),
+    message("user", "input_text", user),
+    message("assistant", "output_text", reply),
+  );
+}
+
+const ids = {
+  claude: "11111111-1111-1111-1111-111111111111",
+  claudeWork: "22222222-2222-2222-2222-222222222222",
+  codex: "019aaaaa-0000-7000-8000-000000000001",
+  codexZst: "019aaaaa-0000-7000-8000-000000000002",
+  pi: "019bbbbb-0000-7000-8000-000000000003",
+  agy: "33333333-3333-3333-3333-333333333333",
+  amp: "T-019ccccc-0000-7000-8000-000000000004",
+};
+
+function workspace() {
+  const root = fs.mkdtempSync(path.join(os.tmpdir(), "ai-sessions-test-"));
+  temporaryDirectories.push(root);
+  const home = path.join(root, "home");
+  const work = path.join(root, "work dir");
+  fs.mkdirSync(work, { recursive: true });
+  const launch = path.join(home, ".local/share/ai-launch");
+
+  const claudeProject = path.join(home, ".claude/projects", work.replace(/[^A-Za-z0-9]/g, "-"));
+  const claudeFile = path.join(claudeProject, `${ids.claude}.jsonl`);
+  write(claudeFile, lines(
+    claudeMessage("user", "<local-command-stdout>noise</local-command-stdout>", 1, work),
+    claudeMessage("user", "meta-only-marker", 1, work, { isMeta: true }),
+    claudeMessage("user", "Plan the Zebra migration", 2, work),
+    "{ this line is not json \"type\":\"user\"",
+    claudeMessage("assistant", [{ type: "text", text: "The zebra plan has ünïcode STRIPES \u001b[31mred" }], 3, path.join(work, "sub")),
+    claudeMessage("user", [{ type: "tool_result", content: "tool-output-marker" }], 3, work),
+  ));
+  write(path.join(claudeProject, ids.claude, "subagents", "agent-a1.jsonl"),
+    lines(claudeMessage("assistant", [{ type: "text", text: "subagent-only-marker" }], 4, "/elsewhere")));
+  write(path.join(claudeProject, `${ids.claudeWork}.jsonl`),
+    lines(claudeMessage("user", "zebra question from the office", 5, work)));
+  // The login folders share the default history through links, as ai-launch sets them up.
+  for (const account of ["personal", "work"]) link(path.join(home, ".claude/projects"), path.join(launch, `claude-${account}`, "projects"));
+  fs.mkdirSync(path.join(launch, "claude-work", "session-env", ids.claudeWork), { recursive: true });
+
+  const codexDay = path.join(home, ".codex/sessions/2026/01/06");
+  write(path.join(codexDay, `rollout-2026-01-06T10-00-00-${ids.codex}.jsonl`),
+    codexRollout(ids.codex, work, 6, "Fix the okapi build", "okapi is fixed"));
+  write(path.join(codexDay, `rollout-2026-01-07T10-00-00-${ids.codexZst}.jsonl.zst`),
+    Bun.zstdCompressSync(Buffer.from(codexRollout(ids.codexZst, work, 7, "Review the okapi diff", "compressed-marker"))));
+  link(path.join(home, ".codex/sessions"), path.join(launch, "codex-personal", "sessions"));
+  write(path.join(launch, "codex-personal", "thread-writer-locks", `${ids.codex}.lock`), "");
+
+  write(path.join(home, ".pi/agent/sessions/--x--", `2026-01-08_${ids.pi}.jsonl`), lines(
+    { type: "session", id: ids.pi, cwd: work, timestamp: at(8) },
+    { type: "message", timestamp: at(8), message: { role: "user", content: [{ type: "text", text: "<pasted_content id=\"1\">Trace the quokka bug" }] } },
+    { type: "message", timestamp: at(8), message: { role: "assistant", content: [{ type: "thinking", thinking: "thinking-marker" }, { type: "text", text: "quokka traced" }] } },
+    { type: "message", timestamp: at(8), message: { role: "toolResult", content: [{ type: "text", text: "tool-output-marker" }] } },
+  ));
+
+  const agy = path.join(home, ".gemini/antigravity-cli");
+  write(path.join(agy, "brain", ids.agy, ".system_generated/logs/transcript.jsonl"), lines(
+    { type: "USER_INPUT", source: "USER_EXPLICIT", created_at: at(9), content: "<USER_REQUEST>\nDraw the narwhal flow\n</USER_REQUEST>\n<ADDITIONAL_METADATA>injected-context-marker</ADDITIONAL_METADATA>" },
+    { type: "PLANNER_RESPONSE", source: "MODEL", created_at: at(9), content: "narwhal drawn" },
+    { type: "VIEW_FILE", source: "MODEL", created_at: at(9), content: "tool-output-marker" },
+  ));
+  const summaries = new Database(path.join(agy, "conversation_summaries.db"), { create: true });
+  summaries.run("CREATE TABLE conversation_summaries (conversation_id TEXT, workspace_uris TEXT)");
+  summaries.query("INSERT INTO conversation_summaries VALUES (?, ?)").run(ids.agy, JSON.stringify([Bun.pathToFileURL(work).href]));
+  summaries.close();
+
+  write(path.join(home, ".local/share/amp/threads", `${ids.amp}.json`), JSON.stringify({
+    id: ids.amp, created: Date.parse(at(10)), env: { initial: { trees: [{ uri: Bun.pathToFileURL(work).href }] } },
+    messages: [
+      { role: "user", content: [{ type: "text", text: "Summarise the ibex notes" }], meta: { sentAt: Date.parse(at(10)) } },
+      { role: "assistant", content: [{ type: "text", text: "ibex summarised" }] },
+    ],
+  }));
+  write(path.join(home, ".local/share/amp/threads", "T-broken.json"), "{ not json");
+
+  return { root, home, work, launch, claudeProject, claudeFile, cache: path.join(root, "cache") };
+}
+
+type Workspace = ReturnType<typeof workspace>;
+
+function run(space: Workspace, args: string[], env: Record<string, string> = {}, preload?: string) {
+  const command = preload ? [process.execPath, "--preload", preload, script, ...args] : [script, ...args];
+  const result = Bun.spawnSync(command, {
+    env: { ...process.env, HOME: space.home, XDG_CACHE_HOME: space.cache, ...env },
+    stdout: "pipe", stderr: "pipe",
+  });
+  return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
+}
+
+function search(space: Workspace, query: string, ...flags: string[]) {
+  const result = run(space, ["search", query, "--json", ...flags]);
+  expect(result.err).toBe("");
+  expect(result.code).toBe(0);
+  return JSON.parse(result.out) as Record<string, any>[];
+}
+
+describe("ai-sessions search", () => {
+  test("finds every tool's sessions with folder, first message, snippet and resume command", () => {
+    const space = workspace();
+    const cases = [
+      ["zebra migration", "claude", ids.claude, "Plan the Zebra migration", ["claude", "--resume", ids.claude]],
+      ["okapi is FIXED", "codex", ids.codex, "Fix the okapi build", ["codex", "resume", ids.codex]],
+      ["compressed-marker", "codex", ids.codexZst, "Review the okapi diff", ["codex", "resume", ids.codexZst]],
+      ["quokka traced", "pi", ids.pi, "Trace the quokka bug", ["pi", "--session", ids.pi]],
+      ["narwhal drawn", "agy", ids.agy, "Draw the narwhal flow", ["agy", "--conversation", ids.agy]],
+      ["ibex summarised", "amp", ids.amp, "Summarise the ibex notes", ["amp", "threads", "continue", ids.amp]],
+    ] as const;
+    for (const [query, tool, id, first, resume] of cases) {
+      const results = search(space, query);
+      expect(results).toHaveLength(1);
+      expect(results[0]).toMatchObject({ tool, sessionId: id, cwd: space.work, firstMessage: first, resume: [...resume] });
+      expect(results[0]!.snippet.toLowerCase()).toContain(query.toLowerCase());
+      expect(results[0]!.resumeShell).toStartWith(`cd '${space.work}' && `);
+    }
+  });
+
+  test("ignores tool output, injected context and thinking", () => {
+    const space = workspace();
+    for (const marker of ["tool-output-marker", "injected-context-marker", "thinking-marker", "meta-only-marker"]) {
+      expect(search(space, marker)).toEqual([]);
+    }
+  });
+
+  test("lists linked histories once, newest first, with the account that used them", () => {
+    const space = workspace();
+    const results = search(space, "a", "--limit", "100");
+    expect(results.map((r) => r.sessionId)).toEqual(
+      [ids.amp, ids.agy, ids.pi, ids.codexZst, ids.codex, ids.claudeWork, ids.claude]);
+    const account = Object.fromEntries(results.map((r) => [r.sessionId, r.account]));
+    expect(account[ids.claudeWork]).toBe("Work");
+    expect(account[ids.codex]).toBe("Personal");
+    expect(account[ids.claude]).toBe("default");
+  });
+
+  test("remembers the account after the CLI removes its per-session entry", () => {
+    const space = workspace();
+    search(space, "office");
+    fs.rmSync(path.join(space.launch, "claude-work", "session-env"), { recursive: true });
+    expect(search(space, "office")[0]!.account).toBe("Work");
+  });
+
+  test("credits subagent text to the parent session", () => {
+    const space = workspace();
+    const results = search(space, "subagent-only-marker");
+    expect(results).toHaveLength(1);
+    expect(results[0]).toMatchObject({ sessionId: ids.claude, cwd: space.work, firstMessage: "Plan the Zebra migration" });
+  });
+
+  test("applies the tool, account, since and limit filters", () => {
+    const space = workspace();
+    const found = (...flags: string[]) => search(space, "zebra", ...flags).map((r) => r.sessionId);
+    expect(found()).toEqual([ids.claudeWork, ids.claude]);
+    expect(found("--limit", "1")).toEqual([ids.claudeWork]);
+    expect(found("--account", "work")).toEqual([ids.claudeWork]);
+    expect(found("--account", "Default")).toEqual([ids.claude]);
+    expect(found("--tool", "codex")).toEqual([]);
+    expect(found("--since", "1")).toEqual([]);
+    expect(found("--since", "100000")).toHaveLength(2);
+    expect(run(space, ["search", "x", "--tool", "vim"]).code).toBe(1);
+    expect(run(space, ["search", "x", "--limit", "no"]).code).toBe(1);
+  });
+
+  test("matches non-ASCII text without regard to case, and regular expressions on request", () => {
+    const space = workspace();
+    expect(search(space, "ÜNÏCODE stripes")).toHaveLength(1);
+    expect(search(space, "z.bra (plan|question)")).toEqual([]);
+    expect(search(space, "z.bra (plan|question)", "--regex")).toHaveLength(2);
+    expect(run(space, ["search", "(", "--regex"]).err).toContain("Invalid regular expression");
+  });
+
+  test("keeps terminal escapes out of the text output", () => {
+    const space = workspace();
+    const result = run(space, ["search", "stripes"]);
+    expect(result.out).toContain("STRIPES");
+    expect(result.out).not.toContain("\u001b");
+    expect(run(space, ["search", "no-such-thing"]).out).toBe("No matching sessions.\n");
+  });
+
+  test("rereads changed transcripts, drops removed ones and keeps the cache private", () => {
+    const space = workspace();
+    expect(search(space, "later-marker")).toEqual([]);
+    fs.appendFileSync(space.claudeFile, lines(claudeMessage("assistant", [{ type: "text", text: "later-marker" }], 11, space.work)));
+    expect(search(space, "later-marker")).toHaveLength(1);
+    fs.rmSync(space.claudeFile);
+    expect(search(space, "later-marker")).toEqual([]);
+    const directory = path.join(space.cache, "ai-sessions");
+    expect(fs.statSync(directory).mode & 0o777).toBe(0o700);
+    for (const file of fs.readdirSync(directory)) {
+      expect(fs.statSync(path.join(directory, file)).mode & 0o777).toBe(0o600);
+    }
+  });
+});
+
+describe("ai-sessions credential files", () => {
+  test("never opens a file named like a credential", () => {
+    const space = workspace();
+    const secret = lines(
+      { type: "session", id: "leak", cwd: space.work },
+      claudeMessage("user", "leaked-marker", 2, space.work),
+      { type: "message", message: { role: "user", content: "leaked-marker" } },
+    );
+    const forbidden = [
+      path.join(space.home, ".claude/.credentials.json"),
+      path.join(space.home, ".claude/projects/p/.credentials.jsonl"),
+      path.join(space.home, ".claude/projects/p/auth.jsonl"),
+      path.join(space.home, ".codex/auth.json"),
+      path.join(space.home, ".codex/sessions/api-token.jsonl"),
+      path.join(space.home, ".pi/agent/auth.json"),
+      path.join(space.home, ".pi/agent/sessions/credential.jsonl"),
+      path.join(space.home, ".pi/agent/sessions/client-secret.jsonl"),
+      path.join(space.home, ".pi/agent/sessions/private.key"),
+      path.join(space.home, ".local/share/amp/secrets.json"),
+      path.join(space.home, ".local/share/amp/threads/T-token.json"),
+    ];
+    for (const file of forbidden) write(file, secret);
+    // Harmless names that lead to a credential file.
+    link(path.join(space.home, ".codex/auth.json"), path.join(space.home, ".codex/sessions/innocent.jsonl"));
+    link(path.join(space.home, ".pi/agent/auth.json"), path.join(space.home, ".pi/agent/sessions/notes.jsonl"));
+    link(path.join(space.home, ".claude/.credentials.json"),
+      path.join(space.home, ".gemini/antigravity-cli/brain/x/.system_generated/logs/transcript.jsonl"));
+
+    const log = path.join(space.root, "opened.log");
+    const spy = path.join(space.root, "spy.ts");
+    write(spy, `
+      import fs from "node:fs";
+      for (const name of ["openSync", "readFileSync", "createReadStream", "open", "readFile"]) {
+        const original = (fs as any)[name];
+        (fs as any)[name] = function (file: unknown, ...rest: unknown[]) {
+          fs.appendFileSync(${JSON.stringify(log)}, String(file) + "\\n");
+          return original.call(this, file, ...rest);
+        };
+      }
+    `);
+    const result = run(space, ["search", "leaked-marker", "--json"], {}, spy);
+    expect(result.err).toBe("");
+    expect(JSON.parse(result.out)).toEqual([]);
+    const opened = fs.readFileSync(log, "utf8").split("\n").filter(Boolean);
+    // The spy does see transcript reads.
+    expect(opened).toContain(space.claudeFile);
+    const names = opened.map((file) => path.basename(fs.realpathSync(file)));
+    expect(names.filter((name) => /auth|credential|secret|token|\.key$/i.test(name))).toEqual([]);
+  });
+});
+
+describe("ai-sessions open", () => {
+  test("prints the resume command and folder", () => {
+    const space = workspace();
+    const result = run(space, ["open", "codex", ids.codex]);
+    expect(result.code).toBe(0);
+    expect(result.out).toBe(`folder: ${space.work}\nresume: cd '${space.work}' && codex resume ${ids.codex}\n`);
+    expect(run(space, ["open", "codex", "nope"]).err).toContain("No codex session");
+  });
+
+  test("--hc starts the resume command in the session's folder", () => {
+    const space = workspace();
+    const bin = path.join(space.root, "bin");
+    const log = path.join(space.root, "hc.log");
+    write(path.join(bin, "hc"), `#!/bin/sh\nprintf '%s\\n' "$@" > '${log}'\n`);
+    fs.chmodSync(path.join(bin, "hc"), 0o755);
+    const env = { PATH: `${bin}:${process.env.PATH}` };
+    expect(run(space, ["open", "claude", ids.claude, "--hc"], env).code).toBe(0);
+    expect(fs.readFileSync(log, "utf8").trim().split("\n")).toEqual(
+      ["run", "--bg", "--keep", "--cwd", space.work, "--", "claude", "--resume", ids.claude]);
+
+    fs.rmSync(log);
+    fs.rmSync(space.work, { recursive: true });
+    expect(run(space, ["open", "claude", ids.claude, "--hc"], env).code).toBe(1);
+    expect(fs.existsSync(log)).toBe(false);
+  });
+});
