@@ -119,7 +119,7 @@ function run(space: Workspace, args: string[], env: Record<string, string> = {},
   const command = preload ? [process.execPath, "--preload", preload, script, ...args] : [script, ...args];
   const result = Bun.spawnSync(command, {
     env: { ...process.env, HOME: space.home, XDG_CACHE_HOME: space.cache, ...env },
-    stdout: "pipe", stderr: "pipe",
+    stdout: "pipe", stderr: "pipe", timeout: 60_000,
   });
   return { code: result.exitCode, out: result.stdout.toString(), err: result.stderr.toString() };
 }
@@ -148,7 +148,7 @@ function search(space: Workspace, query: string, ...flags: string[]) {
   const result = run(space, ["search", query, "--json", ...flags]);
   expect(result.err).toBe("");
   expect(result.code).toBe(0);
-  return JSON.parse(result.out) as Record<string, any>[];
+  return JSON.parse(result.out).results as Record<string, any>[];
 }
 
 describe("ai-sessions search", () => {
@@ -279,7 +279,7 @@ describe("ai-sessions credential files", () => {
     const watch = spy(space);
     const result = run(space, ["search", "leaked-marker", "--json"], {}, watch.file);
     expect(result.err).toBe("");
-    expect(JSON.parse(result.out)).toEqual([]);
+    expect(JSON.parse(result.out).results).toEqual([]);
     const opened = watch.opened();
     // The spy does see transcript reads.
     expect(opened).toContain(space.claudeFile);
@@ -304,6 +304,58 @@ describe("ai-sessions transcript files", () => {
     link(path.join(space.root, "outside/file.jsonl"),
       path.join(space.home, ".gemini/antigravity-cli/brain/y/.system_generated/logs/transcript.jsonl"));
     expect(search(space, "leaked-marker")).toEqual([]);
+  });
+});
+
+describe("ai-sessions unusual files", () => {
+  const limit = 256 * 1024 * 1024;
+
+  test("skips a FIFO instead of waiting on it", () => {
+    const space = workspace();
+    const logs = path.join(space.home, ".gemini/antigravity-cli/brain/fifo/.system_generated/logs");
+    fs.mkdirSync(logs, { recursive: true });
+    expect(Bun.spawnSync(["mkfifo", path.join(logs, "transcript.jsonl")]).exitCode).toBe(0);
+    expect(search(space, "narwhal")).toHaveLength(1);
+  });
+
+  test("skips transcripts over the size limit, plain or compressed, and says so", () => {
+    const space = workspace();
+    const big = path.join(space.home, ".pi/agent/sessions/big.jsonl");
+    write(big, lines({ type: "session", id: "big" }, { type: "message", message: { role: "user", content: "oversize-marker" } }));
+    fs.truncateSync(big, limit + 1);
+    const packed = path.join(space.home, ".codex/sessions/rollout-packed.jsonl.zst");
+    write(packed, Bun.zstdCompressSync(Buffer.alloc(limit + 1)));
+    const output = () => JSON.parse(run(space, ["search", "oversize-marker", "--json"]).out);
+    // Twice: the second run answers from the index.
+    for (const result of [output(), output()]) {
+      expect(result.results).toEqual([]);
+      expect(result.stats.skipped.map((entry: any) => entry.path).sort()).toEqual([packed, big].sort());
+    }
+    expect(run(space, ["search", "oversize-marker"]).err).toContain("2 transcripts over 256 MiB were not searched");
+  }, 120_000);
+
+  test("does not hold the index write lock while reading transcripts", () => {
+    const space = workspace();
+    search(space, "zebra");
+    const blocked = path.join(space.root, "blocked.log");
+    const index = path.join(space.cache, "ai-sessions/index.sqlite");
+    fs.appendFileSync(space.claudeFile, lines(claudeMessage("assistant", "changed", 11, space.work)));
+    const watch = spy(space, `
+      if (file.endsWith(".jsonl")) {
+        const { Database } = require("bun:sqlite");
+        const other = new Database(${JSON.stringify(index)});
+        try {
+          other.run("BEGIN IMMEDIATE");
+          other.run("ROLLBACK");
+        } catch {
+          fs.writeFileSync(${JSON.stringify(blocked)}, "locked");
+        }
+        other.close();
+      }
+    `);
+    expect(run(space, ["search", "zebra"], {}, watch.file).code).toBe(0);
+    expect(watch.opened()).toContain(space.claudeFile);
+    expect(fs.existsSync(blocked)).toBe(false);
   });
 });
 
