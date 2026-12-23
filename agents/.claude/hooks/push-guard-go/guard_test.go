@@ -1440,3 +1440,24 @@ func TestSuZshCode(t *testing.T) {
 		expectRule(t, "su -c 'A=1 repeat 1 ls'", d, "")
 	}
 }
+
+// Phase 4 fuzz gate: a default operand can hold a glob or another default
+// that names Git.
+func TestParameterDefaultOperands(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"${x:-g?t} push", "${x:-gi*} push", "${x:-${y:-git}} push", `"${x:-${y:-git}}" push`, "${x:=${y-git}} push",
+			"${x:-|git} push",
+		} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+		for _, c := range []string{
+			"${x:-$y} push", "${x:-$(date)} ls", "${EDITOR:-vi} file", "${x:-${EDITOR:-vi}} push", "ls ${x:-*.go}",
+			`"${x:-g?t}" push`, "${x:-status} push",
+		} {
+			expectRule(t, c, d, "")
+		}
+	}
+}

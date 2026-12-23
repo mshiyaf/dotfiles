@@ -462,6 +462,13 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 		case *syntax.ParamExp:
 			if alt := literalParameterAlternative(p); alt.known {
 				alts = append(alts, []fieldPart{{value: alt, split: !quoted}})
+			} else if w.inference && parameterOperand(p) != nil {
+				// The operand's own globs and defaults.
+				operand, ok := w.fieldParts(p.Exp.Word.Parts, quoted)
+				if !ok {
+					return nil, false
+				}
+				alts = append(alts, operand...)
 			}
 			name := simpleParam(p)
 			if w.inference && name == "" {
@@ -537,15 +544,22 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 
 // A default, alternate or assignment operand can itself become the word.
 func literalParameterAlternative(p *syntax.ParamExp) value {
-	if p.Exp == nil || p.Exp.Word == nil {
-		return value{}
+	if word := parameterOperand(p); word != nil {
+		return evalWord(word)
+	}
+	return value{}
+}
+
+func parameterOperand(p *syntax.ParamExp) *syntax.Word {
+	if p.Exp == nil {
+		return nil
 	}
 	switch p.Exp.Op {
 	case syntax.DefaultUnset, syntax.DefaultUnsetOrNull, syntax.AssignUnset, syntax.AssignUnsetOrNull,
 		syntax.AlternateUnset, syntax.AlternateUnsetOrNull:
-		return evalWord(p.Exp.Word)
+		return p.Exp.Word
 	}
-	return value{}
+	return nil
 }
 
 func literalGlobPrefix(s string) string {
