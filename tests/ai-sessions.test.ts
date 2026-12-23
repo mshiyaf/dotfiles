@@ -462,6 +462,29 @@ describe("ai-sessions index", () => {
   });
 });
 
+describe("ai-sessions concurrent runs", () => {
+  test("do not overwrite a row that a later read stored in the meantime", () => {
+    const space = workspace();
+    search(space, "zebra");
+    const index = path.join(space.cache, "ai-sessions/index.sqlite");
+    fs.appendFileSync(space.claudeFile, lines(claudeMessage("assistant", "older-read", 11, space.work)));
+    // Another run that read the file later stores its row while this one is still parsing.
+    const watch = spy(space, `
+      if (file === ${JSON.stringify(space.claudeFile)}) {
+        const { Database } = require("bun:sqlite");
+        const other = new Database(${JSON.stringify(index)});
+        other.query("UPDATE files SET body = 'newer-read', mtime = mtime + 1000000 WHERE path = ?").run(file);
+        other.close();
+      }
+    `);
+    expect(run(space, ["search", "zebra"], {}, watch.file).code).toBe(0);
+    const db = new Database(index);
+    const row = db.query("SELECT body FROM files WHERE path = ?").get(space.claudeFile) as { body: string };
+    db.close();
+    expect(row.body).toBe("newer-read");
+  });
+});
+
 describe("ai-sessions unusual files", () => {
   const limit = 256 * 1024 * 1024;
 

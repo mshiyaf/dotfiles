@@ -490,7 +490,12 @@ function refresh(db: Database) {
     (db.query("SELECT path, mtime, size FROM files").all() as { path: string; mtime: number; size: number }[])
       .map((row) => [row.path, row]),
   );
-  const insert = db.query("INSERT OR REPLACE INTO files VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)");
+  // Another run may have written a row since `cached` was read. It is replaced only if it is still
+  // the one seen then, or older than what was read here.
+  const insert = db.query(`INSERT INTO files VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13)
+    ON CONFLICT (path) DO UPDATE SET tool = ?2, id = ?3, sub = ?4, mtime = ?5, size = ?6, cwd = ?7, first = ?8,
+      last = ?9, account = ?10, body = ?11, lower = ?12, skipped = ?13
+    WHERE (files.mtime IS ?14 AND files.size IS ?15) OR files.mtime < ?5 OR (files.mtime = ?5 AND files.size < ?6)`);
   let pending: (string | number | null)[][] = [];
   let pendingLength = 0;
   const flush = db.transaction(() => {
@@ -504,10 +509,10 @@ function refresh(db: Database) {
     // A file that is no longer acceptable also leaves the index.
     if (!opened) continue;
     const { fd, stat } = opened;
+    const old = cached.get(source.real);
     let parsed: Parsed = { id: "", cwd: null, messages: [], last: 0 };
     let skipped: string | null = null;
     try {
-      const old = cached.get(source.real);
       cached.delete(source.real);
       if (old && old.mtime === stat.mtimeMs && old.size === stat.size) continue;
       const text = readTranscript(fd, stat.size, source.real.endsWith(".zst"));
@@ -525,15 +530,16 @@ function refresh(db: Database) {
     const first = (parsed.messages.find((message) => message.role === "user")?.text ?? "")
       .replace(/^(\s*<(pasted_content|hc)\b[^<>]*>)+/, "");
     pending.push([source.real, source.tool, parsed.id, source.sub ? 1 : 0, stat.mtimeMs, stat.size, parsed.cwd,
-      oneLine(first, 160), parsed.last || Math.round(stat.mtimeMs), source.account, body, body.toLowerCase(), skipped]);
+      oneLine(first, 160), parsed.last || Math.round(stat.mtimeMs), source.account, body, body.toLowerCase(), skipped,
+      old?.mtime ?? null, old?.size ?? null]);
     pendingLength += body.length;
     if (pendingLength > 16 * 1024 * 1024) flush.immediate();
   }
 
   db.transaction(() => {
     flush();
-    const remove = db.query("DELETE FROM files WHERE path = ?");
-    for (const file of cached.keys()) remove.run(file);
+    const remove = db.query("DELETE FROM files WHERE path = ? AND mtime = ? AND size = ?");
+    for (const row of cached.values()) remove.run(row.path, row.mtime, row.size);
     // Kept after the CLI cleans up its own per-session entries.
     const remember = db.query("INSERT OR REPLACE INTO accounts VALUES (?, ?)");
     for (const [key, account] of accountMarkers()) remember.run(key, account);
