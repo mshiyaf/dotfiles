@@ -318,6 +318,28 @@ describe("ai-sessions credential files", () => {
   });
 });
 
+describe("ai-sessions output", () => {
+  test("never prints control characters that a transcript put there", () => {
+    const space = workspace();
+    const folder = path.join(space.root, "odd\u001b]0;title\u0007 \u009b31m\u202e'dir");
+    write(path.join(space.home, ".pi/agent/sessions/odd.jsonl"), lines(
+      { type: "session", id: "odd", cwd: folder },
+      { type: "message", message: { role: "user", content: "odd-marker \u001b[2J \u009b \u007f \u202e end" } },
+    ));
+    const controls = /(?!\n)[\p{Cc}\p{Cf}]/u;
+    for (const args of [["search", "odd-marker"], ["search", "odd-marker", "--json"], ["open", "pi", "odd"]]) {
+      const result = run(space, args);
+      expect(result.code).toBe(0);
+      expect(result.out).not.toMatch(controls);
+    }
+    // Escaped, not lost: JSON still carries the folder, and the shell form still means it.
+    const [found] = search(space, "odd-marker");
+    expect(found!.cwd).toBe(folder);
+    const shell = found!.resumeShell.slice("cd ".length, found!.resumeShell.indexOf(" && "));
+    expect(Bun.spawnSync(["bash", "-c", `printf %s ${shell}`], { env: { LC_ALL: "C.UTF-8" } }).stdout.toString()).toBe(folder);
+  });
+});
+
 describe("ai-sessions transcript files", () => {
   test("does not read through links inside a history or from hard-linked files", () => {
     const space = workspace();

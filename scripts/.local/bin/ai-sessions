@@ -627,7 +627,23 @@ function resumeCommand(tool: Tool, id: string): string[] {
   }[tool];
 }
 
-const quote = (word: string) => (/^[A-Za-z0-9_./-]+$/.test(word) ? word : `'${word.replaceAll("'", `'\\''`)}'`);
+// Control and formatting characters, which a terminal would act on.
+const unprintable = /[\p{Cc}\p{Cf}]/gu;
+const hex = (value: number, width: number) => value.toString(16).padStart(width, "0");
+const printable = (text: string) => text.replace(unprintable, (character) => {
+  const code = character.codePointAt(0)!;
+  return code > 0xffff ? `\\U${hex(code, 8)}` : `\\u${hex(code, 4)}`;
+});
+
+// JSON escapes only the first 32 control characters itself. Its own newlines stay.
+const json = (value: unknown) => JSON.stringify(value, null, 2).replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, (character) =>
+  Array.from({ length: character.length }, (_, index) => `\\u${hex(character.charCodeAt(index), 4)}`).join(""));
+
+function quote(word: string): string {
+  if (/^[A-Za-z0-9_./-]+$/.test(word)) return word;
+  if (word.search(unprintable) === -1) return `'${word.replaceAll("'", `'\\''`)}'`;
+  return `$'${printable(word.replace(/[\\']/g, "\\$&"))}'`;
+}
 
 function shellResume(session: Session): string {
   const command = resumeCommand(session.tool, session.id).map(quote).join(" ");
@@ -707,7 +723,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
       resume: resumeCommand(session.tool, session.id),
       resumeShell: shellResume(session),
     }));
-    console.log(JSON.stringify({ results: found, stats: { skipped } }, null, 2));
+    console.log(json({ results: found, stats: { skipped } }));
     return;
   }
   if (skipped.length) {
@@ -716,7 +732,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   if (!results.length) console.log("No matching sessions.");
   for (const { session, snippet } of results) {
     const cwd = session.cwd?.startsWith(`${home}/`) ? `~${session.cwd.slice(home.length)}` : session.cwd ?? "(unknown folder)";
-    console.log(`${session.tool}  ${session.account}  ${when(session.last)}  ${oneLine(cwd, 200)}  ${session.id}
+    console.log(`${session.tool}  ${session.account}  ${when(session.last)}  ${printable(cwd)}  ${session.id}
   first:  ${session.first}
   match:  ${snippet}
   resume: ${shellResume(session)}
@@ -729,7 +745,7 @@ function open(tool: Tool, id: string, inHc: boolean) {
   refresh(db);
   const session = sessions(db, null, tool === "agy").find((entry) => entry.tool === tool && entry.id === id);
   if (!session) throw new Error(`No ${tool} session with id ${id}.`);
-  console.log(`folder: ${session.cwd ?? "(unknown)"}\nresume: ${shellResume(session)}`);
+  console.log(`folder: ${printable(session.cwd ?? "(unknown)")}\nresume: ${shellResume(session)}`);
   if (!inHc) return;
   if (!session.cwd || !fs.existsSync(session.cwd)) throw new Error("The session's folder is unknown or gone, so it was not started.");
   if (!Bun.which("hc")) throw new Error("hc was not found.");
