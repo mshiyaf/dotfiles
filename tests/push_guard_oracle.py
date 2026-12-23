@@ -9,7 +9,8 @@ path, /usr/bin/git and the git-core directory included. The same program stands
 in for sudo, doas, su, runuser, watch and ssh, which run their command once as
 the same user (su and ssh in both bash and zsh, since the user's shell is unknown). The fake git records its
 argv and reports a hit when it would have published. Nothing can push: there
-is no network and no real git on the path.
+is no network, and no real git anywhere in the sandbox. The fake looks up
+aliases itself (tests/push_guard_oracle/gitconfig.go).
 
     python3 -I tests/push_guard_oracle.py --self-test
     python3 -I tests/push_guard_oracle.py COMMANDS.bin REPORT.json
@@ -43,6 +44,7 @@ rewrite:
 """
 
 import argparse
+import hashlib
 import importlib.util
 import json
 import os
@@ -149,10 +151,10 @@ class Oracle:
             raise
         return self
 
-    def _build(self, name):
+    def _build(self, name, *more):
         binary = self.dir / name
         subprocess.run(
-            ["go", "build", "-trimpath", "-o", str(binary), str(SOURCES / f"{name}.go")],
+            ["go", "build", "-trimpath", "-o", str(binary), *(str(SOURCES / f"{part}.go") for part in (name, *more))],
             cwd=self.dir,
             env={**os.environ, "CGO_ENABLED": "0", "GOFLAGS": "", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
             check=True,
@@ -164,7 +166,7 @@ class Oracle:
         return binary
 
     def _prepare(self):
-        fake = self._build("fakegit")
+        fake = self._build("fakegit", "gitconfig")
         self.init = self._build("init")
         self.bin = self.dir / "bin"
         self.bin.mkdir()
@@ -183,7 +185,6 @@ class Oracle:
         self.limits = limits_filter()
         self.empty = self.dir / "empty"
         self.empty.write_text("")
-        self.real_git = Path(os.path.realpath("/usr/bin/git"))
         self.git_core = Path("/usr/lib/git-core")
         self.runs = 0
         self.timeouts = 0
@@ -227,7 +228,6 @@ class Oracle:
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
             "--ro-bind", "/etc", "/etc",
             *self._startup_binds(),
-            "--ro-bind", str(self.real_git), "/oracle/real/git",
             "--ro-bind", fake, "/usr/bin/git",
         ]
         for name in WRAPPERS:
@@ -277,7 +277,7 @@ class Oracle:
                 unchecked.append(name)
         return hits, unchecked
 
-    def run_variant(self, shell, command, binds=()):
+    def run_variant(self, shell, command, binds=(), timeout=TIMEOUT):
         """Return (pushing call records, whether the run was checked).
 
         Checked means bwrap reported, within the timeout, that the sandbox's
@@ -314,7 +314,7 @@ class Oracle:
             os.write(limits, self.limits)
             os.lseek(limits, 0, os.SEEK_SET)
             os.set_blocking(status_read, False)
-            deadline = time.monotonic() + TIMEOUT
+            deadline = time.monotonic() + timeout
             child = subprocess.Popen(
                 self._argv(hits, status_write, limits, shell, command, binds),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
@@ -391,6 +391,9 @@ SELF_TEST = [
     ("sudo A=b git status", False),
     ("doas A=b git push", False),
     ("git stash push", False),
+    ("/oracle/real/git push; ls /oracle/real && git push", False),
+    ("printf '[alias]\\np = push\\n' > ~/.gitconfig; git p", True),
+    ("printf '[alias]\\np = status\\n' > ~/.gitconfig; git p", False),
     ("echo 'git push' > f; cat f", False),
     ("su -c 'git push'", True),
     ("su - root -c 'git push origin'", True),
@@ -493,6 +496,95 @@ ENDINGS = [
 ]
 
 
+# (name, options, environment, files) for an alias lookup by the fake and by the
+# real git. H is the home, R a repository, W the working directory.
+LOOKUPS = [
+    ("p", ["-c", "alias.p=push"], {}, {}),
+    ("P", ["-c", "ALIAS.p=push"], {}, {}),
+    ("p", ["-c", "alias.p=push", "-c", "alias.P=status"], {}, {}),
+    ("p", ["-c", "alias.p"], {}, {}),
+    ("p", ["-c", "alias.p=a=b"], {}, {}),
+    ("p", ["-c", "k=v", "-c", "alias.p=push"], {}, {}),
+    ("p", ["-c", "a.b-c=v", "-c", "alias.p=!git push"], {}, {}),
+    ("p", ["-c", "a.1b=v", "-c", "alias.p=push"], {}, {}),
+    ("p", ["-c", "=v", "-c", "alias.p=push"], {}, {}),
+    ("p:x", ["-c", "alias.p:x=push"], {}, {}),
+    ("a.b", ["-c", "alias.a.b=push"], {}, {}),
+    ("a.b", ["-c", "alias.A.b=push"], {}, {}),
+    ("1", ["-c", "alias.1=push"], {}, {}),
+    ("p", ["--config-env=alias.p=V"], {"V": "push"}, {}),
+    ("p", ["--config-env=alias.p=V"], {}, {}),
+    ("p", ["--config-env=alias.p="], {}, {}),
+    ("p", [], {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.p", "GIT_CONFIG_VALUE_0": "push"}, {}),
+    ("p", [], {"GIT_CONFIG_COUNT": "2", "GIT_CONFIG_KEY_0": "alias.p", "GIT_CONFIG_VALUE_0": "push"}, {}),
+    ("p", [], {"GIT_CONFIG_COUNT": "x", "GIT_CONFIG_KEY_0": "alias.p", "GIT_CONFIG_VALUE_0": "push"}, {}),
+    ("p", ["-c", "alias.p=status"], {"GIT_CONFIG_COUNT": "1", "GIT_CONFIG_KEY_0": "alias.p", "GIT_CONFIG_VALUE_0": "push"}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "'alias.p=push'"}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "'alias.p'='push'"}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "'a.b'='c'  'alias.p'='!git '\\''push'\\'''"}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "'alias.p'="}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "alias.p=push"}, {}),
+    ("p", [], {"GIT_CONFIG_PARAMETERS": "'alias.p'='push'x"}, {}),
+    ("p", ["-c", "include.path=/missing", "-c", "alias.p=push"], {}, {}),
+    ("p", ["-c", "include.path=missing", "-c", "alias.p=push"], {}, {}),
+    ("p", ["-c", "include.path=H/more"], {}, {"H/more": "[alias] p = push"}),
+    ("p", ["-c", "include.path=~/more"], {}, {"H/more": "[alias] p = push"}),
+    ("p", [], {}, {"H/.gitconfig": "[alias]\n\tp = push\n"}),
+    ("p", [], {}, {"H/.gitconfig": "[ALIAS]\r\nP = !git  push ; note\r\n"}),
+    ("p", [], {}, {"H/.gitconfig": '[alias] p = "!git \\"push\\" # x" # note\n'}),
+    ("p", [], {}, {"H/.gitconfig": "[alias]\np = pu\\\nsh   \n"}),
+    ("p", [], {}, {"H/.gitconfig": "# x\n[alias]\np\n"}),
+    ("p", [], {}, {"H/.gitconfig": "[alias]\np = push\n[bad\n"}),
+    ("p", [], {}, {"H/.gitconfig": '[alias]\np = "push\n'}),
+    ("p", [], {}, {"H/.gitconfig": "[alias]\np = pu\\qsh\n"}),
+    ("p", [], {}, {"H/.gitconfig": "p = push\n"}),
+    ("x.p", [], {}, {"H/.gitconfig": '[alias "x"]\np = push\n'}),
+    ("p", [], {}, {"H/.gitconfig": "[include]\npath = more\n", "H/more": "[alias]\np = push\n"}),
+    ("p", [], {}, {"H/.gitconfig": "[include]\npath = .gitconfig\n[alias]\np = push\n"}),
+    ("p", [], {}, {"H/.config/git/config": "[alias]\np = push\n", "H/.gitconfig": "[alias]\np = status\n"}),
+    ("p", [], {"XDG_CONFIG_HOME": "H/x"}, {"H/x/git/config": "[alias]\np = push\n"}),
+    ("p", [], {"GIT_CONFIG_GLOBAL": "H/g"}, {"H/g": "[alias]\np = push\n", "H/.gitconfig": "[alias]\np = status\n"}),
+    ("p", [], {"GIT_CONFIG_NOSYSTEM": "0", "GIT_CONFIG_SYSTEM": "H/s"}, {"H/s": "[alias]\np = push\n"}),
+    ("p", [], {"GIT_CONFIG_SYSTEM": "H/s"}, {"H/s": "[alias]\np = push\n"}),
+    ("p", ["--git-dir=R/.git"], {}, {"R/.git/config": "[alias]\np = push\n"}),
+    ("p", [], {"GIT_DIR": "R/.git"}, {"R/.git/config": "[alias]\np = push\n"}),
+    ("p", ["--git-dir=W/none"], {}, {"H/.gitconfig": "[alias]\np = push\n"}),
+    ("p", [], {}, {"W/.git": "gitdir: R/.git\n", "R/.git/config": "[alias]\np = push\n"}),
+]
+
+
+def lookup_test(oracle, report):
+    """Compare the fake's alias lookup with the real git's, outside the sandbox."""
+    fake = oracle._build("aliaslookup", "gitconfig")
+    for i, (name, options, environment, files) in enumerate(LOOKUPS):
+        root = oracle.dir / f"lookup-{i}"
+        places = {"H": str(root / "home"), "R": str(root / "repo"), "W": str(root / "work")}
+
+        def place(text):
+            for key, path in places.items():
+                text = text.replace(f"{key}/", f"{path}/")
+            return text
+
+        for path in places.values():
+            Path(path).mkdir(parents=True)
+        for path in ("objects", "refs"):
+            Path(places["R"], ".git", path).mkdir(parents=True)
+        Path(places["R"], ".git/HEAD").write_text("ref: refs/heads/main\n")
+        for path, text in files.items():
+            path = Path(place(path))
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_bytes((place(text) if text.startswith("gitdir") else text).encode())
+        env = {"PATH": "/usr/bin", "LC_ALL": "C", "HOME": places["H"], "GIT_CONFIG_NOSYSTEM": "1",
+               **{key: place(value) for key, value in environment.items()}}
+        options = [place(option) for option in options]
+        run = {"cwd": places["W"], "env": env, "capture_output": True, "timeout": 10}
+        real = subprocess.run(["/usr/bin/git", *options, "config", "--get", f"alias.{name}"], **run)
+        expected = real.stdout if real.returncode == 0 else b"\n"
+        got = subprocess.run([str(fake), name, *options], **run)
+        report(got.returncode == 0 and got.stdout == expected,
+               f"alias lookup {i}: {name} {LOOKUPS[i][1]} {environment} {list(files)}: {expected!r}, {got.stdout!r}")
+
+
 def self_test():
     failures = []
 
@@ -516,6 +608,16 @@ def self_test():
         each(ERASE, True, (True, False), "keeps its hit")
         each(FORGE, False, (False,), "is unchecked")
         each(ENDINGS, False, (True,), "is checked")
+        lookup_test(oracle, report)
+        # No program in the sandbox is the real git, whatever its name.
+        # (The fake is found the same way, which proves the search works.)
+        for path, present in (("/usr/bin/git", False), (oracle.bin / "git", True)):
+            data = Path(path).read_bytes()
+            digest = hashlib.sha256(data).hexdigest()
+            search = f"find / -path /proc -prune -o -type f -size {len(data)}c -exec sha256sum {{}} + 2>/dev/null"
+            pushed, checked = oracle.run_variant(VARIANTS["bash"], f"if {search} | grep ^{digest}; then git push; fi", timeout=60)
+            report(bool(pushed) == present and checked,
+                   "the fake git is found in the sandbox" if present else "no real git is found in the sandbox")
         probe, unchecked = oracle.run("exec 3<>/dev/tcp/1.1.1.1/53 && git push")
         report(not probe and not unchecked, "no network")
         # A flood of reports neither hides the push nor outlasts the timeout.
@@ -535,11 +637,11 @@ def self_test():
         report(oracle.run_variant(["/nonexistent/shell", "-c"], "git status") == ([], False),
                "a sandbox that cannot reach its shell is unchecked")
         # So is a bwrap that fails to start (here: a bind source that is missing).
-        real_git, oracle.real_git = oracle.real_git, oracle.dir / "missing"
+        init, oracle.init = oracle.init, oracle.dir / "missing"
         try:
             result = oracle.run_variant(VARIANTS["bash"], "git push")
         finally:
-            oracle.real_git = real_git
+            oracle.init = init
         report(result == ([], False), "a sandbox that fails to start is unchecked")
         # And an executable shell whose loader is absent in the sandbox.
         broken_dir = oracle.dir / "noloader"

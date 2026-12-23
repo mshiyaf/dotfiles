@@ -4,7 +4,7 @@
 // (tests/push_guard_oracle.py). It is installed inside a bwrap sandbox in place
 // of every git and git-push on the path, and of the others. It never
 // talks to a remote: it reads Git's global options the way git.c does, resolves
-// aliases with the real git's read-only `git config`, and sends one JSON
+// aliases itself (gitconfig.go; no real git is in the sandbox), and sends one JSON
 // datagram per call to /oracle/hits/sock saying whether this call would have
 // published (push, send-pack or http-push). The oracle holds the socket's only
 // reading end outside the sandbox, so nothing inside can take a report back.
@@ -13,7 +13,7 @@
 // a failed -C or --git-dir does not stop it, and an alias that changes the
 // environment is followed instead of refused.
 //
-// Build: CGO_ENABLED=0 go build -o fakegit fakegit.go
+// Build: CGO_ENABLED=0 go build -o fakegit fakegit.go gitconfig.go
 package main
 
 import (
@@ -30,7 +30,6 @@ import (
 
 const (
 	sockPath = "/oracle/hits/sock"
-	realGit  = "/oracle/real/git"
 	cmdsPath = "/oracle/cmds"
 	maxAlias = 16
 )
@@ -166,17 +165,6 @@ func knownCommands() map[string]bool {
 		}
 	}
 	return known
-}
-
-// alias returns the value of alias.<name>, read by the real git with the same
-// configuration options, or "" when there is none.
-func alias(cfg []string, name string) string {
-	args := append(append([]string{}, cfg...), "config", "--get", "alias."+name)
-	out, err := exec.Command(realGit, args...).Output()
-	if err != nil {
-		return ""
-	}
-	return strings.TrimSuffix(string(out), "\n")
 }
 
 // splitCmdline splits an alias value as split_cmdline in git's alias.c.
@@ -535,7 +523,7 @@ func main() {
 		if known[sub] || depth >= maxAlias {
 			break
 		}
-		value := alias(cfg, sub)
+		value := aliasValue(cfg, sub)
 		if value == "" {
 			break
 		}
