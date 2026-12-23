@@ -400,6 +400,14 @@ describe("ai-sessions output", () => {
       expect(result.code).toBe(0);
       expect(result.out).not.toMatch(controls);
     }
+    // Every field, including ones that do not come from the transcript.
+    const login = path.join(space.launch, "claude-ev\nil\u001b[2J\u2028x");
+    fs.mkdirSync(path.join(login, "session-env", ids.claude), { recursive: true });
+    const listed = run(space, ["search", "zebra migration"]);
+    expect(listed.out).not.toMatch(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}]/u);
+    expect(listed.out.trimEnd().split("\n")).toHaveLength(4);
+    const failed = run(space, ["search", "x", "--tool", "no\nsuch\u001b"]);
+    expect(failed.err.trimEnd()).not.toMatch(/[\p{Cc}\p{Cf}]/u);
     // Escaped, not lost: JSON still carries the folder, and the shell form still means it.
     const [found] = search(space, "odd-marker");
     expect(found!.cwd).toBe(folder);

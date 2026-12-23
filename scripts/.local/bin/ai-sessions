@@ -442,7 +442,7 @@ function openCache(): Database {
     for (const suffix of ["", "-wal", "-shm", "-journal"]) {
       if (fs.existsSync(`${file}${suffix}`)) fs.renameSync(`${file}${suffix}`, `${aside}${suffix}`);
     }
-    console.error(`ai-sessions: ${file} was not made by this tool; moved it to ${aside} and started a new index.`);
+    console.error(printable(`ai-sessions: ${file} was not made by this tool; moved it to ${aside} and started a new index.`));
   }
   const db = new Database(file, { create: true });
   db.run("PRAGMA busy_timeout = 120000");
@@ -707,8 +707,8 @@ function resumeCommand({ tool, id, account, onlyIn }: Session): string[] {
   return command;
 }
 
-// Control and formatting characters, which a terminal would act on.
-const unprintable = /[\p{Cc}\p{Cf}]/gu;
+// Control, formatting and line separator characters, which a terminal would act on.
+const unprintable = /[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu;
 const hex = (value: number, width: number) => value.toString(16).padStart(width, "0");
 const printable = (text: string) => text.replace(unprintable, (character) => {
   const code = character.codePointAt(0)!;
@@ -716,7 +716,7 @@ const printable = (text: string) => text.replace(unprintable, (character) => {
 });
 
 // JSON escapes only the first 32 control characters itself. Its own newlines stay.
-const json = (value: unknown) => JSON.stringify(value, null, 2).replace(/(?!\n)[\p{Cc}\p{Cf}]/gu, (character) =>
+const json = (value: unknown) => JSON.stringify(value, null, 2).replace(/(?!\n)[\p{Cc}\p{Cf}\p{Zl}\p{Zp}]/gu, (character) =>
   Array.from({ length: character.length }, (_, index) => `\\u${hex(character.charCodeAt(index), 4)}`).join(""));
 
 function quote(word: string): string {
@@ -834,7 +834,7 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
   else if (!results.length) console.log("No matching sessions.");
   for (const { session, snippet } of results) {
     const cwd = session.cwd?.startsWith(`${home}/`) ? `~${session.cwd.slice(home.length)}` : session.cwd ?? "(unknown folder)";
-    console.log(`${session.tool}  ${session.account}  ${when(session.last)}  ${printable(cwd)}  ${session.id}
+    console.log(`${[session.tool, session.account, when(session.last), cwd, session.id].map(printable).join("  ")}
   first:  ${session.first}
   match:  ${snippet}
   resume: ${shellResume(session)}
@@ -885,6 +885,6 @@ function main() {
 try {
   main();
 } catch (error) {
-  console.error(`ai-sessions: ${error instanceof Error ? error.message : error}`);
+  console.error(printable(`ai-sessions: ${error instanceof Error ? error.message : error}`));
   process.exit(1);
 }
