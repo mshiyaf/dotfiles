@@ -21,6 +21,7 @@ const cacheHome = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cach
 const agyHome = path.join(home, ".gemini", "antigravity-cli");
 // Bump when parsing or the tables change, so old caches are rebuilt.
 const schemaVersion = 2;
+const regexTimeoutMs = 10_000;
 // Marks the index as ours in the SQLite header ("aise").
 const applicationId = 0x61697365;
 // Per transcript, both on disk and decompressed. The largest real ones are a little over 100 MiB.
@@ -564,16 +565,9 @@ function matcher(query: string, regex: boolean): RegExp {
   }
 }
 
-function matchingFiles(db: Database, query: string, pattern: RegExp, regex: boolean): Set<string> {
-  if (!regex) {
-    const rows = db.query("SELECT path FROM files WHERE instr(lower, ?) > 0").all(query.toLowerCase()) as { path: string }[];
-    return new Set(rows.map((row) => row.path));
-  }
-  const matches = new Set<string>();
-  for (const row of db.query("SELECT path, body FROM files").iterate() as Iterable<{ path: string; body: string }>) {
-    if (row.body.split(separator).some((message) => pattern.test(message))) matches.add(row.path);
-  }
-  return matches;
+function matchingFiles(db: Database, query: string): Set<string> {
+  const rows = db.query("SELECT path FROM files WHERE instr(lower, ?) > 0").all(query.toLowerCase()) as { path: string }[];
+  return new Set(rows.map((row) => row.path));
 }
 
 // Terminal escape sequences in a transcript must not reach the terminal.
@@ -582,15 +576,41 @@ function oneLine(text: string, length: number): string {
   return flat.length > length ? `${flat.slice(0, length - 3)}...` : flat;
 }
 
-function snippet(db: Database, file: string, pattern: RegExp): string {
-  const { body } = db.query("SELECT body FROM files WHERE path = ?").get(file) as { body: string };
+// The first matching message around its match, or "" when none matches.
+function snippet(body: string, pattern: RegExp): string {
   for (const message of body.split(separator)) {
     const match = pattern.exec(message);
     if (!match) continue;
     const start = Math.max(0, match.index - 60);
-    return `${start ? "..." : ""}${oneLine(message.slice(start, match.index + 400), 160)}`;
+    return `${start ? "..." : ""}${oneLine(message.slice(start, match.index + 400), 160) || "(blank)"}`;
   }
   return "";
+}
+
+// Runs in its own process, which the caller can kill: a regular expression cannot be interrupted.
+function regexWorker(query: string) {
+  const pattern = matcher(query, true);
+  const db = new Database(path.join(cacheHome, "index.sqlite"), { readonly: true });
+  db.run("PRAGMA busy_timeout = 120000");
+  const found: [string, string][] = [];
+  for (const row of db.query("SELECT path, body FROM files").iterate() as Iterable<{ path: string; body: string }>) {
+    const text = snippet(row.body, pattern);
+    if (text) found.push([row.path, text]);
+  }
+  process.stdout.write(JSON.stringify(found));
+}
+
+// The files that match a regular expression, each with its snippet.
+function regexMatches(query: string): Map<string, string> {
+  const limit = Number(process.env.AI_SESSIONS_REGEX_TIMEOUT_MS) || regexTimeoutMs;
+  const worker = Bun.spawnSync([process.execPath, import.meta.path, "__regex", query], {
+    stdout: "pipe", stderr: "inherit", timeout: limit, killSignal: "SIGKILL",
+  });
+  if (worker.signalCode) {
+    throw new Error(`The regular expression search took longer than ${limit / 1000} s; use a simpler pattern.`);
+  }
+  if (worker.exitCode !== 0) throw new Error("The regular expression search failed.");
+  return new Map(JSON.parse(worker.stdout.toString()));
 }
 
 function resumeCommand(tool: Tool, id: string): string[] {
@@ -659,11 +679,14 @@ function search(query: string, flags: Set<string>, values: Map<string, string>) 
 
   const db = openCache();
   refresh(db);
-  const results = sessions(db, matchingFiles(db, query, pattern, regex), !tool || tool === "agy")
+  const byRegex = regex ? regexMatches(query) : null;
+  const matches = byRegex ? new Set(byRegex.keys()) : matchingFiles(db, query);
+  const textOf = (file: string) => (db.query("SELECT body FROM files WHERE path = ?").get(file) as { body: string }).body;
+  const results = sessions(db, matches, !tool || tool === "agy")
     .filter((session) => (!tool || session.tool === tool) && session.last >= since &&
       (!account || session.account.toLowerCase() === account))
     .slice(0, limit)
-    .map((session) => ({ session, snippet: snippet(db, session.matched, pattern) }));
+    .map((session) => ({ session, snippet: byRegex?.get(session.matched) ?? snippet(textOf(session.matched), pattern) }));
 
   const skipped = (db.query("SELECT tool, path, skipped AS reason FROM files WHERE skipped IS NOT NULL ORDER BY path")
     .all() as { tool: Tool; path: string; reason: string }[]).filter((entry) => !tool || entry.tool === tool);
@@ -722,6 +745,10 @@ function main() {
     const { positional, flags, values } = parseArguments(rest);
     if (positional.length !== 1 || !positional[0] || flags.has("--hc")) usage(1);
     search(positional[0], flags, values);
+    return;
+  }
+  if (command === "__regex" && rest.length === 1) {
+    regexWorker(rest[0]!);
     return;
   }
   if (command === "open") {

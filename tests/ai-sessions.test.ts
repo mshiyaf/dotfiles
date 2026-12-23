@@ -225,6 +225,19 @@ describe("ai-sessions search", () => {
     expect(run(space, ["search", "(", "--regex"]).err).toContain("Invalid regular expression");
   });
 
+  test("stops a regular expression that backtracks without end", () => {
+    const space = workspace();
+    write(path.join(space.home, ".pi/agent/sessions/slow.jsonl"), lines(
+      { type: "session", id: "slow" },
+      ...Array.from({ length: 30 }, () => ({ type: "message", message: { role: "user", content: `${"a".repeat(40)}!` } })),
+    ));
+    const started = Date.now();
+    const result = run(space, ["search", "(a+)+$", "--regex"], { AI_SESSIONS_REGEX_TIMEOUT_MS: "2000" });
+    expect(result.code).toBe(1);
+    expect(result.err).toContain("took longer than 2 s");
+    expect(Date.now() - started).toBeLessThan(15_000);
+  }, 90_000);
+
   test("keeps terminal escapes out of the text output", () => {
     const space = workspace();
     const result = run(space, ["search", "stripes"]);
