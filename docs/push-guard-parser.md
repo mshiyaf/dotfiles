@@ -642,6 +642,95 @@ The first gate run had 96.
 | `}` directly after a redirect target | 2 |
 | `coproc` at the end of a pipeline | 1 |
 
+## Phase 3a status
+
+Part (a) of Phase 3 covers code that reaches a shell.
+It is implemented on `feat/push-guard-p3a`, one commit per class or sub-shape, each with tests that failed first.
+All of it sits behind the inference switch, so the baseline reading is unchanged.
+Parts (b) and (c) are still open.
+
+### What the Go reading covers
+
+- **Shell input.** A shell that reads its input runs the text of its heredoc or here-string, of the pipeline before it, or of an `exec` redirect or coprocess.
+  Nested statements, functions and child shells inherit that input, and `cat` or `tee` passes it on.
+- **Scripts.** `source`, `.` and a shell's script operand are read when they name a process substitution, `/dev/stdin` or a `/dev/fd` path, and so are `--rcfile` and `--init-file`.
+- **Code strings.** Shell `-c`, `eval`, `emulate -c`, Git `!` aliases and shortened `env --split-string` options are read with the variables and arguments that are known.
+- **Printed text.** The guard works out what `echo`, `print`, `printf` and heredocs print, also in pieces, under wrappers, in functions and in nested shells.
+- **Unknown parts.** They stand in the code as a marker that no command can write, and are read both as one unknown field and as nothing.
+  Code that does not parse is read up to the error, because a shell has already run those lines.
+- **Mention rule (Q3).** When the final text is not known and its literal source mentions `push` or `send-pack`, the command denies.
+  The rule follows variables, indirect variables, positional parameters and called functions.
+  `echo 'git push' | sh` denies, `echo 'git push' | grep x` allows, and `curl url | sh` stays allowed.
+- **Comments.** Code that can turn comments off (`interactive_comments`, `set +k`, an interactive zsh) is also read with `#` as an ordinary character.
+
+### Gate numbers
+
+The gate ran with the 10 seeds of Phase 4c, 100,000 commands each, zsh dialect, at commit `c8a0f52`.
+
+| Measure | Phase 4c | Phase 3a |
+|---|---|---|
+| Python denies, Go allows (all run in the oracle) | 36,062 | 31,381 |
+| Oracle hits | 1,401 | 508 |
+| Hits in part (a) classes | 826 | 0 |
+| Unchecked commands | 18 | 12 |
+| Go failures | 0 | 0 |
+
+Every remaining hit was shrunk to a minimal command that Go still allows and a real shell still pushes, and none belongs to part (a):
+
+| Class | Hits |
+|---|---|
+| `trap` (b) | 326 |
+| `ssh` (b) | 91 |
+| Shell aliases (b) | 50 |
+| `PS4` with `-x` (b) | 39 |
+| `xargs` (b) | 1 |
+| `$(ls git push)`, out of reach by design (see "Phase 4c status") | 1 |
+
+None of the 12 unchecked commands pushed when run again with an 8 second limit.
+The 16 syntax-gate failures are the open tail listed under Phase 4c.
+
+The case lists of the differential missed one loss that this gate exposed: a new `env` rule stopped reading `=git` as a program.
+It is fixed, and the Go readings of main and the branch were then compared on generated commands as well.
+Main denied none of the 31,381 gate commands that the branch allows.
+On 99,880 commands from four fresh seeds (two in zsh, one in bash, one in both dialects) there was no "main denies, branch allows" either.
+Parts (b) and (c) should repeat that comparison, because a change behind the inference switch can still lose an ask that inference added earlier.
+
+### Corpus and latency
+
+| Measure | main | Phase 3a |
+|---|---|---|
+| "main denies, branch allows", every dialect, both inference settings | - | 0 |
+| Go asks among the 47,645 corpus commands Python allows | 128 (0.27%) | 139 (0.29%) |
+| Hook p50 / p95 | 36.4 / 38.9 ms | 36.4 / 38.6 ms |
+| Go reading alone p50 / p95 | 2.2 / 2.6 ms | 2.3 / 2.7 ms |
+
+The 11 new asks are five by the mention rule, two pushes, two `wrapper-option-fields`, one heredoc continuation and one dollar continuation.
+Latency is over a random sample of 600 corpus commands.
+With `--inference-off` the branch agrees with main exactly.
+
+### Review cases
+
+`TestValueErrorReviewCases` pins F1 to F5, R1 to R4, B1 to B5 and the NIT of the ValueError reviews in the Go reading alone.
+F6 is a request for tests, not a case.
+Only F1 (comments off in `bash -i -c` and `zsh -i -c`) belongs to part (a), and no lettered case needs parts (b) or (c).
+
+The historical tests of the parked ValueError branch add three forms that Go alone still allows and a real shell pushes.
+Python denies all three, so the hook does too.
+They are parser gaps for part (c):
+
+- `a=(1)#; git push` in bash.
+- `$(echo \<<true)=\` followed by a newline and `git push`, in zsh.
+- A `$(...)` whose body ends in an unusual heredoc, followed by `setopt nointeractivecomments` and a push, in zsh.
+
+Assigning a zsh function through `functions[f]='git push'` is also part (c).
+
+### Known limits
+
+- Text changed on the way to the shell is not followed: `tr`, `rev`, `base64 -d`, or a replacement such as `${x/a/p}`.
+  When the literal text mentions a push, the mention rule still denies.
+- A file written and then run in the same command (`echo ... > f; sh f`), or reached through a link or a `cd` into `/dev`, counts as code outside the command text (section 2).
+- Harmless commands can ask when text that mentions a push reaches a shell, for example in a comment of a piped script or in a commit message inside `bash -c` next to an unknown variable.
+
 ## Phase 5 status
 
 Done.
