@@ -8,10 +8,22 @@
 #
 # Contract (see https://commandcode.ai/docs/hooks): a PreToolUse hook denies a call
 # by printing a JSON object with permissionDecision:"deny" and exiting 0.
-set -euo pipefail
+#
+# Two readings of the same stdin; the call is denied if either one denies:
+#   1. main_reading: the Python guard and the destructive-command patterns below,
+#      kept byte for byte (a test pins its hash).
+#   2. The wrapper Claude Code and Codex use (~/.claude/hooks/push-guard.sh, Go and
+#      Python), which with --client commandcode also reads Command Code's `args`
+#      and key aliases. A wrapper that is missing, unusable, fails, or prints
+#      anything but a denial denies. It prints nothing to allow.
 
 # Leave interactive CommandCode sessions alone.
 [ "${AGENT_WORKER:-}" = "1" ] || exit 0
+
+# Run only in a command substitution: its options, trap and `exit` stay there.
+main_reading() {
+set -euo pipefail
+# >>> main reading
 
 deny() {
 	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":%s}}\n' \
@@ -57,4 +69,39 @@ if printf '%s' "$cmd" | grep -qE "$danger"; then
 	deny "push guard blocks outward/destructive command: $(printf '%s' "$cmd" | cut -c1-100)"
 fi
 
+exit 0
+# <<< main reading
+}
+
+# For errors outside main's reading. Fixed JSON, so no encoder is needed.
+refuse() {
+	printf '{"hookSpecificOutput":{"hookEventName":"PreToolUse","permissionDecision":"deny","permissionDecisionReason":"push guard: %s - denying to stay safe"}}\n' "$1"
+	exit 0
+}
+
+# Both readings get the payload from a file: its exact bytes, NULs included.
+scratch=$(/usr/bin/mktemp -d) && [ -n "$scratch" ] || refuse "no scratch directory"
+trap '/usr/bin/rm -rf -- "$scratch"' EXIT
+/usr/bin/cat >"$scratch/payload" || refuse "could not read the payload"
+
+# Reading 1 goes first: its denial is out as soon as it was before reading 2.
+first=$(main_reading <"$scratch/payload")
+status=$?
+if [ -n "$first" ]; then
+	printf '%s\n' "$first"
+	exit 0
+fi
+[ "$status" = 0 ] || refuse "the hook failed"
+
+# Reading 2. A name without a slash would be checked here and run from PATH.
+guard=${PUSH_GUARD_SH:-${HOME-}/.claude/hooks/push-guard.sh}
+# An empty executable runs as an empty script, which prints nothing.
+[[ $guard == /* ]] && [ -f "$guard" ] && [ -s "$guard" ] && [ -x "$guard" ] ||
+	refuse "the shared guard is not a usable file"
+"$guard" deny --dialect zsh --client commandcode <"$scratch/payload" >"$scratch/second" 2>/dev/null ||
+	refuse "the shared guard failed"
+[ -s "$scratch/second" ] || exit 0
+/usr/bin/jq -es 'length == 1 and .[0].hookSpecificOutput.permissionDecision == "deny"' \
+	"$scratch/second" >/dev/null 2>&1 || refuse "unexpected output from the shared guard"
+/usr/bin/cat "$scratch/second"
 exit 0

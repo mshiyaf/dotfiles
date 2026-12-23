@@ -431,7 +431,13 @@ describe("CommandCode guard registration", () => {
 describe("CommandCode push guard hook", () => {
   const hook = resolve(repo, "commandcode/.commandcode/hooks/push-guard.sh");
   const runHook = (payload: string, env: Record<string, string> = {}) => {
-    const childEnv: Record<string, string | undefined> = { ...process.env, ...env };
+    const childEnv: Record<string, string | undefined> = {
+      ...process.env,
+      // The repo's wrapper and helper, not the stowed ones.
+      PUSH_GUARD_SH: resolve(repo, "agents/.claude/hooks/push-guard.sh"),
+      PUSH_GUARD_PY: resolve(repo, "agents/.claude/hooks/push-guard.py"),
+      ...env,
+    };
     if (!("AGENT_WORKER" in env)) delete childEnv.AGENT_WORKER;
     const result = spawnGuardFixture(["bash", hook], {
       stdin: Buffer.from(payload),
