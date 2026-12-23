@@ -1352,6 +1352,8 @@ func TestZshRejectedWords(t *testing.T) {
 		// Reserved words and an opening brace after an assignment.
 		"A= {ls}", "A=1 {a,b}", "A=1 {(p)", "A=1 for", "A=1 while", "A=1 then", "A=1 esac", "A=1 function",
 		"coproc A=1 repeat 1 ls", "coproc A=1 {ls", "coproc A=1 B=2 if",
+		"nocorrect {a,b}", "nocorrect if", "nocorrect repeat 1 ls", "nocorrect A=1 {ls",
+		"x=y(a;b)", "ls > x(<)", "for i in x(a;b); do ls; done", "echo x($a;b)", "echo x(`ls`;b)", "echo x($(ls);b)",
 		// Precommands with nothing to run.
 		"nocorrect", "nocorrect & ls", "nocorrect | cat", "coproc | cat", "coproc & ls",
 		// Loop names.
@@ -1363,6 +1365,7 @@ func TestZshRejectedWords(t *testing.T) {
 		"echo x('b;c')", `echo x("b&c")`, `echo x(a\;b)`, "echo x($'a;b')", "echo x(<->)", "echo x(<-5>|b)",
 		"echo x({a,b})", "echo *(e:'a;b':)", "echo x(a b)", "echo x(a)(b)",
 		`A=1 "{a"`, `A=1 \{a`, "A=1 a{b", "A=1 in", "A=1 nocorrect", "coproc A=1 ls", "coproc", "coproc; ls",
+		"nocorrect ls", "noglob {a,b}", "echo x($(ls;ls)|b)", "echo x(${a:-;}b)", "echo x($'a;b'|c)", `echo x("$(echo ";")"|c)`,
 		"for 1 in a; do ls; done", "for i in a; do ls; done", "for a_1 b in a c; do ls; done",
 	} {
 		expectRule(t, c, "zsh", "")

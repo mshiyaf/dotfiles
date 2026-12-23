@@ -231,6 +231,18 @@ func checkZshWords(file *syntax.File) *finding {
 			found = &finding{Rule: "parse-error", Detail: "could not parse as zsh: " + detail}
 		}
 	}
+	checkGroups := func(words ...*syntax.Word) {
+		for _, word := range words {
+			if word == nil {
+				continue
+			}
+			for _, part := range word.Parts {
+				if lit, ok := part.(*syntax.Lit); ok && isGlobGroup(lit) && globGroupRejected(lit.Value) {
+					reject("an operator or open quote in a glob group")
+				}
+			}
+		}
+	}
 	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.Stmt:
@@ -245,16 +257,12 @@ func checkZshWords(file *syntax.File) *finding {
 				reject("coproc without a command")
 			}
 		case *syntax.CallExpr:
-			for _, word := range x.Args {
-				for _, part := range word.Parts {
-					if lit, ok := part.(*syntax.Lit); ok && isGlobGroup(lit) && globGroupRejected(lit.Value) {
-						reject("an operator or open quote in a glob group")
-					}
-				}
-			}
+			checkGroups(x.Args...)
 			args, assigned := x.Args, len(x.Assigns) > 0
-			// mvdan reads assignments after coproc as words.
-			if !assigned && len(args) > 0 && args[0].Lit() == "coproc" {
+			// mvdan reads coproc and nocorrect, and assignments after them,
+			// as words. nocorrect allows no more after it than an assignment.
+			if !assigned && len(args) > 0 && (args[0].Lit() == "coproc" || args[0].Lit() == "nocorrect") {
+				assigned = args[0].Lit() == "nocorrect"
 				args = args[1:]
 				for len(args) > 0 && len(args[0].Parts) > 0 {
 					lit, ok := args[0].Parts[0].(*syntax.Lit)
@@ -268,12 +276,17 @@ func checkZshWords(file *syntax.File) *finding {
 				break
 			}
 			if lit, ok := args[0].Parts[0].(*syntax.Lit); ok && strings.HasPrefix(lit.Value, "{") {
-				reject("an assignment before {")
+				reject("an assignment or nocorrect before {")
 			}
 			if name := args[0].Lit(); zshReserved[name] {
-				reject("an assignment before " + name)
+				reject("an assignment or nocorrect before " + name)
 			}
+		case *syntax.Assign:
+			checkGroups(x.Value)
+		case *syntax.Redirect:
+			checkGroups(x.Word)
 		case *syntax.WordIter:
+			checkGroups(x.Items...)
 			for _, name := range append([]*syntax.Lit{x.Name}, x.Names...) {
 				if name != nil && !syntax.ValidName(name.Value) && strings.Trim(name.Value, "0123456789") != "" {
 					reject("a loop over an invalid name")
@@ -295,43 +308,99 @@ func barePrecommand(s *syntax.Stmt) string {
 }
 
 // globGroupRejected reports an unquoted shell operator, an empty group or an
-// open quote inside a glob group, none of which zsh parses. A group holding an
-// expansion is left to the walk, which parses it.
+// open quote inside a glob group, none of which zsh parses. Expansions are
+// skipped: the walk parses them (globGroup).
 func globGroupRejected(text string) bool {
-	if strings.ContainsAny(text, "$`") || strings.Contains(text, "<(") || strings.Contains(text, ">(") {
-		return false
-	}
 	for i := 0; i < len(text); i++ {
 		switch c := text[i]; c {
 		case '\\':
 			i++
-		case '\'', '"':
-			for i++; i < len(text) && text[i] != c; i++ {
-				if c == '"' && text[i] == '\\' {
-					i++
-				}
-			}
-			if i >= len(text) {
+		case '\'', '"', '`':
+			end := closingQuote(text, i)
+			if end < 0 {
 				return true
 			}
-		case ';', '&', '>':
+			i = end
+		case '$':
+			if i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{') {
+				end := closingBracket(text, i+1)
+				if end < 0 {
+					return false // Not a form this scan can follow.
+				}
+				i = end
+			}
+		case ';', '&':
 			return true
 		case '(':
 			if strings.HasPrefix(text[i+1:], ")") {
 				return true
 			}
-		case '<':
-			// Only a numeric range such as <1-5> or <->.
+		case '<', '>':
+			if strings.HasPrefix(text[i+1:], "(") {
+				end := closingBracket(text, i+1)
+				if end < 0 {
+					return false
+				}
+				i = end
+				continue
+			}
+			// Otherwise only a numeric range such as <1-5> or <->.
 			from := strings.TrimLeft(text[i+1:], "0123456789")
 			to, ok := strings.CutPrefix(from, "-")
 			to = strings.TrimLeft(to, "0123456789")
-			if !ok || !strings.HasPrefix(to, ">") {
+			if c == '>' || !ok || !strings.HasPrefix(to, ">") {
 				return true
 			}
 			i = len(text) - len(to)
 		}
 	}
 	return false
+}
+
+// closingQuote returns the index of the quote that closes the one at i, or -1.
+func closingQuote(text string, i int) int {
+	quote := text[i]
+	escapes := quote != '\'' || i > 0 && text[i-1] == '$'
+	for i++; i < len(text); i++ {
+		switch {
+		case text[i] == quote:
+			return i
+		case text[i] == '\\' && escapes:
+			i++
+		case quote == '"' && text[i] == '$' && i+1 < len(text) && (text[i+1] == '(' || text[i+1] == '{'):
+			if i = closingBracket(text, i+1); i < 0 {
+				return -1
+			}
+		}
+	}
+	return -1
+}
+
+// closingBracket returns the index that closes the parenthesis or brace at i,
+// or -1.
+func closingBracket(text string, i int) int {
+	open := text[i]
+	shut := byte(')')
+	if open == '{' {
+		shut = '}'
+	}
+	for depth := 0; i < len(text); i++ {
+		switch text[i] {
+		case open:
+			depth++
+		case shut:
+			if depth--; depth == 0 {
+				return i
+			}
+		case '\\':
+			i++
+		case '\'', '"', '`':
+			if i = closingQuote(text, i); i < 0 {
+				return -1
+			}
+		}
+	}
+	return -1
 }
 
 // checkBackquoteNesting denies a backquote substitution whose text holds an
