@@ -71,9 +71,12 @@ func write(r record) {
 	}
 }
 
-// unreported waits forever when a call cannot be reported (no descriptor left,
-// for example): the run then times out as unchecked instead of ending clean.
+// unreported tells pid 1 that a call could not be reported (no descriptor
+// left, for example), which needs no descriptor: the sandbox then ends with a
+// status that is not finished, even when this process is killed. It also waits
+// forever, so the run cannot end clean before pid 1 has seen the signal.
 func unreported() {
+	_ = syscall.Kill(1, syscall.SIGUSR1)
 	for {
 		syscall.Pause()
 	}

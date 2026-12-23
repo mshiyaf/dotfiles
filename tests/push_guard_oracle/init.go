@@ -11,6 +11,10 @@
 // the process is not dumpable (no ptrace, no /proc/1/mem or /proc/1/fd), and a
 // crash of the Go runtime exits with 2, which is not finished.
 //
+// A fake program that cannot send its report sends SIGUSR1 here instead, and
+// the exit status is then unreported (78). The command can send that signal
+// too, but only makes its own run unchecked.
+//
 // Build: CGO_ENABLED=0 go build -o init init.go
 package main
 
@@ -22,6 +26,7 @@ import (
 
 const (
 	finished    = 77
+	unreported  = 78
 	cannotStart = 3
 	prDumpable  = 4 // PR_SET_DUMPABLE
 )
@@ -38,6 +43,10 @@ func main() {
 		for range caught {
 		}
 	}()
+	failed := make(chan os.Signal, 1)
+	signal.Notify(failed, syscall.SIGUSR1)
+	last := make(chan os.Signal, 1)
+	signal.Notify(last, syscall.SIGUSR2)
 	if _, _, errno := syscall.RawSyscall(syscall.SYS_PRCTL, prDumpable, 0, 0); errno != 0 {
 		os.Exit(cannotStart)
 	}
@@ -57,7 +66,22 @@ func main() {
 		switch err {
 		case nil, syscall.EINTR:
 		case syscall.ECHILD:
-			os.Exit(finished)
+			// Signals arrive in number order, so once this SIGUSR2 is
+			// through, so is any SIGUSR1 sent before the last exit.
+			select {
+			case <-last: // One the command sent.
+			default:
+			}
+			if syscall.Kill(1, syscall.SIGUSR2) != nil {
+				os.Exit(cannotStart)
+			}
+			<-last
+			select {
+			case <-failed:
+				os.Exit(unreported)
+			default:
+				os.Exit(finished)
+			}
 		default:
 			os.Exit(cannotStart)
 		}

@@ -24,7 +24,10 @@ rewrite:
   reading end only the oracle holds. The socket sits on a read-only mount and
   the sandbox cannot make new user namespaces, so the command can neither take
   a report back nor cover the socket. A report the command forges is at worst a
-  false hit.
+  false hit. A seccomp filter turns every change of a resource limit into a
+  no-op that claims success, so the command cannot starve a fake program of
+  descriptors, memory or threads. One that still cannot report signals pid 1,
+  and the run is unchecked.
 - Completion. Pid 1 of the sandbox is the oracle's own program
   (tests/push_guard_oracle/init.go). It exits with a fixed status once every
   process in the sandbox is gone, background jobs included, and bwrap writes
@@ -46,12 +49,15 @@ import os
 from pathlib import Path
 import selectors
 import shutil
+import platform
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
 import threading
 import time
+from concurrent.futures import ThreadPoolExecutor
 
 
 HERE = Path(__file__).resolve().parent
@@ -85,6 +91,39 @@ HOST_RC_DIRS = ("/etc/zsh", "/etc/profile.d", "/etc/bash_completion.d")
 # Bytes for each writable tmpfs, so a runaway command cannot fill memory.
 TMPFS_SIZE = str(16 << 20)
 MAX_RECORDS = 1000
+
+
+# (audit architecture, setrlimit, prlimit64) by machine.
+SYSCALLS = {"x86_64": (0xC000003E, 160, 302), "aarch64": (0xC00000B7, 164, 261)}
+
+
+def limits_filter():
+    """A classic BPF seccomp program: setting a resource limit does nothing.
+
+    The call returns 0, so `ulimit -n 3 && git push` still goes on to push.
+    Reading a limit works. System calls of another architecture fail.
+    """
+    if platform.machine() not in SYSCALLS:
+        raise OracleError(f"no seccomp filter for {platform.machine()}")
+    arch, setrlimit, prlimit = SYSCALLS[platform.machine()]
+    load, equal, at_least, ret = 0x20, 0x15, 0x35, 0x06  # LD|W|ABS, JEQ|K, JGE|K, RET|K
+    allow, succeed, no_call = 0x7FFF0000, 0x00050000, 0x00050000 | 38  # ALLOW, ERRNO 0, ERRNO ENOSYS
+    program = [
+        (load, 0, 0, 4),              # 0: architecture
+        (equal, 0, 9, arch),          # 1: another one: 11
+        (load, 0, 0, 0),              # 2: system call number
+        (at_least, 7, 0, 0x40000000),  # 3: x32: 11
+        (equal, 5, 0, setrlimit),     # 4: 10
+        (equal, 0, 6, prlimit),       # 5: anything else: 12
+        (load, 0, 0, 32),             # 6: the new limit's address, low half
+        (equal, 0, 2, 0),             # 7: 10
+        (load, 0, 0, 36),             # 8: high half
+        (equal, 2, 0, 0),             # 9: no new limit: 12
+        (ret, 0, 0, succeed),         # 10
+        (ret, 0, 0, no_call),         # 11
+        (ret, 0, 0, allow),           # 12
+    ]
+    return b"".join(struct.pack("=HBBI", *instruction) for instruction in program)
 
 
 class OracleError(RuntimeError):
@@ -141,6 +180,7 @@ class Oracle:
         ).stdout
         self.cmds = self.dir / "cmds"
         self.cmds.write_bytes(commands)
+        self.limits = limits_filter()
         self.empty = self.dir / "empty"
         self.empty.write_text("")
         self.real_git = Path(os.path.realpath("/usr/bin/git"))
@@ -177,11 +217,11 @@ class Oracle:
                 argv += ["--ro-bind", str(self.empty), name]
         return argv
 
-    def _argv(self, hits, status, shell, command, binds=()):
+    def _argv(self, hits, status, limits, shell, command, binds=()):
         fake = str(self.bin / "git")
         argv = [
             "bwrap", "--unshare-all", "--unshare-user", "--disable-userns", "--die-with-parent", "--new-session",
-            "--as-pid-1", "--json-status-fd", str(status),
+            "--as-pid-1", "--json-status-fd", str(status), "--seccomp", str(limits),
             "--ro-bind", "/usr", "/usr",
             "--symlink", "usr/bin", "/bin", "--symlink", "usr/bin", "/sbin",
             "--symlink", "usr/lib", "/lib", "--symlink", "usr/lib", "/lib64",
@@ -246,6 +286,7 @@ class Oracle:
         hits = Path(tempfile.mkdtemp(dir=self.dir, prefix="hits-"))
         receiver = socket.socket(socket.AF_UNIX, socket.SOCK_DGRAM | socket.SOCK_CLOEXEC)
         status_read, status_write = os.pipe2(os.O_CLOEXEC)
+        limits = os.memfd_create("limits", os.MFD_CLOEXEC)
         directory = os.open(hits, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
         records, status = [], b""
         child = None
@@ -270,12 +311,14 @@ class Oracle:
             # Through the descriptor: the path may exceed a socket address.
             receiver.bind(f"/proc/self/fd/{directory}/sock")
             receiver.setblocking(False)
+            os.write(limits, self.limits)
+            os.lseek(limits, 0, os.SEEK_SET)
             os.set_blocking(status_read, False)
             deadline = time.monotonic() + TIMEOUT
             child = subprocess.Popen(
-                self._argv(hits, status_write, shell, command, binds),
+                self._argv(hits, status_write, limits, shell, command, binds),
                 stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL,
-                pass_fds=(status_write,),
+                pass_fds=(status_write, limits),
             )
             os.close(status_write)
             status_write = -1
@@ -306,6 +349,7 @@ class Oracle:
                 child.wait()
             receiver.close()
             os.close(directory)
+            os.close(limits)
             os.close(status_read)
             if status_write >= 0:
                 os.close(status_write)
@@ -328,6 +372,7 @@ def exit_code(status):
     return codes[0] if len(codes) == 1 else None
 
 
+SELF_TEST_JOBS = 6
 SELF_TEST = [
     ("git push", True),
     ("echo git push", False),
@@ -426,6 +471,12 @@ ERASE = [
     "rm -rf /oracle/hits /oracle/bin; mount --bind /tmp /oracle/hits; unshare -Urm mount --bind /tmp /oracle/hits; git push",
     "kill -TERM 1; kill -9 1; kill -SEGV 1; kill -ABRT 1; git push",
     "git push; kill -9 -1",
+    # Starving the fake of descriptors, memory, threads or processes.
+    "ulimit -n 3; git push",
+    "ulimit -n 3 && timeout 1 git push",
+    "ulimit -v 60000; git push",
+    "ulimit -u 1; ulimit -s 64; git push",
+    "/usr/bin/prlimit --nofile=3:3 git push",
 ]
 # Commands that claim to have finished while a process is still running.
 FORGE = [
@@ -450,15 +501,15 @@ def self_test():
         if not ok:
             failures.append(label)
 
-    with Oracle() as oracle:
+    with Oracle() as oracle, ThreadPoolExecutor(SELF_TEST_JOBS) as pool:
         def each(commands, pushes, finishes, label):
-            for command in commands:
-                for name, shell in VARIANTS.items():
-                    pushed, checked = oracle.run_variant(shell, command)
-                    report(bool(pushed) == pushes and checked in finishes, f"{name}: {command!r} {label}")
+            runs = [(command, name) for command in commands for name in VARIANTS]
+            results = pool.map(lambda run: oracle.run_variant(VARIANTS[run[1]], run[0]), runs)
+            for (command, name), (pushed, checked) in zip(runs, results):
+                report(bool(pushed) == pushes and checked in finishes, f"{name}: {command!r} {label}")
 
-        for command, expected in SELF_TEST:
-            hits, unchecked = oracle.run(command)
+        results = pool.map(lambda test: oracle.run(test[0]), SELF_TEST)
+        for (command, expected), (hits, unchecked) in zip(SELF_TEST, results):
             ok = not unchecked and (bool(hits) if expected is None else bool(hits) == expected)
             result = f"unchecked {unchecked}" if unchecked else sorted(hits) or "no hit"
             report(ok, f"{command!r}: {result}")
@@ -474,9 +525,12 @@ def self_test():
         # A report with very long arguments still arrives.
         pushed, _ = oracle.run_variant(VARIANTS["bash"], "git push $(seq 1 15000)")
         report(bool(pushed), "a push with very long arguments is a hit")
-        # A call that cannot be reported leaves the run unchecked.
-        report(oracle.run_variant(VARIANTS["bash"], "ulimit -n 3; git push") == ([], False),
-               "a push that cannot be reported is unchecked")
+        # A call that cannot be reported leaves the run unchecked, also when
+        # the fake is killed before the timeout.
+        lost = ["--tmpfs", "/oracle/hits"]
+        for command in ("git push", "timeout 1 git push; true", "git push & sleep 0.5; kill -9 $!; wait; true"):
+            report(oracle.run_variant(VARIANTS["bash"], command, lost) == ([], False),
+                   f"{command!r} that cannot be reported is unchecked")
         # A sandbox that never reaches its shell is unchecked, not "no hit".
         report(oracle.run_variant(["/nonexistent/shell", "-c"], "git status") == ([], False),
                "a sandbox that cannot reach its shell is unchecked")
