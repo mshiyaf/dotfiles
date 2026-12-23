@@ -23,7 +23,10 @@ const liveHook = resolve(scratch, "hooks/push-guard.sh");
 const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
 // The Go reading alone (--go-only) exists only in a test build (R4).
 const goOnlyBin = resolve(scratch, "go-only/push-guard");
-const savedEnv = { HOME: process.env.HOME };
+const savedEnv = { HOME: process.env.HOME, PATH: process.env.PATH };
+// A python3 on PATH may be a version-manager shim that refuses the fake HOME
+// (mise, from a folder under the real one), so hooks get a real interpreter.
+const realPythonDir = resolve(scratch, "python");
 const testHome = resolve(scratch, "home");
 const fakeGitDir = resolve(scratch, "fake-git");
 const fakeGit = resolve(fakeGitDir, "git");
@@ -70,6 +73,12 @@ beforeAll(() => {
   writeFileSync(testGitConfig, "");
   writeFileSync(fakeGit, "#!/bin/sh\nexit 1\n", { mode: 0o755 });
   process.env.HOME = testHome;
+  const realPython = existsSync("/usr/bin/python3")
+    ? "/usr/bin/python3"
+    : Bun.spawnSync(["mise", "which", "python3"], { env: { ...process.env, ...savedEnv } }).stdout.toString().trim();
+  mkdirSync(realPythonDir);
+  symlinkSync(realPython, resolve(realPythonDir, "python3"));
+  process.env.PATH = `${realPythonDir}:${savedEnv.PATH ?? "/usr/bin:/bin"}`;
 }, 120_000);
 
 afterAll(() => {
