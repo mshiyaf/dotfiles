@@ -34,18 +34,22 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 16 | 12-07 | agy runs like other workers: started without asking, `implementer-agy` with `--dangerously-skip-permissions`, `reviewer-agy` in plan mode, quota read only through its own `agy usage --json`; token reuse, proxying and pooling stay banned | Google's 2026-12 statement: a violation disables only Antigravity, after a warning |
 | 16 | 12-05 | Worker auto memory stays off; durable lessons go into each repo's `AGENTS.md` after merges | Repo memory that every agent and machine sees |
 | 17 | 12-05 | Space board look approved: a dense working tool in the Herdr theme, colour only for status, no taglines or decoration | It is a daily tool, not a showcase |
+| 18 | 12-23 | Phase 2 gate passed: two weeks of daily use (12-07 to 12-21) with no lost worker approvals and no overlapping writes | Every worker ran in its own worktree, and every prompt reached you through the coordinator |
+| 19 | 12-23 | Phase 3 adoption: Command Code is the bulk tier for tests, docs, lint and renames; agy only for large-context reading and UI; Amp orbs are overflow capacity when the machine is busy; Pi on OpenCode Go runs `ai-commit` and bulk evaluation | Each saved time on its live pilot; none replaces Claude or Codex for code that needs review |
+| 20 | 12-23 | `dropterm` stays on the Herdr TUI | It is a single dropdown shell, not an agent space, and the TUI starts faster |
+| 21 | 12-23 | Build cross-CLI session search (`ai-sessions`) | Feature 9 below, the last open item worth taking |
 
 ## Current setup
 
-| Layer | What is there (checked 2026-12-07) | Gap |
+| Layer | What is there (checked 2026-12-23) | Gap |
 | --- | --- | --- |
-| Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | Some scripts still target the TUI |
-| Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions | Space board mod (below) |
+| Runtime | `hc` (Herdr Core), `herdr-app`; Herdr TUI still installed | `dropterm` uses the TUI on purpose (decision 20) |
+| Window | Herdr app mods: sessionizer, git-graph, float-space, agent-resume, agent-deck-overview, worktree-support, worktree-actions, space-board, worker-strip, pane-header | None |
 | Agents | Claude Code (default coordinator and worker), Codex (backup coordinator and worker), Amp, Command Code, agy, Pi on OpenCode Go | Pi recovery after SIGKILL waits on herdr-core#565 |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
-| Worker templates | Six roles tracked in the `herdr-core` package | Stow the package so `hc templates` lists them |
-| Accounts | `ai-account` tracks the default login | `ai-launch` starts native workers with a separate login |
-| Quota | `ai-usage --json` ranks Claude, Codex, Amp, Command Code, OpenCode Go and agy (`agy usage --json`) | One shared cache with rate-limit backoff is being built |
+| Worker templates | Six roles tracked in the `herdr-core` package | None (stowed; nine templates incl. Pi, agy and Command Code) |
+| Accounts | `ai-account` tracks the default login | None: `ai-launch` starts native workers on the Personal and Work logins |
+| Quota | `ai-usage --json` ranks Claude, Codex, Amp, Command Code, OpenCode Go and agy (`agy usage --json`) | None: one shared cache with rate-limit backoff |
 
 The Phase 3 pilot updates decision 12 for Command Code.
 With the `commandcode` package stowed, its user mod reports status to `hc` and bounded workers can run interactively.
@@ -186,7 +190,7 @@ Caveats: CodeBrief's author ranks their own app first, and [Cloudroom's blog](ht
 | 6 | Tasks that outlive chats, todos that block merges | Traycer, Cloudroom, Diri, Conductor | Medium to high | Brief contract and merge gate |
 | 7 | Automatic PR review | Orca, Paseo | Medium | Reviewer worker on every branch |
 | 8 | Diff-line comments back to the agent | super.engineering | Medium | Plannotator |
-| 9 | Search across every CLI's sessions | Orca, Codealong | Medium | Open |
+| 9 | Search across every CLI's sessions | Orca, Codealong | Medium | `ai-sessions` (decision 21) |
 | 10 | Remote machines in one sidebar | Herdr, Diri, MonoCode, Zeron | Low | Already in Herdr |
 
 Linux-ready apps: T3 Code (dropped, decision 9), Paseo, Cloudroom, super.engineering, Herdr.
@@ -264,5 +268,7 @@ Each phase starts only after the one before works in daily use.
    Built 2026-12-07: Noctalia "needs you" alert and a push guard every worker shares (a git-level block in the templates plus a PreToolUse hook), run as two workers on different pools at once.
    All Phase 2 features are built.
    Gate (a testing period after the features, not feature work): two weeks of daily use without lost approvals or overlapping writes.
+   Gate passed 2026-12-23 (decision 18).
 4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi; all four verified on live tasks 2026-12-07.
    Adopt only what saves time; keep the rest as fallbacks.
+   Decided 2026-12-23 (decision 19): all four adopted for their narrow roles; Pi's automatic recovery after SIGKILL still waits on herdr-core#565.
