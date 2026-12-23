@@ -638,6 +638,13 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 				ctx.uncertain = true
 			}
 		case strings.HasPrefix(t, "-") && t != "-" && !operands:
+			if name, val, eq := strings.Cut(t, "="); w.inference && len(name) > 2 && strings.HasPrefix("--split-string", name) {
+				// getopt_long accepts any unambiguous abbreviation.
+				t = "--split-string"
+				if eq {
+					t += "=" + val
+				}
+			}
 			if raw, separate, split := envSplitOption(t); split {
 				if separate {
 					i++

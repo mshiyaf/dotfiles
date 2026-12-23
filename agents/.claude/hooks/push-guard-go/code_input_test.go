@@ -234,3 +234,16 @@ func TestEmulateCode(t *testing.T) {
 		`emulate -L zsh; git log --grep push`,
 	})
 }
+
+// env takes any unambiguous prefix of --split-string.
+func TestEnvSplitStringAbbreviations(t *testing.T) {
+	expectCases(t, []string{
+		`env --split 'git push'`,
+		`env --spl='git push'`,
+		`env --s 'git push'`,
+		`env --split-string='git push'`,
+	}, []string{
+		`env --split 'git status'`,
+		`env --spl='git log' --grep push`,
+	})
+}
