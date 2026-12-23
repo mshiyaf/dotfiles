@@ -21,6 +21,8 @@ const cacheHome = path.join(process.env.XDG_CACHE_HOME || path.join(home, ".cach
 const agyHome = path.join(home, ".gemini", "antigravity-cli");
 // Bump when parsing or the tables change, so old caches are rebuilt.
 const schemaVersion = 2;
+// Marks the index as ours in the SQLite header ("aise").
+const applicationId = 0x61697365;
 // Per transcript, both on disk and decompressed. The largest real ones are a little over 100 MiB.
 const maxTranscriptMiB = 256;
 const maxTranscriptBytes = maxTranscriptMiB * 1024 * 1024;
@@ -351,14 +353,51 @@ function accountMarkers(): Map<string, string> {
   return new Map([...found].map(([key, value]) => [key, value.account]));
 }
 
-function openCache(): Database {
-  process.umask(0o077);
+// The index holds transcript text, so it is only used if nobody else could have placed or can read it.
+function checkCacheFiles(file: string) {
   fs.mkdirSync(cacheHome, { recursive: true, mode: 0o700 });
+  const directory = fs.lstatSync(cacheHome);
+  if (!directory.isDirectory() || directory.uid !== process.getuid!()) {
+    throw new Error(`Refusing ${cacheHome}: it must be a folder of your own, not a link.`);
+  }
   fs.chmodSync(cacheHome, 0o700);
+  for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+    const stat = fs.lstatSync(`${file}${suffix}`, { throwIfNoEntry: false });
+    if (stat && (!stat.isFile() || stat.uid !== process.getuid!() || stat.nlink > 1 || (stat.mode & 0o777) !== 0o600)) {
+      throw new Error(`Refusing ${file}${suffix}: expected your own private file (mode 0600). Remove it and rerun.`);
+    }
+  }
+}
+
+// An empty database, or one this tool made. Nothing is written while finding out.
+function isOurs(db: Database): boolean {
+  try {
+    return db.transaction(() => {
+      const { application_id } = db.query("PRAGMA application_id").get() as { application_id: number };
+      return application_id === applicationId ||
+        (application_id === 0 && !db.query("SELECT 1 FROM sqlite_master").get());
+    })();
+  } catch (error) {
+    if ((error as { code?: string }).code === "SQLITE_NOTADB") return false;
+    throw error;
+  }
+}
+
+function openCache(): Database {
   const file = path.join(cacheHome, "index.sqlite");
-  const db = new Database(file, { create: true });
-  fs.chmodSync(file, 0o600);
+  checkCacheFiles(file);
+  let db = new Database(file, { create: true });
   db.run("PRAGMA busy_timeout = 120000");
+  if (!isOurs(db)) {
+    db.close();
+    const aside = `${file}.aside-${Date.now()}`;
+    for (const suffix of ["", "-wal", "-shm", "-journal"]) {
+      if (fs.existsSync(`${file}${suffix}`)) fs.renameSync(`${file}${suffix}`, `${aside}${suffix}`);
+    }
+    console.error(`ai-sessions: ${file} was not made by this tool; moved it to ${aside} and started a new index.`);
+    db = new Database(file, { create: true });
+    db.run("PRAGMA busy_timeout = 120000");
+  }
   db.run("PRAGMA journal_mode = WAL");
   db.transaction(() => {
     const { user_version } = db.query("PRAGMA user_version").get() as { user_version: number };
@@ -368,6 +407,7 @@ function openCache(): Database {
     db.run(`CREATE TABLE files (path TEXT PRIMARY KEY, tool TEXT, id TEXT, sub INTEGER, mtime REAL, size INTEGER,
       cwd TEXT, first TEXT, last INTEGER, account TEXT, body TEXT, lower TEXT, skipped TEXT)`);
     db.run("CREATE TABLE accounts (key TEXT PRIMARY KEY, account TEXT)");
+    db.run(`PRAGMA application_id = ${applicationId}`);
     db.run(`PRAGMA user_version = ${schemaVersion}`);
   }).immediate();
   return db;
@@ -674,6 +714,8 @@ function open(tool: Tool, id: string, inHc: boolean) {
 }
 
 function main() {
+  // Everything this process creates is private.
+  process.umask(0o077);
   const [command, ...rest] = process.argv.slice(2);
   if (command === "--help" || command === "-h" || command === "help") usage(0);
   if (command === "search") {

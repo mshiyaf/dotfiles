@@ -307,6 +307,57 @@ describe("ai-sessions transcript files", () => {
   });
 });
 
+describe("ai-sessions index", () => {
+  const index = (space: Workspace) => path.join(space.cache, "ai-sessions/index.sqlite");
+
+  test("refuses an index, or journal, that is a link or not private", () => {
+    for (const suffix of ["", "-wal", "-shm"]) {
+      const space = workspace();
+      const target = path.join(space.root, "target");
+      write(target, "keep me");
+      fs.chmodSync(target, 0o600);
+      link(target, `${index(space)}${suffix}`);
+      const result = run(space, ["search", "zebra"]);
+      expect(result.code).toBe(1);
+      expect(result.err).toContain("Refusing");
+      expect(fs.readFileSync(target, "utf8")).toBe("keep me");
+    }
+    const space = workspace();
+    write(index(space), "");
+    fs.chmodSync(index(space), 0o644);
+    expect(run(space, ["search", "zebra"]).err).toContain("Refusing");
+  });
+
+  test("refuses a cache folder that is a link", () => {
+    const space = workspace();
+    const target = path.join(space.root, "target");
+    fs.mkdirSync(target);
+    link(target, path.join(space.cache, "ai-sessions"));
+    expect(run(space, ["search", "zebra"]).code).toBe(1);
+    expect(fs.readdirSync(target)).toEqual([]);
+  });
+
+  test("moves a database it did not make aside without touching its tables", () => {
+    for (const foreign of ["database", "text"]) {
+      const space = workspace();
+      fs.mkdirSync(path.dirname(index(space)), { recursive: true });
+      if (foreign === "database") {
+        const db = new Database(index(space), { create: true });
+        db.run("CREATE TABLE files (keep TEXT)");
+        db.run("INSERT INTO files VALUES ('foreign-row')");
+        db.close();
+      } else write(index(space), "not a database, but someone's file\n".repeat(20));
+      fs.chmodSync(index(space), 0o600);
+      const before = fs.readFileSync(index(space));
+      const result = run(space, ["search", "zebra", "--json"]);
+      expect(result.err).toContain("moved it to");
+      expect(JSON.parse(result.out).results).toHaveLength(2);
+      const aside = fs.readdirSync(path.dirname(index(space))).find((name) => /^index\.sqlite\.aside-\d+$/.test(name))!;
+      expect(fs.readFileSync(path.join(path.dirname(index(space)), aside))).toEqual(before);
+    }
+  });
+});
+
 describe("ai-sessions unusual files", () => {
   const limit = 256 * 1024 * 1024;
 
