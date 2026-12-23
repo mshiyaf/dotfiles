@@ -1397,3 +1397,21 @@ func TestSuCommands(t *testing.T) {
 		}
 	}
 }
+
+// Phase 4 fuzz gate: mvdan's bash parser leaves the first assignment after
+// coproc among the command's words.
+func TestBashCoprocAssignments(t *testing.T) {
+	for _, d := range allDialects {
+		for _, c := range []string{
+			"bash -c 'coproc A=1 git push'", "bash -c 'coproc A=1 B=2 git push'", "bash -c 'coproc A=1 env git push'",
+			"bash -c 'coproc A=1 git-push'",
+			"bash -c 'coproc GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push git p'",
+		} {
+			expectRule(t, c, d, "push")
+		}
+		for _, c := range []string{"bash -c 'coproc A=1 git status'", "bash -c 'coproc A=1 ls'", "bash -c 'coproc A=1'"} {
+			expectRule(t, c, d, "")
+		}
+	}
+	expectRule(t, "coproc A=1 git push", "bash", "push")
+}

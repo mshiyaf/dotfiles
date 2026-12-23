@@ -296,11 +296,37 @@ func (w *walker) command(c syntax.Command) *finding {
 	case *syntax.TimeClause:
 		return w.stmt(x.Stmt)
 	case *syntax.CoprocClause:
-		return first(w.word(x.Name), w.stmt(x.Stmt))
+		return first(w.word(x.Name), w.stmt(x.Stmt), w.coprocAssignments(x.Stmt))
 	case *syntax.TestDecl:
 		return first(w.word(x.Description), w.stmt(x.Body))
 	}
 	return unsupported(c)
+}
+
+// coprocAssignments reads the command after a leading assignment that mvdan's
+// bash parser keeps among a coproc's words.
+func (w *walker) coprocAssignments(s *syntax.Stmt) *finding {
+	call, ok := s.Cmd.(*syntax.CallExpr)
+	if !w.inference || !ok {
+		return nil
+	}
+	for _, args := range w.expandWords(call.Args) {
+		child := skipLiteralAssignments(args)
+		if len(child) == len(args) {
+			continue
+		}
+		ctx := w.base
+		for _, a := range args[:len(args)-len(child)] {
+			name, val, _ := strings.Cut(a.text, "=")
+			ctx = ctx.withEnv(name, knownValue(val))
+		}
+		ctx = ctx.withAssignments(call.Assigns)
+		ctx.shellChanged = ctx.shellChanged || w.aliasContextChanged(ctx.env[len(w.base.env):])
+		if f := w.callWithContext(child, s.Redirs, ctx, 0); f != nil {
+			return f
+		}
+	}
+	return nil
 }
 
 func (w *walker) loop(l syntax.Loop) *finding {
