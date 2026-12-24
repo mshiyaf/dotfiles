@@ -17,7 +17,10 @@ func (w *walker) call(args []value, redirs []*syntax.Redirect) *finding {
 
 func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	f := w.nextWord(args, redirs, ctx, depth)
-	if f != nil || !w.inference || len(args) < 2 || args[0].known {
+	if f != nil || !w.inference || len(args) == 0 || args[0].known {
+		return f
+	}
+	if f := w.unknownShell(args[0], args[1:], redirs, ctx); f != nil || len(args) == 1 {
 		return f
 	}
 	if f := w.unknownInFolder(args[0], args[1:], ctx); f != nil {

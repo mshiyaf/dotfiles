@@ -1,6 +1,7 @@
 package main
 
 import (
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -72,6 +73,46 @@ func (w *walker) unknownInFolder(a value, args []value, ctx gitContext) *finding
 		case "push", "git-unknown-subcommand", "git-option-fields", "word-limit":
 			return f
 		}
+	}
+	return nil
+}
+
+// unknownShell reads the here-strings and here-documents of a program that can be
+// any shell, and its arguments joined as eval joins them. A here-document counts
+// only for a push itself, since many other programs read one.
+func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
+	if a.text != "" && !anyInFolder(a) && !a.glob {
+		return nil // possibleShell reads a name that can be a shell's.
+	}
+	ctx.shellText = true
+	read := func(c *codeText, rules ...string) *finding {
+		c.mentions = false
+		for _, d := range []dialect{bash, zsh} {
+			if f := w.checkCode(c, d, ctx); f != nil && slices.Contains(rules, f.Rule) {
+				return f
+			}
+		}
+		return nil
+	}
+	for _, r := range redirs {
+		var f *finding
+		switch r.Op {
+		case syntax.WordHdoc:
+			f = read(&codeText{texts: w.redirectText(r)}, "push", "git-unknown-subcommand", "git-option-fields")
+		case syntax.Hdoc, syntax.DashHdoc:
+			f = read(&codeText{texts: w.redirectText(r)}, "push")
+		}
+		if f != nil {
+			return f
+		}
+	}
+	// It can also be su, which takes its -c after a user's name.
+	ctx.input = nil
+	if f := w.su("su", args, nil, ctx, 0); f != nil && f.Rule == "push" {
+		return f
+	}
+	if slices.ContainsFunc(args, func(a value) bool { return strings.ContainsAny(a.code(), " \t\n;&|()<>") }) {
+		return read(w.joinedCode(args), "push")
 	}
 	return nil
 }

@@ -1277,12 +1277,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Here $x runs a word that is not git, or a quoted text, and no later word starts a push. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
-    commands: [
-      "$x grep -c 'git push' notes.txt",
-    ],
-  },
-  {
     reason: "Python raises ValueError on the apostrophe in the heredoc passed to node through hc run. (oracle: parked run, hc unexercised, representative shell source produced no push)",
     commands: [
       "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",

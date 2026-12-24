@@ -39,7 +39,6 @@ func TestUnknownProgramRunsLaterWords(t *testing.T) {
 		// With x=ssh the remote shell runs the second command.
 		`$x git commit -m "a; git push later"`,
 	}, []string{
-		`$x grep -c 'git push' notes.txt`,
 		`$x log git status`,
 		`args=(a b); $PY run "${args[@]}"`,
 		`$PY -m tool run "$@"`,
@@ -168,5 +167,40 @@ func TestVariableInShellArgumentBeforeSubcommand(t *testing.T) {
 		"sh <<E\ngit -C /r log $x\nE",
 		`xargs -I{} sh -c "git -C '{}' log"`,
 		`xargs -I{} sh -c "git log {}"`,
+	})
+}
+
+// An unknown program can be a shell, which runs the text it is given as input,
+// or eval, which runs its joined arguments.
+func TestUnknownProgramAsShell(t *testing.T) {
+	expectCases(t, []string{
+		`"$runner" <<< 'git push'`,
+		`$runner <<< 'git push'`,
+		`$runner -s <<< "cd r && git push"`,
+		`"$DIR/$sh" <<< 'git push'`,
+		`"$DIR/$sh" -c 'git push'`,
+		`$DIR/* <<< 'git push'`,
+		`sudo $runner <<< 'git push'`,
+		`$x -u root $runner <<< 'git push'`,
+		`"$runner" <<< "git $op"`,
+		`"$runner" <<< "git -C $d push"`,
+		`"$runner" <<< $'git push\n'`,
+		"$runner <<E\ngit push\nE",
+		"$runner <<'E'\ncd r\ngit push\nE",
+		"$runner -s -- a <<-E\n\tgit push\n\tE",
+		`bash -c '"$runner" <<< "git push"'`,
+		`$x 'cd r;' 'git push'`,
+		`$x 'cd r; git' push`,
+		`$x -c 'git push'`,
+		`$x user -c 'git push'`,
+		`$x grep -c 'git push' notes.txt`, // su grep -c runs it
+		`$x 'git' 'push'`,
+	}, []string{
+		`"$runner" <<< 'git status'`,
+		`"$runner" <<< "$text"`,
+		`$PAGER <<< 'do not git push'`,
+		`cat <<< 'git push'`,
+		"$runner <<E\nnote: git push\nE",
+		"$runner <<E\ngit $x\nls $y\nE",
 	})
 }
