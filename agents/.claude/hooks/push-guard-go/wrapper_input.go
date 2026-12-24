@@ -141,7 +141,32 @@ func (w *walker) xargs(child []value, invocation wrapperInvocation, redirs []*sy
 	if f := w.callWithContext(args, redirs, ctx, depth+1); f != nil || !w.inference {
 		return f
 	}
+	if named, ok := withReplacement(child, invocation.replace); ok {
+		if f := w.callWithContext(named, redirs, ctx, depth+1); f != nil {
+			return f
+		}
+	}
 	return w.apart(func(w *walker) *finding { return w.xargsLines(child, invocation, redirs, ctx, depth) })
+}
+
+// withReplacement keeps the text around xargs' replacement string and around the
+// other unknown parts, as in xargs -I{} sh -c "git -C $x log {}".
+func withReplacement(child []value, replacement *value) (named []value, found bool) {
+	if replacement == nil || !replacement.known || replacement.text == "" {
+		return nil, false
+	}
+	named = slices.Clone(child)
+	for i, a := range named {
+		code := a.code()
+		if a.known && !strings.Contains(code, replacement.text) || a.multi || a.word == nil {
+			continue
+		}
+		code = strings.ReplaceAll(code, replacement.text, unknownField)
+		named[i] = printedValue(code)
+		named[i].multi, named[i].word = false, a.word
+		found = true
+	}
+	return named, found
 }
 
 // xargsLines reads the command once for each line of the known input texts.

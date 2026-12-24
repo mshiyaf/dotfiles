@@ -14,6 +14,10 @@ import (
 // program can be ssh, sudo or another wrapper with options and operands of its
 // own. A finding counts when it is a push, or when the word names git: an
 // argument such as "$x" is no evidence of anything else.
+//
+// The program can also hand a word to a shell, as ssh does with 'cd r && git
+// push'. A word with more than one command in it is read as code; a lone
+// 'git push' can as well be a search pattern or a message, and stays allowed.
 func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	if w.laterRead {
 		return nil // An enclosing call already reads each of these words.
@@ -22,13 +26,26 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 	child.laterRead = true
 	return child.apart(func(w *walker) *finding {
 		for i, a := range args {
+			if code := a.code(); strings.ContainsAny(code, ";&|\n(`") && mentionsPush(code) {
+				c := &codeText{texts: []string{code}}
+				if f := first(w.checkCode(c, bash, ctx), w.checkCode(c, zsh, ctx)); f != nil && f.Rule == "push" {
+					return f
+				}
+			}
+			// ssh joins its words into one line for the remote shell.
+			if a.known && a.text != "" && !strings.ContainsAny(a.text, " \t\n") {
+				if f := w.remoteCode(args[i:], ctx); f != nil && f.Rule == "push" {
+					return f
+				}
+			}
 			f := w.callWithContext(args[i:], redirs, ctx, depth+1)
 			if f == nil {
 				continue
 			}
 			git := a.known && (programName(a.text) == "git" || strings.HasPrefix(programName(a.text), "git-")) ||
 				!a.known && a.text != "" && a.couldName("git")
-			if f.Rule == "push" || git {
+			// An array can hold the push that the text mentions.
+			if f.Rule == "push" || git || f.Rule == "array-command" && w.inspection.pushText {
 				return f
 			}
 		}

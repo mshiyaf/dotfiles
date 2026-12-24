@@ -24,10 +24,30 @@ func TestUnknownProgramRunsLaterWords(t *testing.T) {
 		`$x host g$y push`,
 		`$x host nohup git push`,
 		`bash -c '$x host git push'`,
+		`$ssh host 'cd r && git push'`,
+		`"$SSH" -p 22 host "cd $d; git push origin main"`,
+		"$x host '\ngit push'",
+		`$x host 'echo $(git push)'`,
+		`a=(git push); $x -u root $a`,
+		`a=(git push); env -- A=b $x -c k=$v "${a[@]}"`,
+		"a=(git push); source /dev/stdin <<< '$G -C . ${a[@]}'",
+		// ssh joins its words, and the remote shell splits them again.
+		`$x command git -c 'alias.p=!git push' status`,
+		`$x host git -c 'alias.p=!git push' status`,
+		`$x host env command' git push # it'`,
+		`$x env git -C '' stash push origin`,
+		// With x=ssh the remote shell runs the second command.
+		`$x git commit -m "a; git push later"`,
 	}, []string{
 		`$x grep -c 'git push' notes.txt`,
-		`$x git commit -m "a; git push later"`,
 		`$x log git status`,
+		`args=(a b); $PY run "${args[@]}"`,
+		`$PY -m tool run "$@"`,
+		`$ssh host 'cd r && make'`,
+		`$x commit -m 'git push fix'`,
+		`$x grep 'git push' notes.txt`,
+		`$x git log --grep 'git push'`,
+		`$x git stash push -m "wip now"`,
 		`$x host 'ls'`,
 		`$DOCKER push img`,
 		`$EDITOR notes.txt`,
@@ -106,4 +126,30 @@ func TestLaterCodeThatZshReadsDifferently(t *testing.T) {
 			t.Errorf("%q: %+v", c, f)
 		}
 	}
+}
+
+// In "git -C $x log" the outer shell puts the text of $x into the code, and the
+// inner one splits it, whatever shell it is: x='. push' pushes.
+func TestVariableInShellArgumentBeforeSubcommand(t *testing.T) {
+	expectCases(t, []string{
+		`bash -c "git -C $x log"`,
+		`zsh -c "git -C $x log"`,
+		`sh -c "cd /r && git --git-dir=$x status"`,
+		`bash -c "git -c k=$v status"`,
+		`env A=b bash -lc "git -C /r/$x log"`,
+		"sh <<E\ngit -C $x log\nE",
+		`sh <<< "git -C $x log"`,
+		`su -c "git -C $x log"`,
+		`xargs -I{} sh -c "git -C $x log {}"`,
+	}, []string{
+		`bash -c "git -C '$x' log"`,
+		`bash -c "git -C \"$x\" log"`,
+		`bash -c "git log $x"`,
+		`bash -c "cd $x && git status"`,
+		`bash -c "git -C /r log $x"`,
+		"cat <<E\ngit -C $x log\nE",
+		"sh <<E\ngit -C /r log $x\nE",
+		`xargs -I{} sh -c "git -C '{}' log"`,
+		`xargs -I{} sh -c "git log {}"`,
+	})
 }

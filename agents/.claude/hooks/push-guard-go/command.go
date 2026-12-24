@@ -484,6 +484,14 @@ func (w *walker) su(prog string, args []value, redirs []*syntax.Redirect, ctx gi
 		if f := w.wrapperCode([]value{v}, ctx); f != nil {
 			return f
 		}
+		if !v.known && w.inference {
+			ctx := ctx
+			ctx.shellText = true
+			c := w.valueCode(v)
+			if f := first(w.checkCode(c, bash, ctx), w.checkCode(c, zsh, ctx)); f != nil {
+				return f
+			}
+		}
 		// The user's shell may be zsh. Only bash's reading must parse.
 		if v.known {
 			if f := w.inspection.parseAndWalk(v.text, zsh, false, w.depth+1, ctx); f != nil {

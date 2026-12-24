@@ -46,7 +46,7 @@ func TestHeredocCodeWithExpansions(t *testing.T) {
 		"bash -c 'coproc sh <<E\ngit push\nE'",
 	}, []string{
 		"sh <<E\necho $HOME\ngit status\nE",
-		"sh <<E\ngit -C $HOME status\nE",
+		"sh <<E\ngit -C \"$HOME\" status\nE",
 		"bash <<'E'\necho pushing\nE",
 		`sh <<< "ls $x"`,
 		"{ cat; } <<E\ngit push\nE",

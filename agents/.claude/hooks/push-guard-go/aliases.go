@@ -26,6 +26,7 @@ type inspection struct {
 	ownZsh    bool // see reading
 	reads     map[string]aliasRead
 	deadline  time.Time
+	pushText  bool // some text read so far mentions a push
 }
 
 type aliasRead struct {

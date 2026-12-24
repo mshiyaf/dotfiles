@@ -22,6 +22,7 @@ type gitContext struct {
 	args        []value         // positional parameters, for the next parse only
 	interactive bool            // the shell may treat # as an ordinary character
 	generated   bool            // the code may hold unknownField
+	shellText   bool            // a local shell reads the code, which can have unknown parts
 	unclear     map[string]bool // code variables with values that vars does not hold
 	aliases     []shellAlias
 	ownPrinters bool // a function may replace echo or printf
@@ -125,6 +126,9 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			if a.multi || !strings.HasPrefix(a.prefix, "-") {
 				return unknownGitSubcommand()
 			}
+			if ctx.shellText && splitsAgain(a) {
+				return gitOptionFields()
+			}
 			name, _, attached := strings.Cut(a.prefix, "=")
 			if attached {
 				if f := w.optionCode(name, attachedValue(a), ctx); f != nil {
@@ -183,6 +187,9 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			}
 			i++
 			v := args[i]
+			if ctx.shellText && splitsAgain(v) {
+				return gitOptionFields()
+			}
 			if v.multi || v.brace {
 				one, empty := false, false
 				if opt.path {
@@ -209,6 +216,15 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 		}
 	}
 	return nil
+}
+
+// splitsAgain reports a word with an unknown part outside quotes that the outer
+// shell put into the code: in bash -c "git -C $x log" the inner shell splits it.
+func splitsAgain(v value) bool {
+	return v.word != nil && slices.ContainsFunc(v.word.Parts, func(p syntax.WordPart) bool {
+		x, ok := p.(*syntax.ParamExp)
+		return ok && x.Param != nil && x.Param.Value == unknownMark
+	})
 }
 
 func gitOptionFields() *finding {

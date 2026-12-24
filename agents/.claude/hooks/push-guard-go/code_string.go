@@ -37,6 +37,7 @@ func (c constants) inheritConstants(outer constants) {
 func (w *walker) unknownCode(v value, d dialect, ctx gitContext) *finding {
 	c := w.valueCode(v)
 	c.mentions = c.mentions || ctx.inputMentions()
+	ctx.shellText = true
 	// The unknown part can be the input, as in sh -c "$(cat)".
 	return first(w.checkCode(c, d, ctx), w.inputCode(d, ctx))
 }

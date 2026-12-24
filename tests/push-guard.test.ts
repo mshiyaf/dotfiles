@@ -1303,11 +1303,7 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
   {
     reason: "Here $x runs a word that is not git, or a quoted text, and no later word starts a push. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
     commands: [
-      "$x gh pr create --body 'Document `git push`'",
-      "$x git commit -m \"a; git push later\"",
-      "$x git commit -m 'Document $(git push)'",
       "$x grep -c 'git push' notes.txt",
-      "$x watch -xn1 echo 'ok; git push'",
     ],
   },
   {
