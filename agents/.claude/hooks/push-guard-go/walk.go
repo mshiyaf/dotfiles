@@ -176,7 +176,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
 	constants.inheritConstants(base.vars)
 	args, outer := base.args, base
-	base.args, base.interactive, base.aliasesDone, base.functionsDone, base.evalsDone = nil, false, false, false, false
+	base.args, base.interactive, base.aliasesDone, base.functionsDone, base.evalRounds = nil, false, false, false, 0
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,

@@ -28,7 +28,7 @@ type gitContext struct {
 	aliasesDone bool // the text of the next parse has its aliases replaced
 	// The text of the next parse defines the functions of zsh's functions table.
 	functionsDone bool
-	evalsDone     bool // the text of the next parse has its evals of literal words replaced
+	evalRounds    int // how often the text of the next parse had its evals of literal words replaced
 }
 
 type gitEnvVar struct {

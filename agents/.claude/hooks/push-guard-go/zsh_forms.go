@@ -543,9 +543,11 @@ func (w *walker) userShellCode(prog string, code value, ctx gitContext) *finding
 
 // evalReplaced reads the text again with each eval of literal words replaced by
 // the code it runs, so that what that code sets, such as a variable or a
-// function, is known to the commands after it.
+// function, is known to the commands after it. The code can hold another
+// eval of literal words, so the result is read in the same way, up to
+// maxEvalRounds times; one more asks.
 func (w *walker) evalReplaced(src string, base gitContext) *finding {
-	if w.forms == nil || base.evalsDone || !strings.Contains(src, "eval") {
+	if w.forms == nil || !strings.Contains(src, "eval") {
 		return nil
 	}
 	type edit struct {
@@ -582,6 +584,9 @@ func (w *walker) evalReplaced(src string, base gitContext) *finding {
 	if len(edits) == 0 {
 		return nil
 	}
+	if base.evalRounds >= maxEvalRounds {
+		return &finding{Rule: "word-limit", Detail: "evals of literal words nested too deep"}
+	}
 	slices.SortFunc(edits, func(a, b edit) int { return a.start - b.start })
 	var b strings.Builder
 	last := 0
@@ -595,6 +600,9 @@ func (w *walker) evalReplaced(src string, base gitContext) *finding {
 		last = e.end
 	}
 	b.WriteString(src[last:])
-	base.evalsDone = true
+	base.evalRounds++
 	return w.inspection.walkSource(b.String(), w.dialect, false, w.depth+1, base, nil)
 }
+
+// maxEvalRounds is how deep evals of literal words are read inside each other.
+const maxEvalRounds = 4

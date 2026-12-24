@@ -346,3 +346,24 @@ func TestExpansionBoundUnknown(t *testing.T) {
 	expectCases(t, nil, []string{many(16, "x=ls.x; echo ${x:r} push")})
 	expectZshAllow(t, `x=git; echo ${(V)x} push`)
 }
+
+// An eval of literal words can hold another, to a fixed depth; past it the
+// command asks.
+func TestNestedEvalAssignments(t *testing.T) {
+	expectCases(t, []string{
+		`eval 'eval g=git'; $g push`,
+		`eval "eval 'eval g=git'"; $g push`,
+		`eval 'eval "eval \"eval g=git\""'; $g push`,
+		`eval 'eval "eval \"eval \\\"eval g=git\\\"\""'; $g push`,
+	}, []string{
+		`eval 'eval g=git'; $g status`,
+		`eval 'eval x=1'; echo $x`,
+	})
+	deep := "g=git"
+	for range 6 {
+		deep = "eval " + sq(deep)
+	}
+	expectRule(t, deep+"; $g status", "zsh", "word-limit")
+}
+
+func sq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }
