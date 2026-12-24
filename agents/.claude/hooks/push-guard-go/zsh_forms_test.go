@@ -366,4 +366,19 @@ func TestNestedEvalAssignments(t *testing.T) {
 	expectRule(t, deep+"; $g status", "zsh", "word-limit")
 }
 
+// The destination of an array writer can come from a variable; when it is not
+// known, any variable can be written.
+func TestArrayWriterNamedDestination(t *testing.T) {
+	expectZshCases(t, []string{
+		`n=a; set -A "$n" git push; $a`,
+		`n=a; read -A $n <<< 'git push'; $a`,
+		`n=x; print -v $n git; $x push`,
+		`set -A "$n" git push; $a`,
+		`read -A "$1" <<< 'git push'; $b`,
+	}, []string{
+		`n=a; set -A "$n" git status; echo $a`,
+	})
+	expectDeny(t, `n=x; printf -v "$n" git; $x push`)
+}
+
 func sq(s string) string { return "'" + strings.ReplaceAll(s, "'", `'\''`) + "'" }

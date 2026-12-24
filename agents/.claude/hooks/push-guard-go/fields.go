@@ -571,7 +571,7 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 				if w.forms != nil {
 					// Only the walk for the zsh forms knows these writers.
 					name := param.Param.Value
-					v.array = v.array || w.forms.written[name] || w.dialect == zsh && name == "argv"
+					v.array = v.array || w.forms.written[name] || w.forms.anyWritten || w.dialect == zsh && name == "argv"
 				}
 			}
 			if v.known {

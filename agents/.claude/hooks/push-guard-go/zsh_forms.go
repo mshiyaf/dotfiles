@@ -18,6 +18,7 @@ type formState struct {
 	globValues bool            // the values of variables can be patterns
 	written    map[string]bool // variables that builtins fill with text of the command
 	dropped    bool            // the expansion being read left out a known value
+	anyWritten bool            // a builtin fills a variable whose name is not known
 }
 
 var namesGlobSubst = regexp.MustCompile(`(?i)glob_?subst`)
@@ -26,7 +27,8 @@ func (w *walker) collectForms(src string) *formState {
 	if w.dialect == zsh {
 		attachModifiers(w.file)
 	}
-	forms := &formState{globValues: namesGlobSubst.MatchString(src), written: writtenVars(w.file, w.dialect)}
+	forms := &formState{globValues: namesGlobSubst.MatchString(src)}
+	forms.written, forms.anyWritten = w.writtenVars()
 	// Such a builtin can run after any literal assignment of the name.
 	for name := range forms.written {
 		delete(w.arrayLiterals, name)
@@ -40,8 +42,12 @@ func (w *walker) collectForms(src string) *formState {
 // writtenVars finds the variables that builtins fill with words, such as
 // read -A, set -A, print -v, zstyle -a and printf -v. Their values can
 // supply a command, as arrays do.
-func writtenVars(file *syntax.File, d dialect) map[string]bool {
-	written := map[string]bool{}
+//
+// A destination such as "$n" is read through the values the guard knows. When
+// it cannot be known, any variable can be written: anyWritten is true.
+func (w *walker) writtenVars() (written map[string]bool, anyWritten bool) {
+	written = map[string]bool{}
+	file, d := w.file, w.dialect
 	syntax.Walk(file, func(node syntax.Node) bool {
 		call, ok := node.(*syntax.CallExpr)
 		if !ok {
@@ -56,8 +62,19 @@ func writtenVars(file *syntax.File, d dialect) map[string]bool {
 			args[i] = evalWord(word)
 		}
 		mark := func(i int) {
-			if i < len(args) && args[i].known {
-				target, _, _ := strings.Cut(args[i].text, "?")
+			if i >= len(args) {
+				return
+			}
+			texts := []string{args[i].text}
+			if !args[i].known {
+				texts = w.wordCode(words[i]).texts
+			}
+			for _, text := range texts {
+				if strings.Contains(text, unknownField) {
+					anyWritten = true
+					continue
+				}
+				target, _, _ := strings.Cut(text, "?")
 				target, _, _ = strings.Cut(target, "[")
 				if syntax.ValidName(target) {
 					written[target] = true
@@ -117,7 +134,7 @@ func writtenVars(file *syntax.File, d dialect) map[string]bool {
 		}
 		return true
 	})
-	return written
+	return written, anyWritten
 }
 
 // qualifierCode checks the code in the glob qualifiers of a zsh pattern, such
