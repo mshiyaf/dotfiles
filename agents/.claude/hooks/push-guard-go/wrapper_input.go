@@ -117,6 +117,11 @@ func (w *walker) xargs(child []value, invocation wrapperInvocation, redirs []*sy
 	if len(child) == 0 {
 		return nil // The default executable is echo.
 	}
+	if w.inference {
+		for _, file := range invocation.argFiles {
+			_, ctx = w.fileLines(file, ctx)
+		}
+	}
 	args := append([]value(nil), child...)
 	if replacement := invocation.replace; replacement != nil {
 		for i, arg := range args {
@@ -188,6 +193,11 @@ func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitCon
 			return f
 		}
 	}
+	if w.inference && !invocation.filesRead {
+		if f := w.parallelFiles(template, inputs, invocation, ctx); f != nil {
+			return f
+		}
+	}
 	if len(template) == 0 {
 		if w.inference {
 			return w.parallelJobs(args, ctx)
@@ -236,6 +246,85 @@ func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitCon
 		return w.replacedJobs(template, choices, ctx)
 	}
 	return nil
+}
+
+// parallelFiles reads parallel with the lines of its argument files, or of its
+// input, as arguments after :::.
+func (w *walker) parallelFiles(template, inputs []value, invocation wrapperInvocation, ctx gitContext) *finding {
+	var sources []value
+	for _, file := range invocation.argFiles {
+		sources = append(sources, knownValue("::::"), file)
+	}
+	sources = append(sources, inputs...)
+	if len(sources) == 0 {
+		sources = []value{knownValue("::::"), knownValue("-")}
+	}
+	args := slices.Clone(template)
+	var marker value
+	files, read := false, false
+	for _, v := range sources {
+		if v.known && parallelInputs[v.text] {
+			files = strings.HasPrefix(v.text, "::::")
+			marker = v
+			if files {
+				marker = knownValue(strings.TrimPrefix(v.text, ":"))
+			} else {
+				args = append(args, marker)
+			}
+			continue
+		}
+		if !files {
+			args = append(args, v)
+			continue
+		}
+		// Each file is a source of its own.
+		lines, with := w.fileLines(v, ctx)
+		subst := with.input != ctx.input
+		ctx = with
+		read = read || subst || len(lines) > 0
+		args = append(append(args, marker), lines...)
+		if subst || len(lines) == 0 {
+			// The file can hold more than what the guard sees.
+			args = append(args, unknownInput())
+		}
+	}
+	if !read {
+		return nil
+	}
+	invocation.argFiles, invocation.inputUnknown, invocation.filesRead = nil, false, true
+	return w.parallel(args, invocation, ctx)
+}
+
+// fileLines returns the lines of an argument file that is text of this command:
+// a process substitution, or the input. The context returned has the text of
+// the file as input too, for the mention rule.
+func (w *walker) fileLines(file value, ctx gitContext) ([]value, gitContext) {
+	var texts []string
+	if file.word != nil {
+		for _, part := range file.word.Parts {
+			if x, ok := part.(*syntax.ProcSubst); ok {
+				in := &codeInput{w: w, stmts: x.Stmts, outer: ctx.input}
+				ctx.input = in
+				texts = append(texts, in.content().texts...)
+			}
+		}
+	}
+	if file.known && (file.text == "-" || descriptorPath(file.text)) {
+		for in := ctx.input; in != nil; in = in.outer {
+			texts = append(texts, in.content().texts...)
+		}
+	}
+	var lines []value
+	seen := map[string]bool{}
+	for _, text := range texts {
+		for line := range strings.SplitSeq(text, "\n") {
+			if strings.TrimSpace(line) != "" && !seen[line] {
+				seen[line] = true
+				lines = append(lines, printedValue(line))
+			}
+		}
+	}
+	return lines, ctx
 }
 
 // replacedJob puts a job's arguments in the place of parallel's replacement
@@ -338,20 +427,4 @@ func parallelInputStart(args []value) int {
 		}
 	}
 	return len(args)
-}
-
-// argumentFile reads a file of jobs that is text of this command. Its name can
-// be attached to the option, as in --arg-file=<(...).
-func (w *walker) argumentFile(file value, ctx gitContext) *finding {
-	if file.word == nil {
-		return nil
-	}
-	for _, part := range file.word.Parts {
-		if x, ok := part.(*syntax.ProcSubst); ok {
-			if f := w.substCode(x, bash, ctx); f != nil {
-				return f
-			}
-		}
-	}
-	return nil
 }

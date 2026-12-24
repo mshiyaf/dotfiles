@@ -346,6 +346,55 @@ func TestParallelWithoutTemplate(t *testing.T) {
 	})
 }
 
+// The jobs of parallel, and the input of xargs, can come from a file that is
+// text of this command. Each line is an argument of the template.
+func TestArgumentFiles(t *testing.T) {
+	expectCases(t, []string{
+		`parallel sh -c {} :::: <(printf '%s\n' 'git push')`,
+		`parallel sh -c {} :::: <(printf 'git %s%s' pu sh)`,
+		`parallel sh -c :::: <(echo 'git push')`,
+		`parallel -a <(echo 'git push') sh -c {}`,
+		`parallel -a <(printf 'git %s%s' pu sh) sh -c {}`,
+		`parallel --arg-file <(echo 'git push') sh -c {}`,
+		`parallel --arg-file=<(echo 'git push') sh -c {}`,
+		`parallel -a <(echo ls) -a <(echo 'git push') sh -c {}`,
+		`parallel -a <(echo ls) -a <(echo 'git push') sh -c {2}`,
+		`parallel -a <(echo 'git push')`,
+		`parallel -a <(echo git) ::: push`,
+		`parallel :::: <(echo git) ::: push`,
+		`parallel :::: <(printf 'git %s%s' pu sh)`,
+		`parallel {1} {2} :::: <(echo git) :::: <(echo push)`,
+		`parallel {1} {2} :::: <(echo git) <(echo push)`,
+		`parallel {1} {2} ::: git :::: <(echo push)`,
+		`parallel {1} {2} ::: git ::::+ <(echo push)`,
+		`parallel git {} :::: <(echo push)`,
+		`parallel -I, sh -c , :::: <(echo 'git push')`,
+		`parallel -I, -a <(echo 'git push') sh -c ,`,
+		`parallel sh -c {} :::: <(cat f | sed 's/^/git push /')`,
+		`parallel sh -c {} :::: - <<< 'git push'`,
+		`parallel sh -c {} :::: /dev/stdin <<< 'git push'`,
+		`printf 'git %s%s' pu sh | parallel sh -c {}`,
+		`printf 'git %s%s' pu sh | parallel sh -c {} :::: -`,
+		`printf 'git %s%s' pu sh | parallel -a - sh -c {}`,
+		"parallel sh -c {} <<E\nls\ngit push\nE",
+		`xargs -a <(echo 'git push') -I{} sh -c {}`,
+		`xargs --arg-file <(echo 'git push') -I{} sh -c {}`,
+		`xargs -a <(printf 'git %s%s' pu sh) -I{} sh -c {}`,
+		`xargs -a <(printf 'git %s%s' pu sh) -d '\n' sh -c`,
+	}, []string{
+		`parallel echo {} :::: <(echo 'git push')`,
+		`parallel sh -c {} :::: <(echo 'git status')`,
+		`parallel -a <(echo 'git status')`,
+		`parallel -a jobs.txt gzip`,
+		`parallel gzip :::: jobs.txt`,
+		`parallel git add {} :::: <(git diff --name-only)`,
+		`parallel {1} {2} :::: <(echo git) ::: status log`,
+		`xargs -a <(echo push) ls`,
+		`xargs -a files.txt git add`,
+		"parallel gzip <<E\na\nb\nE",
+	})
+}
+
 // xargs reads what a redefined echo or printf prints, not its arguments.
 func TestRedefinedPrinters(t *testing.T) {
 	expectCases(t, []string{

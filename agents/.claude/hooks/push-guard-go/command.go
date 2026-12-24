@@ -116,14 +116,7 @@ func (w *walker) printedCommand(a value, rest []value, redirs []*syntax.Redirect
 		}
 		var words []value
 		for _, field := range strings.Fields(text) {
-			v := knownValue(field)
-			if before, _, unknown := strings.Cut(field, unknownField); unknown {
-				v = value{
-					text: strings.ReplaceAll(field, unknownField, ""), prefix: before,
-					suffix: field[strings.LastIndex(field, unknownField)+len(unknownField):], marked: field, multi: true,
-				}
-			}
-			words = append(words, v)
+			words = append(words, printedValue(field))
 		}
 		if len(words) > 0 && words[0].known {
 			if f := w.callWithContext(append(words, rest...), redirs, ctx, depth+1); f != nil {
@@ -132,6 +125,19 @@ func (w *walker) printedCommand(a value, rest []value, redirs []*syntax.Redirect
 		}
 	}
 	return nil
+}
+
+// printedValue is a word that some code prints, with unknownField in it for
+// unknown parts.
+func printedValue(text string) value {
+	before, _, unknown := strings.Cut(text, unknownField)
+	if !unknown {
+		return knownValue(text)
+	}
+	return value{
+		text: strings.ReplaceAll(text, unknownField, ""), prefix: before,
+		suffix: text[strings.LastIndex(text, unknownField)+len(unknownField):], marked: text, multi: true,
+	}
 }
 
 func skipLiteralAssignments(args []value) []value {
@@ -382,14 +388,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				return w.wrapperCode(child, ctx)
 			}
 		case "parallel":
-			if file := invocation.argFile; w.inference && file != nil && parallelInputStart(child) == 0 {
-				if f := w.argumentFile(*file, ctx); f != nil {
-					return f
-				}
-			}
 			if w.inference && invocation.ownStrings {
-				if c := w.joinedCode(child); len(child) > 0 && c.mentions || slices.ContainsFunc(child, func(a value) bool {
-					return mentionsPush(a.text)
+				if c := w.joinedCode(child); len(child) > 0 && c.mentions || slices.ContainsFunc(append(child[:len(child):len(child)], invocation.argFiles...), func(a value) bool {
+					return mentionsPush(a.text) || w.wordMentions(a.word)
 				}) || ctx.inputMentions() {
 					return &finding{Rule: "code-mentions-push", Detail: "parallel jobs that mention a push, with their own replacement strings"}
 				}
@@ -587,7 +588,8 @@ type wrapperInvocation struct {
 	exec         bool
 	inputUnknown bool
 	replace      *value
-	argFile      *value
+	argFiles     []value
+	filesRead    bool // parallelFiles has put the lines in place of the files
 	ownStrings   bool // parallel builds jobs in a way the guard does not follow
 }
 
@@ -661,11 +663,14 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 				if name == "I" || name == "replace" {
 					in.replace = &v
 				}
+				if name == "a" || name == "arg-file" {
+					in.argFiles = append(in.argFiles, v)
+				}
 			case "parallel":
 				in.inputUnknown = in.inputUnknown || parallelInputOptions[name]
 				in.ownStrings = in.ownStrings || parallelOwnStrings[name]
 				if name == "a" || name == "arg-file" || name == "argfile" {
-					in.argFile = &v
+					in.argFiles = append(in.argFiles, v)
 				}
 			}
 		}
