@@ -321,7 +321,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				w.exportsFunction(a)
 			}
 			return w.operandsCode(args, ctx)
-		case "read", "printf", "mapfile", "readarray", "getopts", "vared":
+		case "printf":
+			return w.writesCodeVar(printfTargets(args))
+		case "read", "mapfile", "readarray", "getopts", "vared":
 			return w.writesCodeVar(args)
 		}
 	}

@@ -448,6 +448,30 @@ func (w *walker) operandsCode(args []value, ctx gitContext) *finding {
 	return nil
 }
 
+// printfTargets are the words that can name the variable printf writes. Its
+// options come before the format, and the last -v counts.
+func printfTargets(args []value) []value {
+	var targets []value
+	for len(args) > 0 {
+		switch {
+		case !args[0].known:
+			return append(targets, args...) // It can be -v.
+		case args[0].text == "-v" && len(args) > 1:
+			targets = append(targets, args[1])
+			if !args[1].known {
+				return append(targets, args...)
+			}
+			args = args[2:]
+		case strings.HasPrefix(args[0].text, "-v"):
+			targets = append(targets, args[0])
+			args = args[1:]
+		default:
+			return targets
+		}
+	}
+	return targets
+}
+
 // writesCodeVar asks when a command such as read or printf -v writes one of
 // these variables and the command text mentions a push.
 func (w *walker) writesCodeVar(args []value) *finding {
