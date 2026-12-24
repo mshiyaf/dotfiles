@@ -10,11 +10,11 @@
 # by printing a JSON object with permissionDecision:"deny" and exiting 0.
 #
 # Two readings of the same stdin; the call is denied if either one denies:
-#   1. main_reading: the Python guard and the destructive-command patterns below,
-#      kept byte for byte (a test pins its hash).
-#   2. The wrapper Claude Code and Codex use (~/.claude/hooks/push-guard.sh, Go and
-#      Python), which with --client commandcode also reads Command Code's `args`
-#      and key aliases. A wrapper that is missing, unusable, fails, or prints
+#   1. main_reading: the destructive-command patterns below, and the Python guard
+#      while the wrapper of reading 2 has no Go binary (a test pins its hash).
+#   2. The wrapper Claude Code and Codex use (~/.claude/hooks/push-guard.sh: the Go
+#      binary, or the Python guard where it is not built), which with --client
+#      commandcode also reads Command Code's `args` and key aliases. A wrapper that is missing, unusable, fails, or prints
 #      anything but its allow line or a denial denies, silence included.
 
 # Leave interactive CommandCode sessions alone.
@@ -51,11 +51,17 @@ danger+='|:\(\)[[:space:]]*\{'
 danger+='|curl[^|]*\|[[:space:]]*(ba)?sh'
 
 # `git push` in any spelling (global options, wrappers, eval, bash -c, redirections)
-# is decided by the shared tokenizer helper in deny mode. If the helper is missing
-# or fails, fall back to a coarse match that denies anything mentioning git ... push.
+# is decided by reading 2 when its Go binary is there (found as push-guard.sh finds
+# it). Without one, the shared tokenizer helper decides here too, in deny mode. If
+# the helper is missing or fails, fall back to a coarse match that denies anything
+# mentioning git ... push.
 helper="${PUSH_GUARD_PY:-$HOME/.claude/hooks/push-guard.py}"
+shared=$(command -p readlink -f -- "${PUSH_GUARD_SH:-$HOME/.claude/hooks/push-guard.sh}" 2>/dev/null) || shared=""
+go="${shared%/*}/push-guard-go/bin/push-guard"
 push_out=""
-if [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
+if [ -n "$shared" ] && [ -f "$go" ] && [ -x "$go" ]; then
+	: # Reading 2 has to say allow, so a binary that cannot run denies there.
+elif [ -f "$helper" ] && command -v python3 >/dev/null 2>&1; then
 	push_out=$(printf '%s' "$input" | python3 -I "$helper" deny 2>/dev/null) || push_out='"permissionDecision": "deny"'
 else
 	# Fallback: any command with a `git` word and a `push` word is denied (even `git stash push`).
