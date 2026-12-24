@@ -174,6 +174,41 @@ func TestShellAliases(t *testing.T) {
 	})
 }
 
+// Each alias can be defined more than once, and any definition can be the one
+// in effect where a chain of aliases is used.
+func TestAliasRedefinitions(t *testing.T) {
+	var many, chain strings.Builder
+	for i := range 80 {
+		fmt.Fprintf(&many, "alias a%d='ls %d'\n", i, i)
+	}
+	for i := range 12 {
+		fmt.Fprintf(&chain, "alias c%d=c%d\n", i, i+1)
+	}
+	wide := ""
+	for _, name := range strings.Fields("a b c d e f g h") {
+		wide += "alias " + name + "=ls\nalias " + name + "=cat\n" + name + "\n"
+	}
+	expectCases(t, []string{
+		"alias a=b\nalias a=ls\nalias b=ls\nalias b=git\na status\nalias a=b\na push",
+		"alias a=x\nalias a=y\nalias a=b\nalias b=git\na push\nalias a=ls b=ls",
+		"alias b=ls\nalias b=git\nalias a=b\na push\nalias a=ls",
+		"alias a=ls b=git\nalias a=b b=git\na push\nalias b=ls",
+		"alias a='b ' p=status\nalias a=ls p=push b=git\nalias a='b '\na p",
+		"alias a=b b=c c=d d=e e=f f=g g=git\na push",
+		"alias a=ls b=git\nbash -c 'alias a=b\na push'",
+		chain.String() + "alias c12=git\nc0 push",
+		"alias v='c=git'\nv\nalias v='d=push'\nv\n$c $d",
+		"alias -g P=x\nalias -g P=Q\nalias -g Q=y\nalias -g Q=push\ngit P\nalias -g P=z",
+		many.String() + "alias g=git\ng push",
+		wide,
+	}, []string{
+		"alias a=b\nalias a=ls\nalias b=cat\na push; b push",
+		"alias ls='ls -F'\nalias ls='ls -l'\nls push",
+		"alias a=b b=a\na push",
+		"alias g=ls\nalias g=cat\necho g push",
+	})
+}
+
 // ssh hands its words to a remote shell, joined with spaces, or its input when
 // there are none.
 func TestSSHCommands(t *testing.T) {

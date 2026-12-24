@@ -1,6 +1,7 @@
 package main
 
 import (
+	"maps"
 	"slices"
 	"strings"
 
@@ -18,14 +19,18 @@ type shellAlias struct {
 
 const maxAliases = 64
 
+// maxAliasReadings bounds the texts that aliasCode builds; more asks.
+const maxAliasReadings = 64
+
 // precommands can come before a command word that the shell still looks up.
 var precommands = set("builtin", "command", "exec", "noglob", "nocorrect", "coproc", "-", "time")
 
-// collectAliases finds the aliases the nodes define, also inside eval.
+// collectAliases finds the aliases the nodes define, also inside eval. More
+// than maxAliases of them means that some are missing.
 func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
 	var found []shellAlias
 	add := func(a shellAlias) {
-		if a.name != "" && len(found) < maxAliases && !slices.Contains(found, a) {
+		if a.name != "" && len(found) <= maxAliases && !slices.Contains(found, a) {
 			found = append(found, a)
 		}
 	}
@@ -112,9 +117,12 @@ func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
 }
 
 // aliasCode checks the values of this text's aliases on their own, and the text
-// with every alias replaced, a few times over since a value can use others.
+// with every alias replaced.
 func (w *walker) aliasCode(src string, base gitContext) *finding {
 	defined := w.collectAliases(w.file, 0)
+	if len(defined) > maxAliases {
+		return tooManyAliases()
+	}
 	for _, a := range defined {
 		c := &codeText{texts: []string{a.value}}
 		if f := w.laterCode(c, w.dialect, w.base); f != nil {
@@ -126,54 +134,102 @@ func (w *walker) aliasCode(src string, base gitContext) *finding {
 	if len(w.base.aliases) == 0 || base.aliasesDone {
 		return nil
 	}
-	byName := map[string][]shellAlias{}
-	readings := 1
+	r := aliasReader{w: w, byName: map[string][]shellAlias{}, walked: map[string]bool{src: true}}
 	for _, a := range w.base.aliases {
-		byName[a.name] = append(byName[a.name], a)
-		readings = max(readings, len(byName[a.name]))
+		if !slices.Contains(r.byName[a.name], a) {
+			r.byName[a.name] = append(r.byName[a.name], a)
+		}
 	}
 	base.aliases, base.aliasesDone, base.generated = w.base.aliases, true, true
-	for choice := range min(readings, maxDepth) {
-		text := src
-		for range maxAliasDepth {
-			next := expandAliases(text, w.dialect, byName, choice)
-			if next == text {
-				break
-			}
-			if len(next) > 2*maxFieldBytes {
-				return &finding{Rule: "word-limit", Detail: "shell aliases expand to too much text"}
-			}
-			text = next
-			if unreadPush(text, w.dialect) {
-				return &finding{Rule: "code-mentions-push", Detail: "an alias that mentions a push and does not parse"}
-			}
-			if f := w.inspection.walkSource(text, w.dialect, false, w.depth+1, base, nil); f != nil {
+	r.base = base
+	return r.read(src, map[string]int{}, map[string]int{})
+}
+
+func tooManyAliases() *finding {
+	return &finding{Rule: "word-limit", Detail: "too many shell aliases or definitions of one"}
+}
+
+// aliasReader reads a text with its aliases replaced. An alias can have several
+// definitions, and which one a use gets depends on when it runs, so each
+// combination of definitions is a reading of its own.
+type aliasReader struct {
+	w      *walker
+	base   gitContext
+	byName map[string][]shellAlias
+	walked map[string]bool
+	steps  int
+}
+
+// read replaces the aliases in text once and goes on with the result, since a
+// value can use others. chosen holds the definition of each name in this
+// reading, rounds how often the name was replaced: an alias such as
+// ls='ls -F' names itself, which the shell does not replace again.
+func (r *aliasReader) read(text string, chosen, rounds map[string]int) *finding {
+	if r.steps++; r.steps > maxAliasReadings {
+		return tooManyAliases()
+	}
+	next, used, open := r.expand(text, chosen, rounds)
+	if open != "" {
+		for i := range r.byName[open] {
+			with := maps.Clone(chosen)
+			with[open] = i
+			if f := r.read(text, with, rounds); f != nil {
 				return f
 			}
 		}
+		return nil
 	}
-	return nil
+	if next == text {
+		return nil
+	}
+	if len(next) > 2*maxFieldBytes {
+		return &finding{Rule: "word-limit", Detail: "shell aliases expand to too much text"}
+	}
+	if !r.walked[next] {
+		r.walked[next] = true
+		if unreadPush(next, r.w.dialect) {
+			return &finding{Rule: "code-mentions-push", Detail: "an alias that mentions a push and does not parse"}
+		}
+		if f := r.w.inspection.walkSource(next, r.w.dialect, false, r.w.depth+1, r.base, nil); f != nil {
+			return f
+		}
+	}
+	rounds = maps.Clone(rounds)
+	for name := range used {
+		rounds[name]++
+	}
+	return r.read(next, chosen, rounds)
 }
 
-// expandAliases replaces each alias name in command position once.
-func expandAliases(src string, d dialect, byName map[string][]shellAlias, choice int) string {
+// expand replaces each alias name in command position once. open is a used name
+// with several definitions of which none is chosen yet.
+func (r *aliasReader) expand(src string, chosen, rounds map[string]int) (text string, used map[string]bool, open string) {
+	d := r.w.dialect
 	type edit struct {
 		span
 		value string
 	}
 	var edits []edit
+	used = map[string]bool{}
 	replace := func(word *syntax.Word, global bool) (value string, ok bool) {
-		defs := byName[word.Lit()]
-		if len(defs) == 0 {
-			return "", false
-		}
-		def := defs[min(choice, len(defs)-1)]
+		name := word.Lit()
+		defs := r.byName[name]
 		at := span{int(word.Pos().Offset()), int(word.End().Offset())}
-		if def.global != global || at.start < 0 || at.end > len(src) || src[at.start:at.end] != def.name {
+		if len(defs) == 0 || rounds[name] >= maxAliasDepth || at.start < 0 || at.end > len(src) || src[at.start:at.end] != name ||
+			!slices.ContainsFunc(defs, func(a shellAlias) bool { return a.global == global }) {
 			return "", false
 		}
-		edits = append(edits, edit{at, def.value})
-		return def.value, true
+		choice, ok := chosen[name]
+		if !ok && len(defs) > 1 {
+			open = name
+			return "", false
+		}
+		if defs[choice].global != global {
+			return "", false
+		}
+		used[name] = true
+		edits = append(edits, edit{at, defs[choice].value})
+		return defs[choice].value, true
 	}
 	for _, s := range stmtsBeforeError(src, d) {
 		syntax.Walk(s, func(n syntax.Node) bool {
@@ -200,5 +256,5 @@ func expandAliases(src string, d dialect, byName map[string][]shellAlias, choice
 			end = e.start
 		}
 	}
-	return src
+	return src, used, open
 }
