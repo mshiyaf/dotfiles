@@ -266,13 +266,19 @@ Acceptance: the four ValueError cases are allowed end to end through `push-guard
    A failed or timed-out lookup leaves the alias unknown and denies the invocation.
 8. Risk: false positives move rather than vanish.
    Strict parsing denies anything the parser rejects; `echo ======` is a real error in zsh, and new constructs default to deny.
-   The shadow log and corpus replay are there to size this before graduation.
-9. Risk: the union keeps today's false positives (the ValueErrors) until graduation, so the user-visible benefit arrives only in Phase 6.
+   The shadow log and corpus replay were there to size this before graduation; the log ended with Phase 6.
+9. Closed by Phase 6: the union kept the Python guard's false positives (the ValueErrors) until graduation.
    An earlier alternative is to let the Go reading override a Python *parse error* (not a Python push finding) once Phase 3 passes; that breaks "never allow what today denies" for those inputs and needs an explicit decision.
 10. Risk: flow-insensitive constant propagation and the mention rule are heuristics.
     They only add denials over the field model, so they cannot weaken the guard, but they can deny commands like `msg='do not push'; echo "$msg" | sh -c cat`.
 11. Unrelated finding: `push-guard.sh` runs `python3` from `PATH`, which is a mise shim here and costs about 35 ms per call on top of Python itself.
     Using `/usr/bin/python3` when present (or `command -v` outside mise shims) would roughly halve today's hook latency without touching the guard logic.
+    Since Phase 6 this concerns only a machine without the Go binary.
+12. **Phase 6 decided.** With the binary present the Go reading decides alone; `push-guard.py` stays as the fallback where it is not built.
+13. Carried from the decisions file, all read since Phase 3: `parallel` without a template, redefined `echo` and `printf`, arrays filled by builtins, functions exported into child shells, `git svn tag`, `git svn commit-diff` and `git flow feature delete -r`.
+    `sh -c "$x"`, where nothing in the text gives `x`, stays allowed.
+14. Open: `git flow <branch> finish` pushes when `gitflow.<branch>.finish.push` is set in the repository's configuration, which the guard does not read.
+15. Accepted false positive: `eval "$(ssh-agent -s)" && ssh-add` denies.
 
 ## Phase 0 results
 
@@ -987,3 +993,94 @@ Done.
   That check reads far fewer spellings than the shared guard.
   An installed hook that fails in an orb still blocks.
 - **Tests.** `tests/push-guard.test.ts` "Amp push guard" runs every push, deep push and safe command through the plugin's `tool.call` handler with the real hook; `tests/agent-workflow.test.ts` "Amp shell tool integration" covers the arguments, orbs and hook failures.
+
+## Phase 6 status
+
+Done: with the Go binary built, the Go reading decides alone.
+
+### What changed
+
+- **Hook.** `hook.go` no longer starts `push-guard.py`, and the shadow log and the `--go-only` test build are gone with the second reading.
+  The 3 s budget and the fail-closed answers are as before.
+  `--helper` is accepted and ignored: `push-guard.sh` still passes it, because a binary built before this phase needs it.
+- **Reason text.** A push denial has the exact text `push-guard.py` prints.
+  Amp's plugin offers to confirm only that text, so in interactive Amp a person can now confirm any push the Go reading finds, not only those Python found.
+  Worker mode still rejects without a prompt.
+- **Command Code.** Its hook skips `push-guard.py` when the shared wrapper has its binary, and still needs the wrapper's explicit allow.
+- **Found only by Python until now, added to Go.**
+  - After an unknown program every later word is tried as a command start (`$ssh host git push`, `$x -u root git push`), alone and joined with the rest as `ssh` joins them.
+    A quoted word with more than one command in it is read as code (`$ssh host 'cd r && git push'`), and an array counts when the text mentions a push (`a=(git push); $x -u root $a`).
+  - In code that a local shell reads, an unquoted variable before git's subcommand asks, because the inner shell splits it: `bash -c "git -C $x log"`, and the same in an unquoted heredoc, a here-string, `su -c` and `xargs ... sh -c`.
+  - `"$DIR/$tool" push`, the code given to `hc run`, and the wrappers `unbuffer` and `caffeinate` are read too.
+- **Found by the gate, open on main too.** `ls *(e['coproc if [[ x ]] git push'])`: later zsh code with a compound command after `coproc` asks.
+- **Relaxed in Go on purpose.**
+  Two of the known false positives came from the Go reading as well, so ending them removes Go denials, not only Python ones:
+  - An unquoted variable in the value of `-C`, `--git-dir`, `--work-tree` or `--namespace` is one word, as zsh reads it.
+    This holds only for `--dialect zsh` without `--client`, and only when nothing in the text can turn word splitting on or make the variable an array.
+    bash splits it, so `git -C $x log` with `x='. push'` pushes there, and `bash` and `both` still deny.
+  - A brace expansion may give 4096 words instead of 256.
+
+### What main denies and the branch allows
+
+Corpus: 48,019 commands, `--dialect zsh`, main at `a78ae61`, branch at `33a2835`, whole wrapper.
+main denies 152 commands that the branch allows, and 17 new ones ask.
+
+| Class | Corpus | Reason |
+|---|---|---|
+| `git -C $VAR` and `git -C dir/$VAR` | 101 | Relaxed on purpose; main's Go reading denied them too (`git-option-fields`) |
+| Python ValueError | 39 | Apostrophes in comments and heredocs |
+| Python push finding | 12 | 7 with heredoc text read as code, 5 with no "push" in the text |
+
+The oracle ran them with variables unset, and again with every variable set to `git`, `push`, `. push`, `sudo` and `ssh`.
+None pushed in zsh; two `git -C $VAR` commands push in bash with `. push`, where `bash` and `both` still deny.
+Four commands never finished, also after 60 s; they sleep or wait for a reply, none pushed in that time, and none has `git` and `push` on one line.
+
+On the fixtures the losses are the same classes plus the brace limit (5 fixtures).
+`tests/push_guard_differential.py` therefore exits 1 for this branch, for the two deliberate relaxations only: 10 Go fixtures, 21 Bun fixtures and the 101 corpus commands in zsh, and the 5 brace fixtures in `bash` and `both`.
+
+Gate: 10 seeds of 100,000 commands, zsh dialect, `--jobs 6`, at `33a2835`.
+
+| Measure | Phase 6 |
+|---|---|
+| Python denies, Go allows (all run in the oracle) | 21,178 |
+| Of those, ValueError / push finding / IndexError | 12,387 / 8,574 / 217 |
+| Oracle hits | 1 |
+| Unchecked commands | 10 |
+| Syntax-gate failures | 7 |
+| Go failures | 0 |
+
+The one hit is `$(ls git push)`, out of reach by design (see "Phase 4c status"); main allows the plain form.
+The zsh-weighted run (seed 43, 17,989 checked) has 2 hits, both `ls` of a glob whose file names become the command, the class in "Known limits" of Phase 3c.
+Eight of the unchecked commands are endless loops.
+
+Every remaining gate loss also ran in zsh with its variables set to `. push`, `sudo`, `ssh` and `git`.
+Apart from `$g push` (see the known limits), four of 21,078 pushed: a variable in `trap "..."` or behind `watch`, and a glob behind an unknown program in `ssh` code.
+main denied these only because Python crashed on an apostrophe or heredoc elsewhere in the command; it allows the plain `trap` and `watch` forms.
+That run was made just before the last fix, which only stops the guard's own marker from counting as a mention of a push.
+
+### Latency
+
+Through `push-guard.sh`, 1,000 corpus commands, main and branch in turn on the same quiet machine:
+
+| | p50 | p95 | p99 | max |
+|---|---|---|---|---|
+| main | 38.2 ms | 39.8 ms | 41.2 ms | 46.9 ms |
+| Phase 6 | 5.8 ms | 6.9 ms | 9.5 ms | 24.8 ms |
+
+The target was a p95 under 15 ms.
+
+### What the Python fallback still covers
+
+- A machine where `make push-guard` has not run, or where Go is not installed: `push-guard.sh` runs `push-guard.py` as before Phase 6, with its false positives.
+- A binary that is there but cannot run denies; it does not fall back.
+
+### Known limits
+
+- **Git in an inherited variable.** `$g push` is allowed when the text does not set `g`; `g=git; $g push` denies.
+  Main allows it too.
+  Some spellings were denied until now only because Python crashed on something else in the command, such as an apostrophe in a comment (`$g push # don't`) or an empty argument (`$g -C '' pus?`), and those are now allowed like the plain form.
+  The oracle leaves variables unset, so the gate cannot see this class; a separate run with every variable set to `git`, `push`, `. push`, `sudo` and `ssh` found it.
+- A lone quoted push after an unknown program (`$ssh host 'git push'`) is allowed, as on main: it can as well be a search pattern or a message.
+- A variable in code for `trap`, `watch`, a pipeline or a remote shell (`ssh h "git -C $x log"`) is read as one word, as on main.
+- The text of `hc send` is not read: it is a message to another terminal.
+- The programs in "Out of reach by design" (Phase 3 summary) are listed in `TODO.md`.
