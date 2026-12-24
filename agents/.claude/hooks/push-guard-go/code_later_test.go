@@ -165,3 +165,54 @@ func TestShellAliases(t *testing.T) {
 		"alias g=git\n'g' push",
 	})
 }
+
+// ssh hands its words to a remote shell, joined with spaces, or its input when
+// there are none.
+func TestSSHCommands(t *testing.T) {
+	expectCases(t, []string{
+		`ssh host 'git push'`,
+		`ssh host git push`,
+		`ssh host git 'pu''sh'`,
+		`ssh -t host 'cd x && git push'`,
+		`ssh -tt -p 22 -i key u@h -- git push`,
+		`ssh -p22 host git push`,
+		`ssh host -t git push`,
+		`ssh host -p 22 git push`,
+		`ssh $host git push`,
+		`ssh "$host" git push`,
+		`ssh $opts host 'git push'`,
+		`ssh -p $port host 'git push'`,
+		`ssh -$o 22 host git push`,
+		`ssh $a $b $c $d $e $f $g $h $i $j $k $l $m $n $o $p $q $r $s $t git push`,
+		`ssh host "$(echo git push)"`,
+		`ssh host "$x; git push"`,
+		`c='git push'; ssh host "$c"`,
+		`ssh host "bash -c 'git push'"`,
+		`ssh host "ssh other 'git push'"`,
+		`ssh host 'sudo -u x git push'`,
+		`ssh host "trap 'git push' EXIT"`,
+		"ssh host <<'E'\ngit push\nE",
+		"ssh host bash -s <<'E'\ngit push\nE",
+		`echo 'git push' | ssh host`,
+		`echo 'git push' | ssh host sh`,
+		`ssh host 'git $x'`,
+		`ssh -o ProxyCommand='git push' host`,
+		`ssh -oLocalCommand='git push' host`,
+		`ssh -o 'proxycommand git push' host ls`,
+		`/usr/bin/ssh host 'git push'`,
+		`timeout 5 ssh host 'git push'`,
+		`sshpass -p x ssh host 'git push'`,
+		`autossh -M 0 host 'git push'`,
+		`ssh host 'zsh-only () git push'`,
+	}, []string{
+		`ssh host`,
+		`ssh host 'cd x && git status'`,
+		`ssh host git log --grep push`,
+		`ssh host 'echo "git push"'`,
+		`ssh host 'cat f' | grep 'git push'`,
+		`ssh -o ConnectTimeout=5 host uptime`,
+		`ssh "$host" "ls $dir"`,
+		`ssh -N -L 80:localhost:80 host; echo git push`,
+		"ssh host <<'E'\ngit pull\nE",
+	})
+}

@@ -170,6 +170,9 @@ func (w *walker) lookupWrapper(prog string) (wrapper, bool) {
 	if w.inference && prog == "coproc" {
 		return wrapper{}, true
 	}
+	if w.inference && prog == "sshpass" {
+		return wrapper{short: "fdpP"}, true
+	}
 	wr, ok := wrappers[prog]
 	return wr, ok
 }
@@ -249,6 +252,8 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.emulate(args, ctx)
 		case "trap":
 			return w.trap(args, ctx)
+		case "ssh", "autossh":
+			return w.ssh(prog, args, ctx)
 		case "export", "declare", "typeset", "local", "readonly":
 			return w.operandsCode(args, ctx)
 		case "read", "printf", "mapfile", "readarray", "getopts", "vared":
