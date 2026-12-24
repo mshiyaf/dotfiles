@@ -310,6 +310,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				return w.wrapperCode(child, ctx)
 			}
 		case "parallel":
+			if file := invocation.argFile; w.inference && file != nil && parallelInputStart(child) == 0 {
+				if f := w.argumentFile(*file, ctx); f != nil {
+					return f
+				}
+			}
 			return w.parallel(child, invocation, ctx)
 		case "xargs":
 			return w.xargs(child, invocation, redirs, ctx, depth)
@@ -434,6 +439,7 @@ type wrapperInvocation struct {
 	exec         bool
 	inputUnknown bool
 	replace      *value
+	argFile      *value
 }
 
 func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *finding) {
@@ -508,6 +514,9 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 				}
 			case "parallel":
 				in.inputUnknown = in.inputUnknown || parallelInputOptions[name]
+				if name == "a" || name == "arg-file" || name == "argfile" {
+					in.argFile = &v
+				}
 			}
 		}
 		i++

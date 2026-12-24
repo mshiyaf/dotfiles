@@ -216,3 +216,25 @@ func TestSSHCommands(t *testing.T) {
 		"ssh host <<'E'\ngit pull\nE",
 	})
 }
+
+// Without a command, parallel runs each input line or argument as one.
+func TestParallelWithoutTemplate(t *testing.T) {
+	expectCases(t, []string{
+		`echo 'git push' | parallel`,
+		`printf '%s\n' ls 'git push' | parallel -j 2`,
+		`parallel ::: 'git push'`,
+		`parallel ::: ls 'git push'`,
+		`parallel ::: git ::: push`,
+		`parallel :::: <(echo 'git push')`,
+		`parallel -a <(echo 'git push')`,
+		`parallel --arg-file=<(echo 'git push')`,
+		"parallel <<'E'\ngit push\nE",
+		`cat f | sed 's/^/git push /' | parallel`,
+		`c='git push'; parallel ::: "$c"`,
+	}, []string{
+		`parallel ::: ls 'git status'`,
+		`echo 'git status' | parallel`,
+		`parallel echo ::: 'git push'`,
+		`cat jobs | parallel`,
+	})
+}

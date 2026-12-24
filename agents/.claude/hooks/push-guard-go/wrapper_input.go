@@ -68,6 +68,43 @@ var parallelInputs = set(":::", ":::+", "::::", "::::+")
 
 func unknownInput() value { return value{multi: true, array: true} }
 
+// parallelJobs reads the input lines and arguments that parallel, without a
+// template, runs as commands. args starts at the first input marker.
+func (w *walker) parallelJobs(args []value, ctx gitContext) *finding {
+	if f := w.inputCode(bash, ctx); f != nil {
+		return f
+	}
+	choices := [][]value{nil}
+	for len(args) > 0 {
+		n := parallelInputStart(args[1:]) + 1
+		var group [][]value
+		for _, item := range args[1:n] {
+			if x := wordProcSubst(item.word); x != nil {
+				if f := w.substCode(x, bash, ctx); f != nil {
+					return f
+				}
+			}
+			group = append(group, []value{item})
+		}
+		if len(group) == 0 || len(choices)*len(group) > maxFieldChoices {
+			group = [][]value{{unknownInput()}}
+		}
+		if len(choices)*len(group) > maxFieldChoices {
+			return &finding{Rule: "word-limit", Detail: "too many parallel jobs"}
+		}
+		choices = joinFields(choices, group)
+		args = args[n:]
+	}
+	for _, job := range choices {
+		if len(job) > 0 {
+			if f := w.laterCode(w.joinedCode(job), bash, ctx); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
 func (w *walker) xargs(child []value, invocation wrapperInvocation, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	if len(child) == 0 {
 		return nil // The default executable is echo.
@@ -97,6 +134,9 @@ func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitCon
 	end := parallelInputStart(args)
 	template, inputs := args[:end], args[end:]
 	if len(template) == 0 {
+		if w.inference {
+			return w.parallelJobs(args, ctx)
+		}
 		return nil
 	}
 	choices := [][]value{nil}
@@ -147,4 +187,20 @@ func parallelInputStart(args []value) int {
 		}
 	}
 	return len(args)
+}
+
+// argumentFile reads a file of jobs that is text of this command. Its name can
+// be attached to the option, as in --arg-file=<(...).
+func (w *walker) argumentFile(file value, ctx gitContext) *finding {
+	if file.word == nil {
+		return nil
+	}
+	for _, part := range file.word.Parts {
+		if x, ok := part.(*syntax.ProcSubst); ok {
+			if f := w.substCode(x, bash, ctx); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
 }
