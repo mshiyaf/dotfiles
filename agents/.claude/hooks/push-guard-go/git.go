@@ -120,6 +120,9 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			}
 			name, _, attached := strings.Cut(a.prefix, "=")
 			if attached {
+				if f := w.optionCode(name, attachedValue(a), ctx); f != nil {
+					return f
+				}
 				ctx = ctx.withOption(name, value{})
 				continue
 			}
@@ -156,6 +159,9 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 		name, val, attached := strings.Cut(t, "=")
 		opt := gitOptions[name]
 		if attached {
+			if f := w.optionCode(name, knownValue(val), ctx); f != nil {
+				return f
+			}
 			ctx = ctx.withOption(name, knownValue(val))
 			continue
 		}
@@ -172,6 +178,9 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			v := args[i]
 			if v.multi || v.brace {
 				return gitOptionFields()
+			}
+			if f := w.optionCode(name, v, ctx); f != nil {
+				return f
 			}
 			ctx = ctx.withOption(name, v)
 		default:
@@ -197,6 +206,9 @@ func (w *walker) gitOptionValue(args []value, i int, ctx gitContext, name string
 	}
 	if branches >= 6 {
 		return &finding{Rule: "word-limit", Detail: "too many possible git option positions"}
+	}
+	if f := w.optionCode(name, v, ctx); f != nil {
+		return f
 	}
 	return w.gitOptions(args[i+2:], ctx.withOption(name, v), aliasDepth, branches+1)
 }
@@ -251,6 +263,9 @@ func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDe
 		return pushFound("git " + sub)
 	}
 	if f := gitFamilyPush(sub, rest); f != nil {
+		return f
+	}
+	if f := w.writtenSettings(sub, rest, ctx); f != nil {
 		return f
 	}
 	if knownGitCommands[sub] {

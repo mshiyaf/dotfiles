@@ -330,7 +330,7 @@ func (w *walker) command(c syntax.Command) *finding {
 	case *syntax.TestClause:
 		return w.test(x.X)
 	case *syntax.DeclClause:
-		return first(w.assigns(x.Assigns), w.assigns(x.Args))
+		return first(w.assigns(x.Assigns), w.assigns(x.Args), w.declaredCode(x))
 	case *syntax.LetClause:
 		for _, e := range x.Exprs {
 			if f := w.arithm(e); f != nil {
@@ -376,6 +376,9 @@ func (w *walker) coprocAssignments(s *syntax.Stmt) *finding {
 			name, val, _ := strings.Cut(a.text, "=")
 			ctx = ctx.withEnv(name, knownValue(val))
 		}
+		if f := w.operandsCode(args[:len(args)-len(child)], ctx); f != nil {
+			return f
+		}
 		ctx = ctx.withAssignments(call.Assigns)
 		ctx.shellChanged = ctx.shellChanged || w.aliasContextChanged(ctx.env[len(w.base.env):])
 		if f := w.callWithContext(child, s.Redirs, ctx, 0); f != nil {
@@ -390,7 +393,7 @@ func (w *walker) loop(l syntax.Loop) *finding {
 	case nil:
 		return nil
 	case *syntax.WordIter:
-		return w.words(x.Items)
+		return first(w.words(x.Items), w.loopCode(x))
 	case *syntax.CStyleLoop:
 		return first(w.arithm(x.Init), w.arithm(x.Cond), w.arithm(x.Post))
 	}
@@ -402,7 +405,7 @@ func (w *walker) assigns(list []*syntax.Assign) *finding {
 		if a == nil {
 			continue
 		}
-		if f := first(w.arithm(a.Index), w.word(a.Value)); f != nil {
+		if f := first(w.arithm(a.Index), w.word(a.Value), w.assignedCode(a)); f != nil {
 			return f
 		}
 		if a.Array != nil {
@@ -517,7 +520,7 @@ func (w *walker) part(p syntax.WordPart) *finding {
 			}
 		}
 		if x.Exp != nil {
-			return w.word(x.Exp.Word)
+			return first(w.word(x.Exp.Word), w.defaultCode(x))
 		}
 		return nil
 	case *syntax.CmdSubst:

@@ -35,3 +35,93 @@ func TestTrapCode(t *testing.T) {
 		`trap 'echo git push' EXIT`,
 	})
 }
+
+// Prompts, startup file names and exported functions are expanded or run by a
+// shell. No -x or -i is needed: the shell that uses them can start anywhere.
+func TestPromptAndStartupVariables(t *testing.T) {
+	expectCases(t, []string{
+		`PS4='$(git push)' bash -xc :`,
+		`export PS4='$(git push)'; bash -xc :`,
+		`PS4='$(git push)'; set -x; true`,
+		"PS4='`git push`' bash -xc :",
+		`PS4='${x:-$(git push)}' bash -xc :`,
+		`PS4='\044(git push)' bash -xc :`,
+		`env PS4='$(git push)' bash -xc :`,
+		`sudo PS4='$(git push)' bash -xc :`,
+		`$x env PS4='$(git push)' bash -xc :`,
+		`x='$(git push)'; PS4=$x bash -xc :`,
+		`PS4="$(echo '$(git push)')" bash -xc :`,
+		`export "PS4=\$(git push)"; bash -xc :`,
+		`builtin export PS4='$(git push)'; bash -xc :`,
+		`PS4+='$(git push)' bash -xc :`,
+		`: ${PS4:='$(git push)'}`,
+		`for PS4 in '$(git push)'; do set -x; true; done`,
+		`read -r PS4 <<< '$(git push)'; set -x; true`,
+		`printf -v PS4 %s '$(git push)'; set -x; true`,
+		`declare -n r=PS4; r='$(git push)'; set -x; true`,
+		`PROMPT_COMMAND='git push' bash -ic :`,
+		`PROMPT_COMMAND=(ls 'git push'); :`,
+		`PROMPT_COMMAND[1]='git push'; :`,
+		`echo : | PS1='$(git push)' bash --norc -i`,
+		`BASH_ENV='$(git push)' bash -c :`,
+		`BASH_ENV=<(echo 'git push') bash -c :`,
+		`env BASH_ENV=<(echo 'git push') bash -c :`,
+		`env 'BASH_FUNC_f%%=() { git push; }' bash -c f`,
+	}, []string{
+		`PS4='+ $(date) ' bash -xc :`,
+		`PS4='+ git push ' bash -xc :`,
+		`PS1="$PS1 x" bash -c :`,
+		`PROMPT_COMMAND='history -a' bash -ic :`,
+		`x='$(git push)' bash -xc :`,
+		`BASH_ENV=~/.bashenv bash -c 'git status'`,
+	})
+}
+
+// Git runs these values with sh, on its own or for a pager, an editor or a
+// connection.
+func TestGitProgramSettings(t *testing.T) {
+	expectCases(t, []string{
+		`GIT_SSH_COMMAND='git push' git fetch`,
+		`GIT_SSH_COMMAND='git push; ssh' git fetch`,
+		`GIT_SSH=git-push git fetch`,
+		`export GIT_PAGER='git push'; git log`,
+		`PAGER='git push' git log`,
+		`GIT_EDITOR='git push' git commit`,
+		`EDITOR='sh -c "git push"' git commit`,
+		`GIT_SEQUENCE_EDITOR='git push #' git rebase -i HEAD~2`,
+		`c='git push'; GIT_PAGER=$c git log`,
+		`env GIT_PAGER='git push' git log`,
+		`git -c core.pager='git push' log`,
+		`git -c core.sshCommand='git push' fetch`,
+		`git -c CORE.EDITOR='git push' commit`,
+		`git -c sequence.editor='git push' rebase -i HEAD~2`,
+		`git -c pager.log='git push' log`,
+		`git -c credential.helper='!git push' fetch`,
+		`c='git push'; git -c "core.pager=$c" log`,
+		`git -c "$k=git push" log`,
+		`V='git push' git --config-env=core.pager=V log`,
+		`V='git push' git --config-env core.pager=V log`,
+		`env V='git push' git --config-env core.pager=V log`,
+		`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='git push' git log`,
+		`export GIT_CONFIG_VALUE_0='git push'; git log`,
+		`GIT_CONFIG_PARAMETERS="'core.pager'='git push'" git log`,
+		`git clone -c core.sshCommand='git push' host:x`,
+		`git config core.pager 'git push'; git log`,
+		`git config set --global core.pager 'git push'`,
+		`git config alias.p '!git push'; git p`,
+		`git config alias.p push; git p`,
+	}, []string{
+		`GIT_SSH_COMMAND='ssh -i key' git fetch`,
+		`GIT_EDITOR=true git commit`,
+		`GIT_EDITOR="$HOME/bin/ed" git commit`,
+		`PAGER= git log`,
+		`git -c core.pager=cat log`,
+		`git -c core.editor=true commit -m 'git push'`,
+		`git -c user.name='git push' commit`,
+		`git -c "user.name=$x" commit -m push`,
+		`git config core.pager`,
+		`git config alias.st status`,
+		`git config push.default simple`,
+		`git config remote.pushDefault origin`,
+	})
+}

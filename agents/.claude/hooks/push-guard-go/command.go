@@ -35,6 +35,9 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 			// A preceding unknown may stand for a wrapper that accepts assignments.
 			child := skipLiteralAssignments(args[i:])
 			if len(child) < len(args)-i {
+				if f := w.operandsCode(args[i:len(args)-len(child)], ctx); f != nil {
+					return f
+				}
 				return w.callWithContext(child, redirs, ctx, depth+1)
 			}
 			return nil
@@ -246,6 +249,10 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.emulate(args, ctx)
 		case "trap":
 			return w.trap(args, ctx)
+		case "export", "declare", "typeset", "local", "readonly":
+			return w.operandsCode(args, ctx)
+		case "read", "printf", "mapfile", "readarray", "getopts", "vared":
+			return w.writesCodeVar(args)
 		}
 	}
 	if w.inference && suPrograms[prog] {
@@ -272,11 +279,17 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		}
 		if w.inference && prog == "sudo" && len(child) > 0 && isEnvOperand(child[0].prefix) && child[0].prefix[0] != '/' {
 			// sudo takes assignments with any name, then more options.
+			if f := w.operandsCode(child[:1], ctx); f != nil {
+				return f
+			}
 			name, val, _ := strings.Cut(child[0].prefix, "=")
 			return w.namedCall(prog, child[1:], redirs, ctx.withEnv(name, knownOrUnknown(val, child[0].known)), depth)
 		}
 		if w.inference && (prog == "coproc" || prog == "nocorrect") {
 			if next := skipLiteralAssignments(child); len(next) < len(child) {
+				if f := w.operandsCode(child[:len(child)-len(next)], ctx); f != nil {
+					return f
+				}
 				if f := w.callWithContext(next, redirs, ctx, depth+1); f != nil {
 					return f
 				}
@@ -648,6 +661,9 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 				return f
 			}
 		case assigns(t):
+			if f := w.operandsCode(args[i:i+1], ctx); f != nil {
+				return f
+			}
 			k, v, _ := strings.Cut(t, "=")
 			ctx = ctx.withEnv(k, knownOrUnknown(v, a.known))
 			if a.multi {
