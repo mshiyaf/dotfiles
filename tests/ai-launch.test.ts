@@ -477,7 +477,7 @@ describe("ai-launch", () => {
     const result = run();
     expect(result.exitCode).toBe(1);
     expect(result.stderr.toString()).toContain(`Link leaves the account folder: ${alias}`);
-  });
+  }, 30_000); // Three launches took over Bun's 5 s limit under load.
 
   const helpers = ["apply_patch", "applypatch", "codex-linux-sandbox"];
 
