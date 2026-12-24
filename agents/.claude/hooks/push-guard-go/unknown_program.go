@@ -118,8 +118,11 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 		}
 	} else {
 		w.inspection.inherited = true
-		w.inspection.oddQuotes = w.inspection.oddQuotes || emptyOption(args)
 	}
+	// These are the programs whose arguments push-guard.py read as a shell's or eval's.
+	asShell := !ctx.elsewhere && (a.text == "" || inFolder || slices.ContainsFunc(append([]string{"eval"}, shellNames...), a.couldName))
+	w.inspection.oddQuotes = w.inspection.oddQuotes || asShell && emptyOption(args)
+	ctx.elsewhere = !asShell
 	ctx.shellText = true
 	read := func(c *codeText, rules ...string) *finding {
 		c.mentions = false
@@ -146,11 +149,11 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 		return nil
 	}
 	for i := range args {
-		if !slices.ContainsFunc(args[i:], func(a value) bool { return strings.ContainsAny(a.code(), " \t\n;&|()<>") }) {
+		if !slices.ContainsFunc(args[i:], func(a value) bool { return strings.ContainsAny(a.code(), " \t\n;&|()<>'\"") }) {
 			break
 		}
 		c := w.joinedCode(args[i:])
-		w.inspection.oddQuotes = w.inspection.oddQuotes || quotesUnreadable(c.texts[0], 0)
+		w.inspection.oddQuotes = w.inspection.oddQuotes || asShell && quotesUnreadable(c.texts[0], 0)
 		if f := read(c, runsPush...); f != nil {
 			return f
 		}

@@ -66,6 +66,11 @@ func TestInheritedProgramWithOddQuotes(t *testing.T) {
 		// These quotes are plain, so main's decision was the Go reading's.
 		`$EDITOR notes.txt`,
 		`echo ""$x`,
+		`$D/foo "" log`,
+		`$D/foo "it's"`,
+		`~/bin/foo ""`,
+		`hc run "echo 'a$x"`,
+		`hc run "$x; echo it's"`,
 		`bash -c "$x"" log"`,
 		`$EDITOR 'a b' # "ok"`,
 		"$PY - <<'E'\nprint(\"it's\")\nE",

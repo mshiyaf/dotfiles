@@ -34,6 +34,7 @@ func (w *walker) herdrCommand(args []value, redirs []*syntax.Redirect, ctx gitCo
 	args = args[1:]
 	// --on, --cwd and --env change where Git finds its aliases.
 	ctx.uncertain = true
+	ctx.elsewhere = true
 	i := 0
 	for ; i < len(args); i++ {
 		a := args[i]

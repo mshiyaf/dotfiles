@@ -86,6 +86,7 @@ func (w *walker) sshOption(v value, ctx gitContext) *finding {
 
 // remoteCode reads the words of a remote command, or the input without any.
 func (w *walker) remoteCode(args []value, ctx gitContext) *finding {
+	ctx.elsewhere = true
 	if len(args) == 0 {
 		return first(w.inputCode(bash, ctx), w.inputCode(zsh, ctx))
 	}

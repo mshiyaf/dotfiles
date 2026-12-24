@@ -23,6 +23,7 @@ type gitContext struct {
 	interactive bool            // the shell may treat # as an ordinary character
 	generated   bool            // the code may hold unknownField
 	shellText   bool            // a local shell reads the code, which can have unknown parts
+	elsewhere   bool            // hc or ssh runs the code; push-guard.py did not read it (odd_quotes.go)
 	unclear     map[string]bool // code variables with values that vars does not hold
 	aliases     []shellAlias
 	ownPrinters bool // a function may replace echo or printf
