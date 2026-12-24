@@ -15,7 +15,8 @@ import (
 
 // formState is what that walk knows about one parsed text.
 type formState struct {
-	globValues bool // the values of variables can be patterns
+	globValues bool            // the values of variables can be patterns
+	written    map[string]bool // variables that builtins fill with text of the command
 }
 
 var namesGlobSubst = regexp.MustCompile(`(?i)glob_?subst`)
@@ -24,7 +25,90 @@ func (w *walker) collectForms(src string) *formState {
 	if w.dialect == zsh {
 		attachModifiers(w.file)
 	}
-	return &formState{globValues: namesGlobSubst.MatchString(src)}
+	return &formState{globValues: namesGlobSubst.MatchString(src), written: writtenVars(w.file, w.dialect)}
+}
+
+// writtenVars finds the variables that builtins fill with words, such as
+// read -A, set -A, print -v, zstyle -a and printf -v. Their values can
+// supply a command, as arrays do.
+func writtenVars(file *syntax.File, d dialect) map[string]bool {
+	written := map[string]bool{}
+	syntax.Walk(file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		name, words, unknown := shellBuiltin(call.Args)
+		if unknown {
+			return true
+		}
+		args := make([]value, len(words))
+		for i, word := range words {
+			args[i] = evalWord(word)
+		}
+		mark := func(i int) {
+			if i < len(args) && args[i].known {
+				target, _, _ := strings.Cut(args[i].text, "?")
+				target, _, _ = strings.Cut(target, "[")
+				if syntax.ValidName(target) {
+					written[target] = true
+				}
+			}
+		}
+		// option finds the first option cluster that holds one of letters,
+		// before the operands, and returns the index of the word after it.
+		option := func(letters string) int {
+			for i, a := range args {
+				if !a.known || !strings.HasPrefix(a.text, "-") && !strings.HasPrefix(a.text, "+") || a.text == "-" || a.text == "--" {
+					return -1
+				}
+				if strings.ContainsAny(a.text[1:], letters) {
+					return i + 1
+				}
+			}
+			return -1
+		}
+		switch {
+		case name == "printf":
+			if i := option("v"); i > 0 {
+				mark(i)
+			}
+		case d != zsh:
+		case name == "print":
+			if i := option("v"); i > 0 {
+				mark(i)
+			}
+		case name == "read":
+			if i := option("Aa"); i > 0 {
+				// The names follow the options.
+				for j := i - 1; j < len(args); j++ {
+					if !strings.HasPrefix(args[j].text, "-") {
+						mark(j)
+					}
+				}
+			}
+		case name == "set":
+			if len(args) > 1 && (args[0].text == "-A" || args[0].text == "+A") {
+				mark(1)
+			}
+		case name == "zstyle":
+			if len(args) > 0 && len(args[0].text) == 2 && strings.Contains("-a-s-b-g-m-e", args[0].text) {
+				if args[0].text == "-g" {
+					mark(1)
+				} else {
+					mark(3)
+				}
+			}
+		case name == "zparseopts":
+			for i, a := range args {
+				if a.text == "-a" || a.text == "-A" {
+					mark(i + 1)
+				}
+			}
+		}
+		return true
+	})
+	return written
 }
 
 // qualifierCode checks the code in the glob qualifiers of a zsh pattern, such

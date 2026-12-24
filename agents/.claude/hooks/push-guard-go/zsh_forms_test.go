@@ -192,3 +192,30 @@ func TestBraceAtFirstWord(t *testing.T) {
 		"{x=git\n$x status}",
 	})
 }
+
+// zsh builtins that fill an array or a variable, which can then supply the
+// command.
+func TestArrayWriters(t *testing.T) {
+	expectZshCases(t, []string{
+		`set -- git push; $argv`,
+		`f() { $argv }; f git push`,
+		`f() { $argv push }; f git`,
+		`read -A a <<< 'git push'; $a`,
+		`read -rA a <<< 'git push'; $a`,
+		`read -A a; $a`,
+		`set -A a git push; $a`,
+		`set +A a git push; $a`,
+		`print -v x 'git push'; ${=x}`,
+		`print -v x git; $x push`,
+		`print -nv x git; $x push`,
+		`zstyle :x y git push; zstyle -a :x y a; $a`,
+		`zstyle :x y git; zstyle -s :x y a; $a push`,
+		`zparseopts -a a -- -git; $a push`,
+	}, []string{
+		`set -A a git status; echo $a`,
+		`read -A a <<< 'x'; echo $a`,
+		`print -v x git; echo $x push`,
+	})
+	expectDeny(t, `printf -v x git; $x push`)
+	expectDeny(t, `printf -v x 'git push'; $x`)
+}
