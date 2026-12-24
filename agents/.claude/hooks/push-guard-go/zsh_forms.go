@@ -25,7 +25,15 @@ func (w *walker) collectForms(src string) *formState {
 	if w.dialect == zsh {
 		attachModifiers(w.file)
 	}
-	return &formState{globValues: namesGlobSubst.MatchString(src), written: writtenVars(w.file, w.dialect)}
+	forms := &formState{globValues: namesGlobSubst.MatchString(src), written: writtenVars(w.file, w.dialect)}
+	// Such a builtin can run after any literal assignment of the name.
+	for name := range forms.written {
+		delete(w.arrayLiterals, name)
+		if _, ok := w.constants[name]; ok {
+			w.constants[name] = nil
+		}
+	}
+	return forms
 }
 
 // writtenVars finds the variables that builtins fill with words, such as

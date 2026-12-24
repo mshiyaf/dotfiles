@@ -249,3 +249,12 @@ func TestGluedHash(t *testing.T) {
 		`echo x;# git push`,
 	})
 }
+
+// Shapes the --zsh fuzz mode found.
+func TestZshFuzzShapes(t *testing.T) {
+	expectZshCases(t, []string{
+		`a=(push); zstyle :x y git push; zstyle -a :x y a; $a`,
+		`a=x; read -A a <<< 'git push'; $a`,
+	}, []string{
+	})
+}
