@@ -26,6 +26,8 @@ type gitContext struct {
 	aliases     []shellAlias
 	ownPrinters bool // a function may replace echo or printf
 	aliasesDone bool // the text of the next parse has its aliases replaced
+	// The text of the next parse defines the functions of zsh's functions table.
+	functionsDone bool
 }
 
 type gitEnvVar struct {

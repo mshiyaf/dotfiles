@@ -318,3 +318,69 @@ func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 	}
 	return b.String(), spaced
 }
+
+const maxTableFunctions = 64
+
+var functionName = regexp.MustCompile("^[^\\s;&|<>()$'\"`\\\\{}=]+$")
+
+// functionCode checks the code that zsh's functions table gives a function, as
+// in functions[f]='code', and reads the text again with each such function
+// defined in front, so that a call passes its arguments.
+func (w *walker) functionCode(src string, base gitContext) *finding {
+	if w.forms == nil || w.dialect != zsh {
+		return nil
+	}
+	var defs []string
+	var found *finding
+	define := func(index syntax.ArithmExpr, word *syntax.Word) {
+		if word == nil || found != nil {
+			return
+		}
+		c := w.wordCode(word)
+		if found = w.laterCode(c, zsh, w.base); found != nil {
+			return
+		}
+		name := ""
+		if index != nil {
+			name = arithmText(index)
+		}
+		if !functionName.MatchString(name) {
+			return
+		}
+		for _, text := range c.texts {
+			if strings.Contains(text, unknownField) {
+				continue
+			}
+			if len(defs) >= maxTableFunctions {
+				found = &finding{Rule: "word-limit", Detail: "too many functions set through the functions table"}
+				return
+			}
+			defs = append(defs, name+"() {\n"+text+"\n}\n")
+		}
+	}
+	syntax.Walk(w.file, func(node syntax.Node) bool {
+		x, ok := node.(*syntax.Assign)
+		if found != nil {
+			return false
+		}
+		if !ok || x.Name == nil || x.Name.Value != "functions" {
+			return true
+		}
+		define(x.Index, x.Value)
+		if x.Array != nil {
+			for i, e := range x.Array.Elems {
+				define(e.Index, e.Value)
+				// zsh also takes a list of names and values.
+				if i%2 == 1 && e.Index == nil && x.Array.Elems[i-1].Index == nil {
+					define(x.Array.Elems[i-1].Value, e.Value)
+				}
+			}
+		}
+		return true
+	})
+	if found != nil || len(defs) == 0 || base.functionsDone {
+		return found
+	}
+	base.functionsDone = true
+	return w.inspection.walkSource(strings.Join(defs, "")+src, zsh, false, w.depth+1, base, nil)
+}

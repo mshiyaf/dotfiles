@@ -157,6 +157,27 @@ func TestChangedValues(t *testing.T) {
 	)
 }
 
+// zsh's functions table defines a function from a string of code.
+func TestFunctionsTable(t *testing.T) {
+	expectZshCases(t, []string{
+		`functions[f]='git push'; f`,
+		`functions[f]='git push'`,
+		`functions+=([f]='git push'); f`,
+		`functions=(f 'git push'); f`,
+		`zmodload zsh/parameter; functions[f]='git push'; f`,
+		`functions[f]='$1 push'; f git`,
+		`functions[f]='"$@"'; f git push`,
+		`x='git push'; functions[f]=$x; f`,
+		`functions[f]="git $x push"; f`,
+		`typeset -g functions[f]='git push'; f`,
+		`functions[f]='git pu''sh'`,
+	}, []string{
+		`functions[f]='git status'; f`,
+		`functions[f]='echo git push'; f`,
+		`echo ${functions[f]}`,
+	})
+}
+
 // A zsh brace group can start right at its first word, and that word is still
 // an assignment.
 func TestBraceAtFirstWord(t *testing.T) {
@@ -164,6 +185,7 @@ func TestBraceAtFirstWord(t *testing.T) {
 		"{aliases[g]=git\neval 'g push'}",
 		"{aliases[g]=git\ng push}",
 		"{aliases[g]=git\neval 'g push'\n}",
+		"{functions[f]='git push'\nf}",
 		"{x=git\n$x push}",
 	}, []string{
 		"{aliases[g]=git\ng status}",
