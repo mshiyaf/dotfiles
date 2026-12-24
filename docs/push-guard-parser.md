@@ -658,6 +658,8 @@ Parts (b) and (c) are still open.
 - **Printed text.** The guard works out what `echo`, `print`, `printf` and heredocs print, also in pieces, under wrappers, in functions and in nested shells.
 - **Unknown parts.** They stand in the code as a marker that no command can write, and are read both as one unknown field and as nothing.
   Code that does not parse is read up to the error, because a shell has already run those lines.
+- **Shell operands.** An unknown operand such as `"$mode"` can be `-s`, so the shell's input is read as well.
+  A substitution that prints one whole script of commands that never read input, as in `bash <(printf ':')`, leaves the input alone.
 - **Mention rule (Q3).** When the final text is not known and its literal source mentions `push` or `send-pack`, the command denies.
   The rule follows variables, indirect variables, positional parameters and called functions.
   `echo 'git push' | sh` denies, `echo 'git push' | grep x` allows, and `curl url | sh` stays allowed.
@@ -665,11 +667,11 @@ Parts (b) and (c) are still open.
 
 ### Gate numbers
 
-The gate ran with the 10 seeds of Phase 4c, 100,000 commands each, zsh dialect, at commit `c8a0f52`.
+The gate ran with the 10 seeds of Phase 4c, 100,000 commands each, zsh dialect, at commit `1f6c2c6`.
 
 | Measure | Phase 4c | Phase 3a |
 |---|---|---|
-| Python denies, Go allows (all run in the oracle) | 36,062 | 31,381 |
+| Python denies, Go allows (all run in the oracle) | 36,062 | 31,378 |
 | Oracle hits | 1,401 | 508 |
 | Hits in part (a) classes | 826 | 0 |
 | Unchecked commands | 18 | 12 |
@@ -691,9 +693,13 @@ The 16 syntax-gate failures are the open tail listed under Phase 4c.
 
 The case lists of the differential missed one loss that this gate exposed: a new `env` rule stopped reading `=git` as a program.
 It is fixed, and the Go readings of main and the branch were then compared on generated commands as well.
-Main denied none of the 31,381 gate commands that the branch allows.
-On 99,880 commands from four fresh seeds (two in zsh, one in bash, one in both dialects) there was no "main denies, branch allows" either.
-Parts (b) and (c) should repeat that comparison, because a change behind the inference switch can still lose an ask that inference added earlier.
+The review still found two losses that comparison had missed, `env --spl=true 'A-b=x' git push` and `x=; env 'A-b=x' '=marker'$x true`, because no atom produced those forms.
+Every new `env` reading now runs beside the older one, and either can ask.
+`push_guard_fuzz.py --wrappers` generates shortened options and odd assignment names for `env` and the other wrappers.
+On 11,986 of those commands it finds 31 losses in the code before the fix and none after it.
+At `1f6c2c6`, main denies none of the 31,378 gate commands that the branch allows, in any dialect.
+There is no loss either on 124,694 fresh `--wrappers` commands and 74,919 fresh default ones, spread over the three dialects.
+Parts (b) and (c) should repeat both comparisons, because a change behind the inference switch can still lose an ask that inference added earlier.
 
 ### Corpus and latency
 
@@ -701,11 +707,12 @@ Parts (b) and (c) should repeat that comparison, because a change behind the inf
 |---|---|---|
 | "main denies, branch allows", every dialect, both inference settings | - | 0 |
 | Go asks among the 47,645 corpus commands Python allows | 128 (0.27%) | 139 (0.29%) |
-| Hook p50 / p95 | 36.4 / 38.9 ms | 36.4 / 38.6 ms |
-| Go reading alone p50 / p95 | 2.2 / 2.6 ms | 2.3 / 2.7 ms |
+| Hook p50 / p95 | 39.3 / 48.8 ms | 39.4 / 48.6 ms |
+| Go reading alone p50 / p95 | 2.3 / 3.4 ms | 2.4 / 3.3 ms |
 
 The 11 new asks are five by the mention rule, two pushes, two `wrapper-option-fields`, one heredoc continuation and one dollar continuation.
-Latency is over a random sample of 600 corpus commands.
+A twelfth, by the mention rule, is on a command Python already denies.
+Latency is over a random sample of 600 corpus commands, both builds in the same run.
 With `--inference-off` the branch agrees with main exactly.
 
 ### Review cases
