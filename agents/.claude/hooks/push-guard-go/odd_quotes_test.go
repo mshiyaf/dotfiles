@@ -14,6 +14,7 @@ func TestInheritedProgramWithOddQuotes(t *testing.T) {
 		`$g -C '' pus?`,
 		`$g -C '' push`,
 		`"$g" '' push`,
+		`$g bash '' push`, // g='git push'
 		`$g push -o "it's"`,
 		`$g push <<< "it's"`,
 		"# it's fine\n$g push",
@@ -25,17 +26,31 @@ func TestInheritedProgramWithOddQuotes(t *testing.T) {
 		`bash -c "$c" # don't`,
 		`bash -c '$g push # don'\''t'`,
 		`xargs $g push # don't`,
+		`$g/x # don't`, // g='git push o'
 		`find . -exec $g push \; # don't`,
 		`trap "git --git-dir="$d" log" 0 # it's`,
 		`trap "git --git-dir=$d log" 0 # it's`,
 		"trap \"cat <<'E'\nit's\nE\ngit --git-dir=\"$d\" log\" 0",
 		`echo $(echo $'it\'s'); watch /usr/bin/git --git-dir="$d" log`,
 		"ssh host '$(cat <<E\n$($x ${g:-git} *)\nE)' # it's",
+		// push-guard.py also misread "" before an expansion.
+		`bash -c ""$x" $op"`,
+		`sudo bash -c ""$x" log $r"`,
+		`bash -c ''$x' push'`,
 		// The shell of a trap or watch splits d again.
 		`trap "git --git-dir=$d log" 0`,
 		`watch git --git-dir="$d" log # it's`,
 		`watch "git -C $d status" # it's`,
+		// r can hold '; git push', in text that a shell reads.
+		`watch log $r # it's`,
+		`ssh h log $r # it's`,
+		`ssh h "cd $r && ls" # it's`,
+		`trap "rm -rf $r" 0 # it's`,
+		`eval log $r # it's`,
+		`bash -c "ls $r" # it's`,
+		`flock l -c "ls $r" # it's`,
 	}, []string{
+		`ssh h 'cd $r && ls' # it's`,
 		`trap 'git -C "$d" log' 0`,
 		`watch git --git-dir="$d" log`,
 		`trap "rm -rf $d" 0`,
@@ -50,6 +65,8 @@ func TestInheritedProgramWithOddQuotes(t *testing.T) {
 		"python3 - <<'PY'\n# it's\nPY",
 		// These quotes are plain, so main's decision was the Go reading's.
 		`$EDITOR notes.txt`,
+		`echo ""$x`,
+		`bash -c "$x"" log"`,
 		`$EDITOR 'a b' # "ok"`,
 		"$PY - <<'E'\nprint(\"it's\")\nE",
 	})

@@ -28,7 +28,7 @@ func quotesUnreadable(text string, depth int) bool {
 	text = withoutHeredocs(text)
 	kept, codes := withoutSubstitutions(text)
 	// Its older reading keeps the substitutions in the text.
-	if !quotesClose(kept) || !quotesClose(ansiQuotes.ReplaceAllString(text, "''")) {
+	if emptyBeforeExpansion.MatchString(text) || !quotesClose(kept) || !quotesClose(ansiQuotes.ReplaceAllString(text, "''")) {
 		return true
 	}
 	for _, code := range codes {
@@ -38,6 +38,9 @@ func quotesUnreadable(text string, depth int) bool {
 	}
 	return false
 }
+
+// emptyBeforeExpansion matches ""$x, whose empty part push-guard.py lost.
+var emptyBeforeExpansion = regexp.MustCompile(`(?:^|\s)(?:""|'')\$`)
 
 // ansiQuotes matches $'...' up to its first apostrophe, escaped or not.
 var ansiQuotes = regexp.MustCompile(`\$'[^']*'`)

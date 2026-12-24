@@ -1,6 +1,8 @@
 package main
 
 import (
+	"path"
+	"regexp"
 	"slices"
 	"strings"
 
@@ -27,7 +29,16 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 	child.laterRead = true
 	return child.apart(func(w *walker) *finding {
 		for i, a := range args {
-			if code := a.code(); strings.ContainsAny(code, ";&|\n(`") && mentionsPush(code) {
+			// $x [p]ush is push where a file has that name.
+			if !a.known && strings.HasPrefix(a.pattern, "[") {
+				if matches, err := path.Match(a.pattern, "push"); matches && err == nil {
+					return &finding{Rule: "push", Detail: "a glob can be git's push"}
+				}
+			}
+			if a.known && slices.Contains(shellNames, programName(a.text)) {
+				w.inspection.oddQuotes = w.inspection.oddQuotes || emptyOption(args[i+1:])
+			}
+			if code := a.code(); (strings.ContainsAny(code, ";&|\n(`") || globProgram.MatchString(code)) && mentionsPush(code) {
 				c := &codeText{texts: []string{code}}
 				if f := first(w.checkCode(c, bash, ctx), w.checkCode(c, zsh, ctx)); f != nil && f.Rule == "push" {
 					return f
@@ -43,7 +54,7 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 			if f == nil {
 				continue
 			}
-			git := a.known && (programName(a.text) == "git" || strings.HasPrefix(programName(a.text), "git-")) ||
+			git := a.known && (a.text == "eval" || programName(a.text) == "git" || strings.HasPrefix(programName(a.text), "git-")) ||
 				!a.known && a.text != "" && a.couldName("git") || anyInFolder(a)
 			// An array can hold the push that the text mentions.
 			if f.Rule == "push" || git || f.Rule == "array-command" && w.inspection.pushText {
@@ -53,6 +64,9 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 		return nil
 	})
 }
+
+// globProgram matches code such as 'g* push', which is no plain search pattern.
+var globProgram = regexp.MustCompile(`^[^\s*?\[]*[*?\[]\S*\s`)
 
 // anyInFolder reports a program whose folder is known to be there but whose name
 // is not, as in "$DIR/$tool". It can be git.
@@ -65,8 +79,14 @@ func anyInFolder(a value) bool {
 // script that runs "$VENV/bin/$tool" x would ask. A bare $x push stays allowed,
 // since nothing in it says a program of the shell's PATH such as git is meant.
 func (w *walker) unknownInFolder(a value, args []value, ctx gitContext) *finding {
+	if !a.known && a.couldName("git") && slices.ContainsFunc(args, splitsAgain) {
+		return gitOptionFields() // In bash -c "gi? log $x", x can hold another command.
+	}
 	if !anyInFolder(a) {
 		return nil
+	}
+	if a.multi || splitsAgain(a) {
+		return &finding{Rule: "unknown-code", Detail: "an unquoted program name in a folder can split into a git push"}
 	}
 	if f := w.git(args, ctx, ctx.aliasDepth); f != nil {
 		switch f.Rule {
@@ -77,18 +97,29 @@ func (w *walker) unknownInFolder(a value, args []value, ctx gitContext) *finding
 	return nil
 }
 
+var shellNames = []string{"bash", "sh", "zsh", "dash", "ksh"}
+
+// runsPush are the findings that count for text a shell only may read: a push, or
+// a git command whose subcommand a variable or a glob supplies.
+var runsPush = []string{"push", "git-unknown-subcommand", "git-option-fields"}
+
 // unknownShell reads the here-strings and here-documents of a program that can be
-// any shell, and its arguments joined as eval joins them. A here-document counts
-// only for a push itself, since many other programs read one.
+// any shell, its arguments joined as eval joins them, and those of su. A
+// here-document of a bare $x counts only for a push itself, since many other
+// programs read one.
 func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, ctx gitContext) *finding {
-	if a.text != "" && !anyInFolder(a) && !a.glob {
-		for _, name := range [...]string{"git", "git-push", "bash", "sh", "zsh", "dash", "ksh", "eval", "su"} {
+	inFolder := anyInFolder(a)
+	any := a.text == "" || inFolder || a.glob
+	// An unquoted $x/bash can become any words, such as ssh h/bash.
+	splits := (a.multi || splitsAgain(a)) && a.prefix == ""
+	if !any && !splits {
+		for _, name := range append([]string{"git", "git-push", "eval", "su"}, shellNames...) {
 			w.inspection.inherited = w.inspection.inherited || a.couldName(name)
 		}
-		return nil // possibleShell reads a name that can be a shell's.
+	} else {
+		w.inspection.inherited = true
+		w.inspection.oddQuotes = w.inspection.oddQuotes || emptyOption(args)
 	}
-	w.inspection.inherited = true
-	w.inspection.oddQuotes = w.inspection.oddQuotes || emptyOption(args)
 	ctx.shellText = true
 	read := func(c *codeText, rules ...string) *finding {
 		c.mentions = false
@@ -99,6 +130,45 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 		}
 		return nil
 	}
+	if any { // Otherwise possibleShell reads a name that can be a shell's.
+		if f := w.unknownShellInput(redirs, inFolder, read); f != nil {
+			return f
+		}
+	}
+	ctx.input = nil
+	if any || a.couldName("su") {
+		// su takes its -c after a user's name too.
+		if f := w.su("su", args, nil, ctx, 0); f != nil && slices.Contains(runsPush, f.Rule) {
+			return f
+		}
+	}
+	if !any && !splits && !a.couldName("eval") {
+		return nil
+	}
+	for i := range args {
+		if !slices.ContainsFunc(args[i:], func(a value) bool { return strings.ContainsAny(a.code(), " \t\n;&|()<>") }) {
+			break
+		}
+		c := w.joinedCode(args[i:])
+		w.inspection.oddQuotes = w.inspection.oddQuotes || quotesUnreadable(c.texts[0], 0)
+		if f := read(c, runsPush...); f != nil {
+			return f
+		}
+		if !inFolder {
+			break // laterWords reads the rest.
+		}
+	}
+	if !inFolder {
+		return nil
+	}
+	// "$DIR/$tool" h $x can be ssh, and "$DIR/$tool" -c $x a shell.
+	if slices.ContainsFunc(args[min(1, len(args)):], func(a value) bool { return !a.known }) {
+		return &finding{Rule: "unknown-code", Detail: "a program with an unknown name can be a shell or ssh that runs an unknown argument"}
+	}
+	return nil
+}
+
+func (w *walker) unknownShellInput(redirs []*syntax.Redirect, inFolder bool, read func(*codeText, ...string) *finding) *finding {
 	for _, r := range redirs {
 		var f *finding
 		switch r.Op {
@@ -106,23 +176,17 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 			for _, text := range w.redirectText(r) {
 				w.inspection.oddQuotes = w.inspection.oddQuotes || quotesUnreadable(text, 0)
 			}
-			f = read(&codeText{texts: w.redirectText(r)}, "push", "git-unknown-subcommand", "git-option-fields")
+			f = read(&codeText{texts: w.redirectText(r)}, runsPush...)
 		case syntax.Hdoc, syntax.DashHdoc:
-			f = read(&codeText{texts: w.redirectText(r)}, "push")
+			rules := runsPush
+			if !inFolder {
+				rules = []string{"push"}
+			}
+			f = read(&codeText{texts: w.redirectText(r)}, rules...)
 		}
 		if f != nil {
 			return f
 		}
-	}
-	// It can also be su, which takes its -c after a user's name.
-	ctx.input = nil
-	if f := w.su("su", args, nil, ctx, 0); f != nil && f.Rule == "push" {
-		return f
-	}
-	if slices.ContainsFunc(args, func(a value) bool { return strings.ContainsAny(a.code(), " \t\n;&|()<>") }) {
-		c := w.joinedCode(args)
-		w.inspection.oddQuotes = w.inspection.oddQuotes || quotesUnreadable(c.texts[0], 0)
-		return read(c, "push")
 	}
 	return nil
 }

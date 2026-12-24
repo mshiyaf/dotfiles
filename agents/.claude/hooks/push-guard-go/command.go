@@ -20,10 +20,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 	if f != nil || !w.inference || len(args) == 0 || args[0].known {
 		return f
 	}
-	if f := w.unknownShell(args[0], args[1:], redirs, ctx); f != nil || len(args) == 1 {
-		return f
-	}
-	if f := w.unknownInFolder(args[0], args[1:], ctx); f != nil {
+	if f := first(w.unknownInFolder(args[0], args[1:], ctx), w.unknownShell(args[0], args[1:], redirs, ctx)); f != nil || len(args) == 1 {
 		return f
 	}
 	return w.laterWords(args[1:], redirs, ctx, depth)
@@ -820,7 +817,9 @@ func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *fi
 	if f != nil || !w.inference {
 		return f
 	}
-	if c := w.joinedCode(args); c.uncertain && (c.mentions || ctx.inputMentions()) {
+	c := w.joinedCode(args)
+	w.inspection.inherited = w.inspection.inherited || c.uncertain
+	if c.uncertain && (c.mentions || ctx.inputMentions()) {
 		return &finding{Rule: "code-mentions-push", Detail: "a command line that mentions a push has an unknown part"}
 	}
 	return nil

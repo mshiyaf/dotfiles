@@ -178,6 +178,7 @@ func (w *walker) checkCode(c *codeText, d dialect, ctx gitContext) *finding {
 		return &finding{Rule: "code-mentions-push", Detail: "text that mentions a push reaches a shell as code"}
 	}
 	ctx.generated = true
+	w.inspection.inherited = w.inspection.inherited || w.inference && c.uncertain
 	for _, text := range c.texts {
 		if f := w.inspection.parseAndWalk(text, d, false, w.depth+1, w.childContext(ctx)); f != nil {
 			return f
