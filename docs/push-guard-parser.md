@@ -647,7 +647,7 @@ The first gate run had 96.
 Part (a) of Phase 3 covers code that reaches a shell.
 It is implemented on `feat/push-guard-p3a`, one commit per class or sub-shape, each with tests that failed first.
 All of it sits behind the inference switch, so the baseline reading is unchanged.
-Parts (b) and (c) are still open.
+Part (b) is covered under "Phase 3b status"; part (c) is still open.
 
 ### What the Go reading covers
 
@@ -737,6 +737,99 @@ Assigning a zsh function through `functions[f]='git push'` is also part (c).
   When the literal text mentions a push, the mention rule still denies.
 - A file written and then run in the same command (`echo ... > f; sh f`), or reached through a link or a `cd` into `/dev`, counts as code outside the command text (section 2).
 - Harmless commands can ask when text that mentions a push reaches a shell, for example in a comment of a piped script or in a commit message inside `bash -c` next to an unknown variable.
+
+## Phase 3b status
+
+Part (b) of Phase 3 covers code that runs later or elsewhere.
+It is implemented on `feat/push-guard-p3b`, one commit per class or sub-shape, each with tests that failed first (`code_later_test.go`).
+All of it sits behind the inference switch, and every new reading runs beside main's reading, so it can only add asks.
+Part (c), the zsh forms, is still open.
+
+### What the Go reading covers
+
+- **Traps.** The first operand of `trap` is code, for any signal, and what it prints can be the command, as in `$(trap 'echo ...' EXIT)`.
+- **Prompts.** The expansions in `PS0` to `PS4`, zsh's prompt variables, `BASH_ENV` and `ENV` are walked, with or without `-x`.
+  `PROMPT_COMMAND` and an exported function (`BASH_FUNC_f%%`) are code.
+  The value counts wherever it is set: assignments, arrays, `export`, `env`, `sudo`, `${PS4:=...}`, loops and name references.
+  When `read` or `printf -v` writes such a variable, the mention rule applies.
+- **Git programs.** `GIT_SSH_COMMAND`, `GIT_SSH`, the pager, editor, askpass and external diff variables are code.
+  So are the Git settings that name a command, such as `core.pager`, `core.sshCommand`, `sequence.editor`, `credential.helper` and `pager.*`.
+  They are read from `-c`, `--config-env`, `GIT_CONFIG_*`, `git clone -c` and `git config KEY VALUE`; the last one also covers aliases.
+- **Shell aliases.** The guard replaces each alias name as text and reads the result beside the original, up to five times.
+  This covers chained aliases, values that end in a blank, `alias -g`, `BASH_ALIASES`, and aliases made inside `eval` or `source <(...)`.
+  Defining an alias whose value alone pushes asks too.
+- **`ssh`.** The words after the host are code for a remote bash or zsh, and without them the input is.
+  Options that run a local command, such as `-o ProxyCommand=...`, are read as well, and so are `autossh` and `sshpass`.
+  A Git subcommand that only a remote alias could explain asks, because the guard cannot read that alias.
+- **`xargs` and `parallel`.** `parallel` without a command runs its input lines or arguments.
+  Each line of an argument is a job of its own, and jobs are read as bash and as zsh.
+  Its replacement strings (`{}`, `{1}`, `{/}` and others) are filled in, and custom ones fall under the mention rule.
+  `xargs` input is read as a whole and line by line.
+  `xargs -d` takes a value; main's option table reads that value as the command.
+- **`find -exec`.** `{}` stands for an unknown name and for each name in the command, and an unknown word can be `-exec`.
+- **`watch`, `script`, `su`.** The mention rule applies when a part of the command line is unknown.
+- **Functions.** A function exported with `export -f` or `declare -fx` is also checked with unknown arguments.
+  When a function replaces `echo` or `printf`, its literal arguments no longer count as the only input of `xargs`.
+- **Printed commands.** The words that an unquoted substitution prints, for example through a heredoc, are read as the command.
+- **Publishing forms.** `git svn tag`, `git svn commit-diff`, `git flow <branch> delete -r`, and the Git command that `git for-each-repo` runs.
+
+### Gate numbers
+
+The gate ran on texol with the same 10 seeds, 100,000 commands each, zsh dialect, `--jobs 6`, at commit `559a6b9`.
+
+| Measure | Phase 3a | Phase 3b |
+|---|---|---|
+| Python denies, Go allows (all run in the oracle) | 31,378 | 25,283 |
+| Oracle hits | 508 | 1 |
+| Hits in part (b) classes | 507 | 0 |
+| Unchecked commands | 12 | 11 |
+| Go failures | 0 | 0 |
+
+The one hit is the `$(ls git push)` class, out of reach by design (see "Phase 4c status").
+No hit in this gate belongs to part (c), but the forms listed for it below and under Phase 3a are still open.
+None of the 11 unchecked commands pushed when run again with an 8 second limit, although most of them still did not finish.
+The 15 syntax-gate failures are the open tail listed under Phase 4c.
+
+The oracle's fake Git does not run pagers, editors or connection commands, and does not know `git svn`, `git flow` or `for-each-repo`.
+Those cases rest on Git's documented behaviour and the Go tests.
+
+`push_guard_fuzz.py --later` generates commands weighted to this part's forms.
+Python allows most of them, so the oracle runs every one that Go allows.
+Runs of 4,000 to 5,000 commands found shapes that the main gate did not, and each part (b) shape found is fixed.
+The last two runs, seeds 8 and 9 at `559a6b9`, have no hits among the 2,157 commands that Go allows.
+
+### No losses
+
+The differential finds no case in the Go fixtures, the Bun fixtures or the private corpus that main denies and the branch allows, in any dialect and with either inference setting.
+With `--inference-off` the branch agrees with main exactly.
+
+The Go readings of main and the branch were also compared on generated commands, spread over the three dialects.
+There is no loss on 65,883 fresh `--later` commands, 49,779 `--wrappers` commands and 49,930 default ones.
+There is none either on the 25,146 distinct gate commands that Python denies and the branch allowed in an earlier run of the same seeds.
+
+### Corpus and latency
+
+| Measure | main | Phase 3b |
+|---|---|---|
+| Go asks among the 47,645 corpus commands Python allows | 139 (0.29%) | 152 (0.32%) |
+| Hook p50 / p95 | 40.5 / 45.8 ms | 40.4 / 45.9 ms |
+| Go reading alone p50 / p95 | 2.4 / 3.2 ms | 2.5 / 3.3 ms |
+
+The 13 new asks are five pushes, three `git-option-fields`, two `word-limit`, and one each of `git-unknown-subcommand`, `parse-error` and `wrapper-option-fields`.
+Most of them are long scripts passed to `ssh`.
+Latency is over a random sample of 600 corpus commands, both builds in the same run.
+
+### Known limits
+
+- `git flow <branch> finish` also pushes when the repository's configuration sets `gitflow.<branch>.finish.push`.
+  Nothing in the command shows that, so the guard allows it; explicit push flags still ask.
+- `eval "$(ssh-agent -s)" && ssh-add` still asks, a known false positive.
+  Main denies it, and allowing it would break the rule that the branch never allows what main denies.
+- Aliases from the user's own shell startup files are outside the command text.
+- `{aliases[g]=git` followed by a newline and `eval 'g push'}`, in zsh, is still allowed; the brace form without spaces is part (c).
+- A program that starts commands later but is not listed above, such as `at`, `crontab` or `tmux new-session`, is not read as code.
+- `git submodule foreach`, `git rebase --exec` and `git bisect run` are not read as code either.
+- Over `ssh`, code for a shell other than bash or zsh, such as PowerShell, is read as bash and can ask for no visible reason.
 
 ## Phase 5 status
 
