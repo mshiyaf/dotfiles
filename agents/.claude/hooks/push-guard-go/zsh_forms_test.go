@@ -219,3 +219,21 @@ func TestArrayWriters(t *testing.T) {
 	expectDeny(t, `printf -v x git; $x push`)
 	expectDeny(t, `printf -v x 'git push'; $x`)
 }
+
+// An expansion that is empty can leave =name in zsh, which names the program,
+// as when a substitution's command fails on a redirect.
+func TestEmptyBeforeEquals(t *testing.T) {
+	expectZshCases(t, []string{
+		"$(echo \\<<true)=\\\ngit push",
+		`$()=git push`,
+		`$(true)=git push`,
+		`$x=git push`,
+		`"$x"=git push`,
+		`$()=bash -c 'git push'`,
+		`$(echo x <missing)=git push`,
+		`$(echo x >/missing/f)=git push`,
+	}, []string{
+		`$(true)=ls push`,
+		`$x=git status`,
+	})
+}
