@@ -125,3 +125,43 @@ func TestGitProgramSettings(t *testing.T) {
 		`git config remote.pushDefault origin`,
 	})
 }
+
+// An alias is replaced as text before the shell parses the command, so its
+// value and the words after it are read together.
+func TestShellAliases(t *testing.T) {
+	expectCases(t, []string{
+		"alias q='git push'\nq",
+		`alias q='git push'`,
+		"alias g=git\ng push",
+		"alias -- g=git\ng push",
+		"builtin alias g=git\ng push",
+		"alias a=g\nalias g=git\na push",
+		"alias a=g g=git\ng status\na push",
+		"alias g=git g=ls\ng push",
+		"alias g='git -C .'\ng push",
+		"alias s='sudo ' q='git status; git'\ns q push",
+		"alias g=git\nA=1 g push",
+		"alias g=git\n(g push)",
+		"alias g=git\necho $(g push)",
+		"alias g=git\nf() { g push; }; f",
+		"alias g=git\neval 'g push'",
+		"alias g=git\ncommand g push",
+		"x=git; alias g=$x\ng push",
+		"alias g=\"$(echo git)\"\ng push",
+		"alias p='echo push'\np | xargs git",
+		"alias sh2=sh\nsh2 <<E\ngit push\nE",
+		"eval 'alias g=git'\ng push",
+		"BASH_ALIASES[g]=git\ng push",
+		"BASH_ALIASES=([g]=git)\ng push",
+		"alias q='git push && ('\nq true)",
+		"alias -g P=push\ngit P",
+		"alias -g P='| git push'\nls P",
+	}, []string{
+		"alias ls='ls -F'\nls push",
+		"alias g=git\necho g push",
+		"alias g=ls\ng push",
+		"alias ll='ls -l' la='ls -a'\nll; la",
+		"alias",
+		"alias g=git\n'g' push",
+	})
+}

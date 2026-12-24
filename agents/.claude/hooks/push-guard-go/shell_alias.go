@@ -1,0 +1,192 @@
+package main
+
+import (
+	"slices"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// Shell aliases of the command text. The shell puts an alias's value in the
+// place of its name before it parses the command, so the guard does the same
+// and reads the new text beside the original one.
+
+type shellAlias struct {
+	name, value string // the value may hold unknownField
+	global      bool   // zsh's alias -g, replaced anywhere
+}
+
+const maxAliases = 64
+
+// precommands can come before a command word that the shell still looks up.
+var precommands = set("builtin", "command", "exec", "noglob", "nocorrect", "coproc", "-", "time")
+
+// collectAliases finds the aliases the nodes define, also inside eval.
+func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
+	var found []shellAlias
+	add := func(a shellAlias) {
+		if a.name != "" && len(found) < maxAliases && !slices.Contains(found, a) {
+			found = append(found, a)
+		}
+	}
+	syntax.Walk(root, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.CallExpr:
+			if !slices.ContainsFunc(x.Args, func(word *syntax.Word) bool {
+				t := evalWord(word).text
+				return t == "alias" || t == "eval"
+			}) {
+				break
+			}
+			for _, args := range w.expandWords(x.Args) {
+				for len(args) > 0 && args[0].known && precommands[args[0].text] {
+					args = args[1:]
+				}
+				if len(args) == 0 {
+					continue
+				}
+				switch args[0].text {
+				case "alias":
+					global := false
+					for _, a := range args[1:] {
+						if a.known && strings.HasPrefix(a.text, "-") {
+							global = global || strings.Contains(a.text, "g")
+							continue
+						}
+						if name, val, ok := strings.Cut(a.code(), "="); ok {
+							add(shellAlias{name, val, global})
+						}
+					}
+				case "eval":
+					code := make([]string, len(args)-1)
+					for i, a := range args[1:] {
+						code[i] = a.code()
+					}
+					if depth < maxPrintDepth {
+						for _, s := range stmtsBeforeError(strings.Join(code, " "), w.dialect) {
+							for _, a := range w.collectAliases(s, depth+1) {
+								add(a)
+							}
+						}
+					}
+				}
+			}
+		case *syntax.Assign:
+			// The tables of bash and zsh.
+			if x.Name == nil || x.Name.Value != "BASH_ALIASES" && x.Name.Value != "aliases" && x.Name.Value != "galiases" {
+				break
+			}
+			define := func(index syntax.ArithmExpr, word *syntax.Word) {
+				if name, ok := index.(*syntax.Word); ok && word != nil {
+					for _, val := range w.wordCode(word).texts {
+						add(shellAlias{evalWord(name).text, val, x.Name.Value == "galiases"})
+					}
+				}
+			}
+			define(x.Index, x.Value)
+			if x.Array != nil {
+				for i, e := range x.Array.Elems {
+					define(e.Index, e.Value)
+					// zsh also takes a list of names and values.
+					if i%2 == 1 && e.Index == nil && x.Array.Elems[i-1].Index == nil {
+						define(x.Array.Elems[i-1].Value, e.Value)
+					}
+				}
+			}
+		}
+		return true
+	})
+	return found
+}
+
+// aliasCode checks the values of this text's aliases on their own, and the text
+// with every alias replaced, a few times over since a value can use others.
+func (w *walker) aliasCode(src string, base gitContext) *finding {
+	defined := w.collectAliases(w.file, 0)
+	for _, a := range defined {
+		c := &codeText{texts: []string{a.value}}
+		if f := w.laterCode(c, w.dialect, w.base); f != nil {
+			return f
+		}
+	}
+	// Children of this shell keep its aliases.
+	w.base.aliases = appendCopy(base.aliases, defined...)
+	if len(w.base.aliases) == 0 || base.aliasesDone {
+		return nil
+	}
+	byName := map[string][]shellAlias{}
+	readings := 1
+	for _, a := range w.base.aliases {
+		byName[a.name] = append(byName[a.name], a)
+		readings = max(readings, len(byName[a.name]))
+	}
+	base.aliases, base.aliasesDone, base.generated = w.base.aliases, true, true
+	for choice := range min(readings, maxDepth) {
+		text := src
+		for range maxAliasDepth {
+			next := expandAliases(text, w.dialect, byName, choice)
+			if next == text {
+				break
+			}
+			if len(next) > 2*maxFieldBytes {
+				return &finding{Rule: "word-limit", Detail: "shell aliases expand to too much text"}
+			}
+			text = next
+			if mentionsPush(text) && !parses(text, w.dialect) {
+				return &finding{Rule: "code-mentions-push", Detail: "an alias that mentions a push and does not parse"}
+			}
+			if f := w.inspection.walkSource(text, w.dialect, false, w.depth+1, base, nil); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
+// expandAliases replaces each alias name in command position once.
+func expandAliases(src string, d dialect, byName map[string][]shellAlias, choice int) string {
+	type edit struct {
+		span
+		value string
+	}
+	var edits []edit
+	replace := func(word *syntax.Word, global bool) (value string, ok bool) {
+		defs := byName[word.Lit()]
+		if len(defs) == 0 {
+			return "", false
+		}
+		def := defs[min(choice, len(defs)-1)]
+		at := span{int(word.Pos().Offset()), int(word.End().Offset())}
+		if def.global != global || at.start < 0 || at.end > len(src) || src[at.start:at.end] != def.name {
+			return "", false
+		}
+		edits = append(edits, edit{at, def.value})
+		return def.value, true
+	}
+	for _, s := range stmtsBeforeError(src, d) {
+		syntax.Walk(s, func(n syntax.Node) bool {
+			switch x := n.(type) {
+			case *syntax.CallExpr:
+				for _, word := range x.Args {
+					value, ok := replace(word, false)
+					// A value ending in a blank lets the next word expand too.
+					if !(ok && strings.TrimRight(value, " \t") != value) && !precommands[word.Lit()] {
+						break
+					}
+				}
+			case *syntax.Word:
+				replace(x, true)
+			}
+			return true
+		})
+	}
+	slices.SortFunc(edits, func(a, b edit) int { return b.start - a.start })
+	end := len(src)
+	for _, e := range edits {
+		if e.end <= end {
+			src = src[:e.start] + e.value + src[e.end:]
+			end = e.start
+		}
+	}
+	return src
+}

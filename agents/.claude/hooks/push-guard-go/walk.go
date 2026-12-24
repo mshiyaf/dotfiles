@@ -166,8 +166,8 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
 	constants.inheritConstants(base.vars)
-	args := base.args
-	base.args, base.interactive = nil, false
+	args, outer := base.args, base
+	base.args, base.interactive, base.aliasesDone = nil, false, false
 	w := &walker{
 		dialect: d, strict: strict, depth: depth, inspection: in, base: base, inference: in.inference,
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
@@ -176,6 +176,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		file: file, assigned: new(map[string][]syntax.Node),
 	}
 	if in.inference {
+		if f := w.aliasCode(src, outer); f != nil {
+			return f
+		}
 		if redirs := execRedirects(file); len(redirs) > 0 {
 			w = w.withInput(codeInput{redirs: redirs})
 		}
