@@ -17,6 +17,7 @@ import (
 type formState struct {
 	globValues bool            // the values of variables can be patterns
 	written    map[string]bool // variables that builtins fill with text of the command
+	dropped    bool            // the expansion being read left out a known value
 }
 
 var namesGlobSubst = regexp.MustCompile(`(?i)glob_?subst`)
@@ -346,7 +347,11 @@ func (w *walker) expandedAgain(p *syntax.ParamExp) *finding {
 		return &finding{Rule: "code-mentions-push", Detail: "${(e)...} expands text that mentions a push"}
 	}
 	var c codeText
-	for _, e := range w.expansions(p, 0) {
+	list, dropped := w.formExpansions(p)
+	if dropped {
+		return &finding{Rule: "word-limit", Detail: "too many values, or values not known, for an expansion run as a prompt"}
+	}
+	for _, e := range list {
 		c.texts = append(c.texts, strings.Join(e.fields, " "))
 	}
 	return w.promptCode(&c, w.base)

@@ -34,21 +34,41 @@ func scalars(texts []string) []expansion {
 	return out
 }
 
-func boundExpansions(list []expansion) []expansion {
+// bound removes values that repeat. Past maxExpansionForms values, or a value
+// of more than maxBraceFields fields, the expansion cannot be told: keeping
+// only some values could leave out the one the shell uses.
+func (w *walker) bound(list []expansion) []expansion {
 	var out []expansion
 	for _, e := range list {
-		if len(out) < maxExpansionForms && len(e.fields) <= maxBraceFields &&
-			!slices.ContainsFunc(out, func(o expansion) bool { return o.list == e.list && slices.Equal(o.fields, e.fields) }) {
-			out = append(out, e)
+		if slices.ContainsFunc(out, func(o expansion) bool { return o.list == e.list && slices.Equal(o.fields, e.fields) }) {
+			continue
 		}
+		if len(out) == maxExpansionForms || len(e.fields) > maxBraceFields {
+			w.drop()
+			return nil
+		}
+		out = append(out, e)
 	}
 	return out
 }
 
+// drop records that the current expansion left out a known value, because
+// a bound was reached or a step cannot tell what it makes of the value.
+func (w *walker) drop() { w.forms.dropped = true }
+
+// modelledFlags are the parameter flags whose effect expansions models, or
+// that leave the text as it is for this purpose.
+const modelledFlags = "@jFsf0zLUCQaOokvePp%qu~A"
+
 // expansionParts are the readings of an expansion inside a word.
 func (w *walker) expansionParts(p *syntax.ParamExp, quoted bool) [][]fieldPart {
 	var rows [][]fieldPart
-	for _, e := range w.expansions(p, 0) {
+	list, dropped := w.formExpansions(p)
+	if dropped {
+		// In command position this asks (word-limit).
+		rows = append(rows, []fieldPart{{value: value{multi: true, limited: true}}})
+	}
+	for _, e := range list {
 		if e.list && quoted {
 			// "$a" joins the fields and "${(@)a}" keeps them.
 			rows = append(rows, []fieldPart{{value: expandedValue(strings.Join(e.fields, " "))}})
@@ -69,6 +89,17 @@ func (w *walker) expansionParts(p *syntax.ParamExp, quoted bool) [][]fieldPart {
 	return rows
 }
 
+// formExpansions is expansions for one expansion of the text, and whether it
+// left out a known value.
+func (w *walker) formExpansions(p *syntax.ParamExp) ([]expansion, bool) {
+	outer := w.forms.dropped
+	w.forms.dropped = false
+	list := w.expansions(p, 0)
+	dropped := w.forms.dropped
+	w.forms.dropped = outer || dropped
+	return list, dropped
+}
+
 func expandedValue(text string) value {
 	v := printedValue(text)
 	v.multi = false
@@ -78,10 +109,18 @@ func expandedValue(text string) value {
 // expansions returns the values an expansion can have, or nil when it cannot
 // tell.
 func (w *walker) expansions(p *syntax.ParamExp, depth int) []expansion {
-	if w.forms == nil || depth > maxExpansionDepth || p.Length || p.Width || p.IsSet || p.Names != 0 {
+	if w.forms == nil || p.Length || p.Width || p.IsSet || p.Names != 0 {
+		return nil
+	}
+	if depth > maxExpansionDepth {
+		w.drop()
 		return nil
 	}
 	flags := parseFlags(p.Flags)
+	if strings.Trim(flags.letters, modelledFlags) != "" {
+		w.drop() // A flag that changes the text in a way not modelled.
+		return nil
+	}
 	list := w.expansionBase(p, depth)
 	if p.Excl || flags.has('P') {
 		var named []expansion
@@ -92,14 +131,14 @@ func (w *walker) expansions(p *syntax.ParamExp, depth int) []expansion {
 		}
 		list = named
 	}
-	list = boundExpansions(list)
+	list = w.bound(list)
 	if p.Index != nil {
 		for _, index := range append([]syntax.ArithmExpr{p.Index}, p.Subscripts...) {
 			var picked []expansion
 			for _, e := range list {
 				picked = append(picked, w.subscript(e, index)...)
 			}
-			list = boundExpansions(picked)
+			list = w.bound(picked)
 		}
 	}
 	if operand := parameterOperand(p); operand != nil {
@@ -107,7 +146,7 @@ func (w *walker) expansions(p *syntax.ParamExp, depth int) []expansion {
 		if p.Exp.Op == syntax.AlternateUnset || p.Exp.Op == syntax.AlternateUnsetOrNull {
 			list = nil
 		}
-		list = boundExpansions(append(texts, list...))
+		list = w.bound(append(texts, list...))
 	} else if p.Exp != nil {
 		list = w.eachText(list, w.operator(p.Exp))
 	}
@@ -120,7 +159,7 @@ func (w *walker) expansions(p *syntax.ParamExp, depth int) []expansion {
 	for _, m := range p.Modifiers {
 		list = w.eachText(list, modifier(m.Value))
 	}
-	return boundExpansions(flags.apply(list, p.Split == syntax.OptOn))
+	return w.bound(flags.apply(list, p.Split == syntax.OptOn))
 }
 
 // expansionBase is the value before any flag, subscript or operator.
@@ -191,7 +230,11 @@ func (w *walker) eachText(list []expansion, change func(string) []string) []expa
 	for _, e := range list {
 		if !e.list {
 			for _, f := range e.fields {
-				out = append(out, scalars(change(f))...)
+				texts := change(f)
+				if len(texts) == 0 {
+					w.drop()
+				}
+				out = append(out, scalars(texts)...)
 			}
 			continue
 		}
@@ -199,6 +242,7 @@ func (w *walker) eachText(list []expansion, change func(string) []string) []expa
 		for _, f := range e.fields {
 			texts := change(f)
 			if len(texts) == 0 {
+				w.drop()
 				changed.fields = nil
 				break
 			}
@@ -208,7 +252,7 @@ func (w *walker) eachText(list []expansion, change func(string) []string) []expa
 			out = append(out, changed)
 		}
 	}
-	return boundExpansions(out)
+	return w.bound(out)
 }
 
 // subscript picks what ${x[index]} selects from a value.
@@ -232,6 +276,7 @@ func (w *walker) subscript(e expansion, index syntax.ArithmExpr) []expansion {
 	}
 	if startErr != nil || endErr != nil || strings.ContainsAny(flags, "rRiIkKn") {
 		if !e.list {
+			w.drop()
 			return nil
 		}
 		// A key of an associative array, or an index that is not known.
@@ -242,7 +287,7 @@ func (w *walker) subscript(e expansion, index syntax.ArithmExpr) []expansion {
 			}
 			picked = append(picked, scalars([]string{f})...)
 		}
-		return boundExpansions(picked)
+		return w.bound(picked)
 	}
 	size := len(e.fields)
 	if !e.list {
@@ -295,14 +340,12 @@ func arithmText(e syntax.ArithmExpr) string {
 
 func (w *walker) slice(list []expansion, s *syntax.Slice) []expansion {
 	from, err := strconv.Atoi(strings.TrimSpace(arithmText(s.Offset)))
-	if err != nil {
-		return nil
-	}
 	length, hasLength := 0, s.Length != nil
-	if hasLength {
-		if length, err = strconv.Atoi(strings.TrimSpace(arithmText(s.Length))); err != nil {
-			return nil
-		}
+	if err == nil && hasLength {
+		length, err = strconv.Atoi(strings.TrimSpace(arithmText(s.Length)))
+	}
+	if err != nil {
+		return w.substrings(list)
 	}
 	bounds := func(size int) (int, int) {
 		start, end := from, size
@@ -438,6 +481,7 @@ func (w *walker) replaced(list []expansion, r *syntax.Replace) []expansion {
 	}
 	re, ok := w.pattern(orig)
 	if !ok {
+		w.drop()
 		return nil
 	}
 	with := []string{""}
@@ -453,6 +497,7 @@ func (w *walker) replaced(list []expansion, r *syntax.Replace) []expansion {
 	}
 	re, err := regexp.Compile(source)
 	if err != nil {
+		w.drop()
 		return nil
 	}
 	re.Longest()
@@ -472,7 +517,7 @@ func (w *walker) replaced(list []expansion, r *syntax.Replace) []expansion {
 			return []string{s[:at[0]] + text + s[at[1]:]}
 		})...)
 	}
-	return boundExpansions(out)
+	return w.bound(out)
 }
 
 // modifier is a history-style modifier of zsh, as in ${x:t}.
@@ -708,4 +753,24 @@ func attachModifiers(root syntax.Node) {
 		}
 		return true
 	})
+}
+
+// substrings is what a slice whose offset or length is not known can make of
+// the values: any part of a text. A list, or more parts than the bound, cannot
+// be told.
+func (w *walker) substrings(list []expansion) []expansion {
+	var out []expansion
+	for _, e := range list {
+		if e.list || len(e.fields[0]) > maxExpansionForms {
+			w.drop()
+			return nil
+		}
+		text := e.fields[0]
+		for i := 0; i <= len(text); i++ {
+			for j := i; j <= len(text); j++ {
+				out = append(out, expansion{fields: []string{text[i:j]}})
+			}
+		}
+	}
+	return w.bound(out)
 }

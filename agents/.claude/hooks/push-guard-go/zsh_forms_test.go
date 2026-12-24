@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // zsh forms (docs/push-guard-parser.md, "Phase 3c status"). The oracle
 // confirmed a push for the deny cases, except where a comment says otherwise.
@@ -319,4 +323,26 @@ func TestEvalAssignments(t *testing.T) {
 	expectDeny(t, `eval 'f() { git "$@"; }'; f push`)
 	expectZshCases(t, []string{`eval x=git.x; ${x:r} push`}, nil)
 	expectCases(t, nil, []string{`eval g=git; $g status`, `eval 'x=1'; echo $x`})
+}
+
+// Past a bound, or where a step cannot tell, an expansion of known values is
+// unknown and asks in command position; it never keeps only some values.
+func TestExpansionBoundUnknown(t *testing.T) {
+	many := func(n int, last string) string {
+		var b []string
+		for i := 1; i <= n; i++ {
+			b = append(b, fmt.Sprintf("x=echo%d.x", i))
+		}
+		return strings.Join(append(b, last), "; ")
+	}
+	expectZshCases(t, []string{
+		many(16, "x=git.x; ${x:r} push"),
+		many(16, "x=git; ${x:l} push"),
+		many(20, "x=GIT; ${(L)x} push"),
+		`x=git; ${(V)x} push`,
+		`x=git; ${x:&} push`,
+		`x=git; ${x/$(ls)/} push`,
+	}, nil)
+	expectCases(t, nil, []string{many(16, "x=ls.x; echo ${x:r} push")})
+	expectZshAllow(t, `x=git; echo ${(V)x} push`)
 }
