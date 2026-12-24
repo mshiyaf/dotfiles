@@ -22,6 +22,8 @@ configuration in an empty directory):
 Standard output has counts only. Each report is private (mode 0600) and
 names the failing commands, which are generated, never taken from transcripts.
 `--print N` prints N generated commands for a seed and checks nothing.
+`--wrappers` generates mostly env and other wrappers, with shortened options and
+odd assignment names; without it a seed gives the same commands as before.
 """
 
 import argparse
@@ -114,6 +116,37 @@ WRAPPERS = [
     "caffeinate", "unbuffer", "script -qc", "doas", "parallel", "watch", "$x env", "sudo $x env",
 ]
 
+# For --wrappers: options and assignments of env and the other wrappers, with
+# shortened long options and odd assignment names.
+WRAPPER_PARTS = {
+    "env": [
+        "-i", "-", "--", "-u X", "-uX", "-u $x", "-C /tmp", "-C $d", "-P /bin", "-v", "-0", "-iv", "-S", "-S ''",
+        "-S true", "-S 'A=b'", "-S 'env -i'", "-S 'git push'", "-S git", "-S \"$x\"", "-S$x", "-vS 'A=b'", "-iS true",
+        "--split-string", "--split-string=true", "--split-string='A=b'", "--split-string=$x", "--split-string 'A=b'",
+        "--spl=true", "--spl='A-b=x'", "--spl='git push'", "--spl=git", "--spl=", "--spl", "--spl true", "--s=ls",
+        "--s 'A=b'", "--split='env -i'", "--split-s=$x", "--split-strin='A=b'", '--spl="$x"',
+        "--ignore-environment", "--ignore-env", "--ign", "--i", "--unset=X", "--unset X", "--uns=X", "--uns X", "--u X",
+        "--chdir=/tmp", "--chdir /tmp", "--chd=/tmp", "--ch /tmp", "--c=/tmp", "--null", "--nu", "--debug", "--deb",
+        "--default-signal", "--default-s=INT", "--ignore-signal=INT", "--ignore-s", "--block-signal", "--argv0=x", "--arg x",
+        "-a x", "--list-signal-handling", "--unknown", "--unknown=x",
+        "A=b", "A=$x", 'A="$x"', "'A-b=x'", "A-b=$x", "a.b=c", "1=2", "'a b=c'", "''=x", "=x", "=", "'='", "'=marker'$x",
+        "=marker$x", '=marker"$x"', "=$x", "=git", "=env", "=true", "'=git'", "-x=y", "'-A=b'", "/x=y", "'$x=y'", "$x=y",
+        '"$x"=y', "A+=b", "A[0]=b", "a:b=c", "@=x", "é=x", "==", "A==b", "$x", '"$x"', "{A,B}=c", "A={b,c}", "~=x", "%=x",
+        "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=alias.p GIT_CONFIG_VALUE_0=push",
+    ],
+    "sudo": ["-u root", "-E", "-n", "-i", "-s", "--", "--user=root", "--user root", "--us root", "--pres", "A=b", "'A-b=x'",
+             "=x", "=git", "1=2", "$x", '"$x"', "-u $x", "-C 3", "--chdir=/", "--chd /", "A=$x"],
+    "timeout": ["5", "-k 1 5", "--sig=INT 5", "--signal INT 5", "--kill=1 5", "--fore 5", "$x", "-s $x 5", "--pres 5"],
+    "nice": ["-n 5", "-5", "--adj=5", "--adjustment 5", "--adj 5", "$x", "--"],
+    "stdbuf": ["-oL", "-o L", "--out=L", "--output L", "--out L", "-o$x", "$x"],
+    "xargs": ["-n 1", "-I{}", "--max-a=1", "--max-args 1", "--repl={}", "-a list.txt", "--no-run", "$x", "-0"],
+    "exec": ["-a x", "-c", "-l", "--", "$x"],
+    "command": ["--", "-p", "$x"],
+    "nohup": ["--", "$x"],
+    "setsid": ["-w", "--wait", "--wa", "-f", "$x"],
+}
+WRAPPER_NAMES = ["env"] * 12 + ["/usr/bin/env", "\\env", "$x env"] + [name for name in WRAPPER_PARTS if name != "env"]
+
 # Templates wrapping a command X: lists, compound commands, substitutions,
 # functions, nested shells, heredocs and comments.
 WRAPS = [
@@ -185,7 +218,21 @@ def wrap(rng, inner):
     return template.replace("X", inner)
 
 
-def simple(rng):
+def wrapper_words(rng):
+    words = []
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+        name = rng.choice(WRAPPER_NAMES)
+        parts = WRAPPER_PARTS.get(name, WRAPPER_PARTS["env"])
+        words += [name] + [rng.choice(parts) for _ in range(rng.choice([0, 1, 1, 2, 2, 3, 4]))]
+    return " ".join(words)
+
+
+def simple(rng, wrappers=False):
+    if wrappers and rng.random() < 0.9:
+        # A plain push or a harmless command, so that the wrapper decides.
+        program = rng.choice(["git push", "git push", "git push origin main", "git status", "git p", "true", "git",
+                              "push", "=git push", "$x push", "sh -c 'git push'", ""])
+        return " ".join(p for p in (rng.choice(PREFIXES), wrapper_words(rng), program) if p)
     parts = [rng.choice(PREFIXES), rng.choice(WRAPPERS), rng.choice(GIT_WORDS)]
     for _ in range(rng.choice([0, 1, 1, 1, 2, 3])):
         parts.append(rng.choice(GIT_OPTIONS))
@@ -201,11 +248,11 @@ def simple(rng):
     return " ".join(p for p in parts if p)
 
 
-def command(rng):
-    inner = simple(rng)
-    for _ in range(rng.choice([0, 1, 1, 1, 2, 2, 3])):
+def command(rng, wrappers=False):
+    inner = simple(rng, wrappers)
+    for _ in range(rng.choice([0, 0, 0, 1] if wrappers else [0, 1, 1, 1, 2, 2, 3])):
         inner = wrap(rng, inner)
-    pre = [rng.choice(PREAMBLES) for _ in range(rng.choice([0, 0, 1, 1, 2]))]
+    pre = [rng.choice(["x=", "x=true", *PREAMBLES[6:]] if wrappers else PREAMBLES) for _ in range(rng.choice([0, 0, 1, 1, 2]))]
     pre = [p for p in pre if p]
     if pre:
         inner = rng.choice(["; ", "\n", " && "]).join(pre + [inner])
@@ -222,10 +269,10 @@ def command(rng):
     return inner
 
 
-def generate(seed, count):
+def generate(seed, count, wrappers=False):
     rng = random.Random(seed)
     for _ in range(count):
-        yield command(rng)
+        yield command(rng, wrappers)
 
 
 # ---------------------------------------------------------------------------
@@ -322,12 +369,14 @@ def main():
     parser.add_argument("--dialect", choices=("zsh", "bash", "both"), default="zsh")
     parser.add_argument("--jobs", type=int, default=os.cpu_count() or 4)
     parser.add_argument("--print", type=int, metavar="N", help="print N commands and exit")
+    parser.add_argument("--wrappers", action="store_true",
+                        help="generate mostly env and other wrappers with odd options (the default stream is unchanged)")
     parser.add_argument("--no-oracle", action="store_true", help="skip the bwrap oracle (the gate is then incomplete)")
     parser.add_argument("report", nargs="?", type=Path)
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     if args.print:
-        for c in generate(args.seed, args.print):
+        for c in generate(args.seed, args.print, args.wrappers):
             print(json.dumps(c))
         return
     if args.report is None:
@@ -344,7 +393,7 @@ def main():
 
 def run_gate(args, destination):
     """Run the gate and publish its report; True if the gate failed."""
-    commands = list(dict.fromkeys(generate(args.seed, args.count)))
+    commands = list(dict.fromkeys(generate(args.seed, args.count, args.wrappers)))
     counts = Counter(generated=args.count, unique=len(commands))
     candidates, syntax_failures, go_failures = [], [], []
     with tempfile.TemporaryDirectory(prefix="push-guard-fuzz-") as scratch:
@@ -382,6 +431,7 @@ def run_gate(args, destination):
     summary = {
         "seed": args.seed,
         "dialect": args.dialect,
+        **({"wrappers": True} if args.wrappers else {}),
         **counts,
         "python_denies_go_allows": len(candidates),
         "oracle_checked": 0 if args.no_oracle else len(candidates),
