@@ -533,3 +533,61 @@ func (w *walker) userShellCode(prog string, code value, ctx gitContext) *finding
 	}
 	return nil
 }
+
+// evalReplaced reads the text again with each eval of literal words replaced by
+// the code it runs, so that what that code sets, such as a variable or a
+// function, is known to the commands after it.
+func (w *walker) evalReplaced(src string, base gitContext) *finding {
+	if w.forms == nil || base.evalsDone || !strings.Contains(src, "eval") {
+		return nil
+	}
+	type edit struct {
+		start, end int
+		text       string
+	}
+	var edits []edit
+	syntax.Walk(w.file, func(node syntax.Node) bool {
+		call, ok := node.(*syntax.CallExpr)
+		if !ok {
+			return true
+		}
+		name, words, unknown := shellBuiltin(call.Args)
+		if unknown || name != "eval" {
+			return true
+		}
+		if len(words) > 0 && words[0].Lit() == "--" {
+			words = words[1:]
+		}
+		parts := make([]string, 0, len(words))
+		for _, word := range words {
+			v := evalWord(word)
+			if !v.known {
+				return true
+			}
+			parts = append(parts, v.text)
+		}
+		start, end := int(call.Pos().Offset()), int(call.End().Offset())
+		if start < end && end <= len(src) {
+			edits = append(edits, edit{start, end, strings.Join(parts, " ")})
+		}
+		return true
+	})
+	if len(edits) == 0 {
+		return nil
+	}
+	slices.SortFunc(edits, func(a, b edit) int { return a.start - b.start })
+	var b strings.Builder
+	last := 0
+	for _, e := range edits {
+		if e.start < last {
+			continue // Inside an eval already replaced.
+		}
+		b.WriteString(src[last:e.start])
+		// Braces keep the code one command, as eval runs it.
+		b.WriteString("{ " + e.text + "\n}")
+		last = e.end
+	}
+	b.WriteString(src[last:])
+	base.evalsDone = true
+	return w.inspection.walkSource(b.String(), w.dialect, false, w.depth+1, base, nil)
+}

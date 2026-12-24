@@ -308,3 +308,14 @@ func TestTrapDashCode(t *testing.T) {
 		`trap -- - EXIT`,
 	})
 }
+
+// A variable that eval sets is known to the commands after it.
+func TestEvalAssignments(t *testing.T) {
+	expectDeny(t, `eval g=git; $g push`)
+	expectDeny(t, `command eval g=git; $g push`)
+	expectDeny(t, "unset x y\nbuiltin eval g=git; $g push")
+	expectDeny(t, `eval -- 'g=git'; $g push`)
+	expectDeny(t, `eval 'f() { git "$@"; }'; f push`)
+	expectZshCases(t, []string{`eval x=git.x; ${x:r} push`}, nil)
+	expectCases(t, nil, []string{`eval g=git; $g status`, `eval 'x=1'; echo $x`})
+}
