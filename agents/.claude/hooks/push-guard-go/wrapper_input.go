@@ -136,7 +136,7 @@ func (w *walker) xargs(child []value, invocation wrapperInvocation, redirs []*sy
 	if f := w.callWithContext(args, redirs, ctx, depth+1); f != nil || !w.inference {
 		return f
 	}
-	return w.xargsLines(child, invocation, redirs, ctx, depth)
+	return w.apart(func(w *walker) *finding { return w.xargsLines(child, invocation, redirs, ctx, depth) })
 }
 
 // xargsLines reads the command once for each line of the known input texts.
@@ -153,6 +153,9 @@ func (w *walker) xargsLines(child []value, invocation wrapperInvocation, redirs 
 					continue
 				}
 				if len(seen) == maxFieldChoices {
+					if ctx.inputMentions() {
+						return &finding{Rule: "code-mentions-push", Detail: "xargs reads too many lines, and they mention a push"}
+					}
 					return nil
 				}
 				seen[line] = true

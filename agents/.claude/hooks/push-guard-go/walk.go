@@ -217,6 +217,8 @@ type walker struct {
 	initEval      *syntax.CallExpr
 	file          *syntax.File
 	printDepth    int                       // see printedByCode
+	readTraps     bool                      // printedTexts also reads traps
+	sawTrap       *bool                     // set when printedTexts skips one
 	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed
 	current       *syntax.Stmt              // the statement being walked
 }
@@ -274,7 +276,7 @@ func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 			f := first(w.stmtWithInput(cmd.X, stdin), y.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
 			if f == nil && w.base.ownPrinters {
 				// The producer may print something else.
-				f = y.stmtWithInput(cmd.Y, value{})
+				f = y.apart(func(y *walker) *finding { return y.stmtWithInput(cmd.Y, value{}) })
 			}
 			return f
 		}

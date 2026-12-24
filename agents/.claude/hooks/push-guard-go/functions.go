@@ -1,6 +1,10 @@
 package main
 
-import "mvdan.cc/sh/v3/syntax"
+import (
+	"maps"
+
+	"mvdan.cc/sh/v3/syntax"
+)
 
 type functionScan struct {
 	byName   map[string][]*syntax.FuncDecl
@@ -56,6 +60,20 @@ func (w *walker) invokeFunction(decl *syntax.FuncDecl, args []value, ctx gitCont
 		}
 	}
 	return first(child.words(decl.Args), child.stmt(decl.Body))
+}
+
+// apart runs an extra reading of a command. The functions it calls do not count
+// as called, or unboundFunctions would skip their reading with any arguments.
+func (w *walker) apart(read func(*walker) *finding) *finding {
+	if w.functions == nil {
+		return read(w)
+	}
+	child, scan := *w, *w.functions
+	scan.called = maps.Clone(scan.called)
+	child.functions = &scan
+	f := read(&child)
+	w.functions.indirect = w.functions.indirect || scan.indirect
+	return f
 }
 
 func (w *walker) unboundFunctions() *finding {

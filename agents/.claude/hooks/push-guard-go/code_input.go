@@ -327,9 +327,31 @@ func unescapeHeredoc(s string) string {
 	return strings.NewReplacer("\\$", "$", "\\`", "`", "\\\\", "\\", "\\\n", "").Replace(s)
 }
 
-// printedCode collects the texts the nodes can print: each echo, printf and
-// here-document on its own, and all of them in order.
+// printedCode is what the nodes can print. What a trap prints is collected in a
+// second reading with bounds of its own, so it cannot push out other texts.
 func (w *walker) printedCode(nodes []syntax.Node) []string {
+	traps := false
+	plain := *w
+	plain.readTraps, plain.sawTrap = false, &traps
+	texts := plain.printedTexts(nodes)
+	if !traps {
+		return texts
+	}
+	more := *w
+	more.readTraps, more.sawTrap = true, nil
+	seen := set(texts...)
+	for _, text := range more.printedTexts(nodes) {
+		if !seen[text] {
+			seen[text] = true
+			texts = append(texts, text)
+		}
+	}
+	return texts
+}
+
+// printedTexts collects the texts the nodes can print: each echo, printf and
+// here-document on its own, and all of them in order.
+func (w *walker) printedTexts(nodes []syntax.Node) []string {
 	var texts []string
 	all := []string{""}
 	pieces := 0
@@ -368,7 +390,7 @@ func (w *walker) printedCode(nodes []syntax.Node) []string {
 			var alts []string
 			for _, args := range w.expandWords(x.Args) {
 				var passed []string
-				if runsCode(args) {
+				if w.runsCode(args) {
 					reads = true
 					// The code can print its own arguments, too.
 					var code []string
@@ -448,7 +470,7 @@ func (w *walker) printedByCode(code []string) []string {
 		}
 		stmts := stmtsBeforeError(src, w.dialect)
 		markUnknownFields(&syntax.File{Stmts: stmts})
-		texts = append(texts, child.printedCode(stmtNodes(stmts))...)
+		texts = append(texts, child.printedTexts(stmtNodes(stmts))...)
 	}
 	return texts
 }
@@ -456,10 +478,16 @@ func (w *walker) printedByCode(code []string) []string {
 // maxPrintDepth bounds code that prints code that prints code.
 const maxPrintDepth = 3
 
-func runsCode(args []value) bool {
+func (w *walker) runsCode(args []value) bool {
 	return slices.ContainsFunc(args, func(a value) bool {
+		if a.known && a.text == "trap" {
+			if w.sawTrap != nil {
+				*w.sawTrap = true
+			}
+			return w.readTraps
+		}
 		_, shell := shells[programName(a.text)]
-		return a.known && (shell || a.text == "eval" || a.text == "trap")
+		return a.known && (shell || a.text == "eval")
 	})
 }
 

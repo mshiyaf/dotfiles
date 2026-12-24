@@ -1,6 +1,10 @@
 package main
 
-import "testing"
+import (
+	"fmt"
+	"strings"
+	"testing"
+)
 
 // Code that runs later or elsewhere (docs/push-guard-parser.md, "Phase 3b
 // status"). The oracle confirmed a push for the deny cases it can run; it does
@@ -309,6 +313,24 @@ func TestXargsLines(t *testing.T) {
 	}, []string{
 		"printf '%s\\n' 'cat <<E' 'git log' E | xargs -I{} sh -c {}",
 		"printf '%s\\n' a b | xargs -I{} git add {}",
+	})
+}
+
+// What this file's readings find never takes the place of what the older ones
+// find: not in a bounded list of texts, nor in the record of called functions.
+func TestLaterReadingsKeepOlderOnes(t *testing.T) {
+	var distinct strings.Builder
+	for i := range 253 {
+		fmt.Fprintf(&distinct, "trap -p a%d b%d; ", i, i)
+	}
+	nested := `eval "` + strings.Repeat("trap -p EXIT; ", 253) + `:"; `
+	expectCases(t, []string{
+		"{ printf ': ' >/dev/null; " + strings.Repeat("trap -p EXIT; ", 253) + "printf 'git %s%s\\n' pu sh; } | sh",
+		"{ printf ': ' >/dev/null; " + distinct.String() + "printf 'git %s%s\\n' pu sh; } | sh",
+		"{ printf ': ' >/dev/null; " + nested + "printf 'git %s%s\\n' pu sh; } | sh",
+		`f() { git "$1"; }; xargs -d x -I{} f status`,
+	}, []string{
+		"{ " + distinct.String() + "echo git status; } | sh",
 	})
 }
 

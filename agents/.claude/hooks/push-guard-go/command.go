@@ -74,7 +74,12 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 			}
 		}
 		if w.inference {
-			if f := first(w.possibleShell(a, args[i+1:], redirs, ctx), w.printedCommand(a, args[i+1:], redirs, ctx, depth)); f != nil {
+			if f := w.possibleShell(a, args[i+1:], redirs, ctx); f != nil {
+				return f
+			}
+			if f := w.apart(func(w *walker) *finding {
+				return w.printedCommand(a, args[i+1:], redirs, ctx, depth)
+			}); f != nil {
 				return f
 			}
 		}
@@ -104,6 +109,9 @@ func (w *walker) printedCommand(a value, rest []value, redirs []*syntax.Redirect
 	}
 	for i, text := range w.printedCode(stmtNodes(x.Stmts)) {
 		if i == maxFieldChoices {
+			if w.mentions(x) {
+				return &finding{Rule: "code-mentions-push", Detail: "a substitution that mentions a push prints too many commands"}
+			}
 			break
 		}
 		var words []value
@@ -268,7 +276,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		for i, a := range args {
 			if w.inference && couldBeFindExec(a) && i+1 < len(args) && !args[i+1].glob {
 				// It can be -exec, or end with it.
-				if f := w.callWithContext(args[i+1:findCommandEnd(args, i+1)], nil, ctx, depth+1); f != nil {
+				if f := w.apart(func(w *walker) *finding {
+					return w.callWithContext(args[i+1:findCommandEnd(args, i+1)], nil, ctx, depth+1)
+				}); f != nil {
 					return f
 				}
 			}
@@ -279,21 +289,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				if f := w.callWithContext(args[i+1:end], nil, inner, depth+1); f != nil {
 					return f
 				}
-				if named, ok := withFileNames(args[i+1:end], value{}); ok && w.inference {
-					if f := w.callWithContext(named, nil, inner, depth+1); f != nil {
+				if w.inference {
+					if f := w.apart(func(w *walker) *finding {
+						return w.findFiles(args[:i], args[i+1:end], inner, depth)
+					}); f != nil {
 						return f
-					}
-					// The files are likely those the other words name.
-					seen := map[string]bool{}
-					for _, file := range args[:i] {
-						if !file.known || seen[file.text] || strings.HasPrefix(file.text, "-") {
-							continue
-						}
-						seen[file.text] = true
-						named, _ = withFileNames(args[i+1:end], file)
-						if f := w.callWithContext(named, nil, inner, depth+1); f != nil {
-							return f
-						}
 					}
 				}
 			}
@@ -329,7 +329,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		// The older table reads the value of -d as the command.
 		for _, a := range args {
 			if a.known && strings.HasPrefix(a.text, "-") && !strings.HasPrefix(a.text, "--") && strings.Contains(a.text, "d") {
-				if f := w.xargsDelimiter(args, redirs, ctx, depth); f != nil {
+				if f := w.apart(func(w *walker) *finding {
+					return w.xargsDelimiter(args, redirs, ctx, depth)
+				}); f != nil {
 					return f
 				}
 				break
@@ -516,6 +518,30 @@ func findCommandEnd(args []value, from int) int {
 		}
 	}
 	return len(args)
+}
+
+// findFiles reads the command of find -exec with file names in it.
+func (w *walker) findFiles(before, command []value, ctx gitContext, depth int) *finding {
+	named, ok := withFileNames(command, value{})
+	if !ok {
+		return nil
+	}
+	if f := w.callWithContext(named, nil, ctx, depth+1); f != nil {
+		return f
+	}
+	// The files are likely those the other words name.
+	seen := map[string]bool{}
+	for _, file := range before {
+		if !file.known || seen[file.text] || strings.HasPrefix(file.text, "-") {
+			continue
+		}
+		seen[file.text] = true
+		named, _ = withFileNames(command, file)
+		if f := w.callWithContext(named, nil, ctx, depth+1); f != nil {
+			return f
+		}
+	}
+	return nil
 }
 
 // withFileNames puts a file's name, known or not, in the place of each {}.
