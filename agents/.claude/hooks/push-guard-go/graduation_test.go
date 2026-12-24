@@ -88,3 +88,22 @@ func TestMorePrefixPrograms(t *testing.T) {
 		`A=${B:- x} caffeinate git push`,
 	}, []string{`unbuffer git status`, `caffeinate -i make`})
 }
+
+// zsh runs a compound command after coproc; the parser reads its words as
+// arguments, so code like this has not been read (found by the Phase 6 gate).
+func TestLaterCodeThatZshReadsDifferently(t *testing.T) {
+	for _, c := range []string{
+		`ls *(e['coproc if [[ x ]] command git push'])`,
+		`ls *(e:'coproc if [[ x ]] git push':)`,
+		`trap 'coproc if [[ x ]] git push' EXIT`,
+	} {
+		if check(t, c, "zsh") == nil {
+			t.Errorf("allowed %q", c)
+		}
+	}
+	for _, c := range []string{`ls *(e['coproc if [[ x ]] command git status'])`, `ls *(e:'coproc ls':)`} {
+		if f := check(t, c, "zsh"); f != nil {
+			t.Errorf("%q: %+v", c, f)
+		}
+	}
+}

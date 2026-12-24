@@ -26,12 +26,14 @@ func (w *walker) valueCode(v value) *codeText {
 }
 
 // unreadPush reports code that mentions a push and does not parse, so that
-// walking it shows only what comes before the error.
+// walking it shows only what comes before the error. Text that zsh reads in
+// another way than the parser does counts as not parsing.
 func unreadPush(src string, d dialect) bool {
 	if !mentionsPush(strings.ReplaceAll(src, unknownField, "")) {
 		return false
 	}
-	return !parses(src, d)
+	file, err := syntax.NewParser(syntax.Variant(d.lang())).Parse(strings.NewReader(src), "")
+	return err != nil || d == zsh && checkZshRejected(file) != nil
 }
 
 func parses(src string, d dialect) bool {
