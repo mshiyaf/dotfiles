@@ -1513,7 +1513,7 @@ describe("Command Code push guard: both readings", () => {
   test("keeps the first reading byte for byte", () => {
     const body = fs.readFileSync(hook, "utf8").match(/# >>> main reading\n([\s\S]*?)# <<< main reading\n/)?.[1] ?? "";
     expect(createHash("sha256").update(body).digest("hex")).toBe(
-      "567b3b65b84a4707f3fa1f731d4d86934b3b3d38ed7a6a949626ee520a59e492",
+      "81205e5c9327ae306ff75e1a350a5519600067d208dc8991788620cce3eb471f",
     );
   });
 
@@ -1529,27 +1529,53 @@ describe("Command Code push guard: both readings", () => {
     expect(run(shell({ command: "git stash push" }), env)?.permissionDecision).toBe("deny");
   });
 
-  test.skipIf(!hasGo)("with a Go binary, never runs push-guard.py", () => {
-    const helper = resolve(scratch, "cc-helper.py");
+  // Without PUSH_GUARD_SH, as installed: ~/.claude/hooks/push-guard.sh is a link
+  // to guard. The helper denies everything, so an allow shows it did not run.
+  const installed = (name: string, guard: string) => {
+    const home = resolve(scratch, name);
+    fs.mkdirSync(resolve(home, ".claude/hooks"), { recursive: true });
+    symlinkSync(guard, resolve(home, ".claude/hooks/push-guard.sh"));
+    const helper = resolve(home, "deny.py");
     writeFileSync(helper, `print('"permissionDecision": "deny"')`);
-    const python = { PUSH_GUARD_SH: hooksLayout("cc-no-binary"), PUSH_GUARD_PY: helper };
-    expect(run(shell({ command: "echo a" }), python)?.permissionDecision).toBe("deny");
-    // The stowed wrapper is a link into the folder that has the binary.
-    const link = resolve(scratch, "cc-linked.sh");
-    symlinkSync(liveHook, link);
-    for (const guard of [liveHook, link]) {
-      const env = { PUSH_GUARD_SH: guard, PUSH_GUARD_PY: helper };
-      for (const command of ["echo a", "git stash push", "echo a # it's fine", '"$VENV/bin/$tool" x']) {
-        expect(run(shell({ command }), env)).toBeNull();
-      }
-      expect(run(shell({ command: "git push" }), env)?.permissionDecision).toBe("deny");
-      expect(run(shell({ command: "rm -rf x" }), env)?.permissionDecisionReason).toContain("destructive");
+    return (command: string, env: Record<string, string> = {}) => {
+      const all: Record<string, string | undefined> = { ...withTestGit(), AGENT_WORKER: "1", HOME: home, PUSH_GUARD_PY: helper };
+      delete all.PUSH_GUARD_SH;
+      const proc = spawnGuardFixture(["bash", hook], {
+        stdin: new TextEncoder().encode(JSON.stringify(shell({ command }))),
+        env: { ...all, ...env },
+      });
+      expect(proc.exitCode).toBe(0);
+      const out = proc.stdout.toString().trim();
+      return out ? JSON.parse(out).hookSpecificOutput : null;
+    };
+  };
+
+  test.skipIf(!hasGo)("as installed with a Go binary, never runs push-guard.py", () => {
+    const decide = installed("cc-home", liveHook);
+    for (const command of ["echo a", "git stash push", "echo a # it's fine", '"$VENV/bin/$tool" x']) {
+      expect(decide(command)).toBeNull();
     }
+    expect(decide("git push")?.permissionDecision).toBe("deny");
+    expect(decide("rm -rf x")?.permissionDecisionReason).toContain("destructive");
   });
 
-  test("denies when the Go binary beside the shared guard cannot run", () => {
-    const env = { PUSH_GUARD_SH: hooksLayout("cc-broken-binary", { bin: "exit 0" }) };
-    expect(run(shell({ command: "echo a" }), env)?.permissionDecision).toBe("deny");
+  test.each([["is not built", {}], ["is a script", { bin: "exit 0" }], ["is empty", { bin: "" }]])(
+    "as installed, runs push-guard.py when the binary %s",
+    (name, layout) => {
+      const decide = installed(`cc-home-${name.replace(/ /g, "-")}`, hooksLayout(`cc-${name.replace(/ /g, "-")}`, layout));
+      expect(decide("echo a")?.permissionDecisionReason).toContain("push guard blocks git push");
+    },
+  );
+
+  // PUSH_GUARD_SH can name any program, so a binary beside it proves nothing.
+  test.skipIf(!hasGo)("keeps the Python check when PUSH_GUARD_SH is set", () => {
+    const stub = resolve(hooksLayout("cc-stub", { bin: "built" }), "../stub.sh");
+    writeFileSync(stub, `#!/bin/sh\ncat >/dev/null\nprintf '%s\\n' '${allowMarker}'\n`, { mode: 0o755 });
+    expect(run(shell({ command: "git push" }), { PUSH_GUARD_SH: stub })?.permissionDecision).toBe("deny");
+    const decide = installed("cc-home-override", liveHook);
+    for (const guard of [stub, liveHook, ""]) {
+      expect(decide("echo a", { PUSH_GUARD_SH: guard })?.permissionDecisionReason).toContain("push guard blocks git push");
+    }
   });
 
   test.skipIf(!hasGo)("denies a push only the Go reading sees", () => {
