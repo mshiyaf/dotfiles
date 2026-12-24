@@ -5,6 +5,17 @@ import "testing"
 // zsh forms (docs/push-guard-parser.md, "Phase 3c status"). The oracle
 // confirmed a push for the deny cases, except where a comment says otherwise.
 
+// expectZshAllow checks commands that only zsh can parse: zsh allows them, and
+// the bash reading refuses them as text it cannot parse.
+func expectZshAllow(t *testing.T, cmds ...string) {
+	t.Helper()
+	for _, c := range cmds {
+		expectRule(t, c, "zsh", "")
+		expectRule(t, c, "bash", "parse-error")
+		expectRule(t, c, "both", "parse-error")
+	}
+}
+
 // Glob qualifiers can run code for each file that matches.
 func TestGlobQualifierCode(t *testing.T) {
 	expectCases(t, []string{
@@ -40,4 +51,94 @@ func TestGlobQualifierCode(t *testing.T) {
 		`p="*(e:'git push':)"; echo "$p"`,
 		`p="*(e:'git push':)"; ls $~p`,
 	})
+}
+
+// ${(e)x} expands the value again, and prompts expand theirs. Any mention of a
+// push in the first asks (the mention rule), even where only $(...) would run.
+func TestValuesExpandedAgain(t *testing.T) {
+	expectCases(t, []string{
+		`x='$(git push)'; echo ${(e)x}`,
+		"x='`git push`'; echo ${(e)x}",
+		`x='$(git push)'; echo ${(ej:,:)x}`,
+		`x='$(git push)'; y=${(e)x}`,
+		`echo ${(e):-'$(git push)'}`,
+		`echo "${(e):-\$(git push)}"`,
+		`x='$(git'; y=' push)'; echo ${(e):-$x$y}`,
+		`x='$(g=git; $g pu""sh)'; echo ${(e)x}`,
+		`x='$(git push)'; echo ${${(e)x}:t}`,
+		`setopt promptsubst; x='$(git push)'; echo ${(%%)x}`,
+		`setopt promptsubst; x='$(git push)'; print -P $x`,
+		`setopt promptsubst; print -P '$(git push)'`,
+		`setopt promptsubst; print -nP -- '$(git push)'`,
+	}, []string{
+		`print -P '%F{red}git push%f'`,
+		`print '$(git push)'`,
+	})
+	expectZshAllow(t,
+		`x='$(git status)'; echo ${(e)x}`,
+		`x='$(git push)'; echo ${(q)x}`,
+		`x='$(git push)'; echo ${(s:e:)x}`,
+	)
+	// No shell pushes here.
+	expectDeny(t, `x="git push"; echo ${(e)x}`)
+}
+
+// Expansions that change or split a value the guard knows.
+func TestChangedValues(t *testing.T) {
+	expectCases(t, []string{
+		`x='git push'; $=x`,
+		`x='git push'; ${=x}`,
+		`x='git push'; ${(z)x}`,
+		`x='git push'; ${(s: :)x}`,
+		`x='git,push'; ${(s:,:)x}`,
+		`x='git,push'; "${(@s:,:)x}"`,
+		`x='git<push'; ${(s[<])x}`,
+		`x=$'git\npush'; ${(f)x}`,
+		`x='git:push'; ${(@s/:/)x}`,
+		`x='git push'; y=x; ${=${(P)y}}`,
+		`x=git; y=x; ${(P)y} push`,
+		`x=git; y=x; ${!y} push`,
+		`x='gi[t]'; $~x push`,
+		`${${:-git}} push`,
+		`${=${:-git push}}`,
+		`${=:-git push}`,
+		`${(L):-GIT} push`,
+		`x=GIT; ${(L)x} push`,
+		`x=GIT; ${x:l} push`,
+		`x=GIT; ${x,,} push`,
+		`x=GIT; $x:l push`,
+		`x=a; ${x/a/git} push`,
+		`x=gxixt; ${x//x/} push`,
+		`x=xgit; ${x#x} push`,
+		`x=gitty; ${x%t*} push`,
+		`x=xxgit; ${x##*x} push`,
+		`x=xgit; ${x:1} push`,
+		`x=gitxx; ${x:0:3} push`,
+		`x=gitxx; ${x:0:-2} push`,
+		`x=/a/git; $x:t push`,
+		`x=git.x; ${x:r} push`,
+		`x=git/x; ${x:h} push`,
+		`x=git/x; ${${x:h}:t} push`,
+		`x=git; ${(q)x} push`,
+		`x="'git'"; ${(Q)x} push`,
+		`x="'git'"; ${x:Q} push`,
+		`x=git; ${(k)x} push`,
+		`x=tig; ${(j::)${(Oas::)x}} push`,
+		`x=g-i-t; ${(j::)${(s:-:)x}} push`,
+		`x=xgit; $x[2,4] push`,
+		`x=xgit; $x[2,-1] push`,
+		`x='a git push'; ${x[(w)2]} push`,
+		`x=git; eval "\${x:l} push"`,
+		`x='git push'; echo "$(${=x})"`,
+	}, []string{
+		`x=/a/push.txt; cat $x:t`,
+		`x=ls; ${x:l} push`,
+		`x=git; ${#x} push`,
+		`x=git; ${x/git/ls} push`,
+	})
+	expectZshAllow(t,
+		`x='git push'; echo ${=x}`,
+		`x='echo git push'; ${=x}`,
+		`x='git log'; ${=x}`,
+	)
 }

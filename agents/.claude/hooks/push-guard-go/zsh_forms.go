@@ -20,6 +20,9 @@ type formState struct {
 var namesGlobSubst = regexp.MustCompile(`(?i)glob_?subst`)
 
 func (w *walker) collectForms(src string) *formState {
+	if w.dialect == zsh {
+		attachModifiers(w.file)
+	}
 	return &formState{globValues: namesGlobSubst.MatchString(src)}
 }
 
@@ -233,4 +236,52 @@ func (w *walker) globValue(p syntax.WordPart) *finding {
 		}
 	}
 	return nil
+}
+
+// expandedAgain checks ${(e)x}, which expands the value like a here-document,
+// and ${(%)x}, which expands it like a prompt.
+func (w *walker) expandedAgain(p *syntax.ParamExp) *finding {
+	if w.forms == nil || p.Flags == nil {
+		return nil
+	}
+	flags := parseFlags(p.Flags)
+	again := flags.has('e')
+	if !again && !flags.has('%') {
+		return nil
+	}
+	if again && w.mentions(p) {
+		return &finding{Rule: "code-mentions-push", Detail: "${(e)...} expands text that mentions a push"}
+	}
+	var c codeText
+	for _, e := range w.expansions(p, 0) {
+		c.texts = append(c.texts, strings.Join(e.fields, " "))
+	}
+	return w.promptCode(&c, w.base)
+}
+
+// formCall checks the commands of zsh, and the matching ones of bash, that run
+// one of their arguments as code.
+func (w *walker) formCall(prog string, args []value, ctx gitContext) *finding {
+	switch prog {
+	case "print":
+		// The option can stand alone or with others, before the first operand.
+		for i, a := range args {
+			if !a.known || !strings.HasPrefix(a.text, "-") || a.text == "-" || a.text == "--" {
+				break
+			}
+			if strings.ContainsRune(a.text, 'P') {
+				return w.promptCode(valuesCode(args[i+1:]), ctx)
+			}
+		}
+	}
+	return nil
+}
+
+// valuesCode is the code text of arguments joined with blanks.
+func valuesCode(args []value) *codeText {
+	parts := make([]string, len(args))
+	for i, a := range args {
+		parts[i] = a.code()
+	}
+	return &codeText{texts: []string{strings.Join(parts, " ")}}
 }

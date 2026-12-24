@@ -261,6 +261,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			}
 		}
 	}
+	if w.forms != nil {
+		if f := w.formCall(prog, args, ctx); f != nil {
+			return f
+		}
+	}
 	switch prog {
 	case "git":
 		return w.git(args, ctx, ctx.aliasDepth)

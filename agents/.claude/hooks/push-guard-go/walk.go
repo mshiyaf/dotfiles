@@ -515,6 +515,9 @@ func (w *walker) part(p syntax.WordPart) *finding {
 		}
 		return nil
 	case *syntax.ParamExp:
+		if f := w.expandedAgain(x); f != nil {
+			return f
+		}
 		if x.NestedParam != nil {
 			if f := w.part(x.NestedParam); f != nil {
 				return f

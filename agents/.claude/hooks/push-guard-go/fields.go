@@ -420,7 +420,8 @@ func asciiLetter(c byte) bool { return c >= 'A' && c <= 'Z' || c >= 'a' && c <= 
 
 type fieldPart struct {
 	value
-	split bool
+	split  bool
+	broken bool // a new field starts here
 }
 
 func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
@@ -462,6 +463,9 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 			}
 		}
 		for _, part := range row {
+			if part.broken {
+				flush()
+			}
 			if !part.split {
 				add(part.value)
 				continue
@@ -498,7 +502,7 @@ func (w *walker) expandParts(parts []syntax.WordPart, quoted bool) [][]value {
 func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart, bool) {
 	rows := [][]fieldPart{nil}
 	for i, p := range parts {
-		var alts [][]fieldPart
+		var alts, forms [][]fieldPart
 		switch p := p.(type) {
 		case *syntax.DblQuoted:
 			var ok bool
@@ -545,6 +549,9 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 					}
 				}
 			}
+			if w.forms != nil && name == "" {
+				forms = w.expansionParts(p, quoted)
+			}
 		case *syntax.CmdSubst:
 			if w.inference {
 				out, ok := w.substitutionOutput(p, quoted)
@@ -581,6 +588,10 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 			}
 			alts = append(alts, []fieldPart{{value: v}})
 		}
+		// Only the walk for the zsh forms has forms. The older walks have read
+		// this word without them, so past the bound the word is unknown here
+		// rather than read without its forms.
+		alts = append(alts, forms...)
 		if len(rows)*len(alts) > maxFieldChoices {
 			return nil, false
 		}
@@ -740,6 +751,9 @@ func (w *walker) printedText(s *syntax.Stmt) (rows [][]fieldPart, ok bool) {
 		if !ok || len(rows)*len(parts) > maxFieldChoices {
 			return nil, false
 		}
+		for _, row := range parts {
+			joinFieldParts(row)
+		}
 		// Options and escapes change what is printed.
 		parts = slices.DeleteFunc(parts, func(row []fieldPart) bool {
 			if options && i == 0 && len(row) > 0 && strings.HasPrefix(row[0].value.prefix, "-") {
@@ -755,6 +769,19 @@ func (w *walker) printedText(s *syntax.Stmt) (rows [][]fieldPart, ok bool) {
 		rows = joinParts(rows, parts)
 	}
 	return joinParts(rows, literalPart(end)), true
+}
+
+// joinFieldParts puts a blank between the fields of a row, as echo does.
+func joinFieldParts(row []fieldPart) {
+	for i := range row {
+		if p := &row[i]; p.broken {
+			p.broken = false
+			if p.marked != "" {
+				p.marked = " " + p.marked
+			}
+			p.text, p.prefix = " "+p.text, " "+p.prefix
+		}
+	}
 }
 
 func literalPart(s string) [][]fieldPart { return [][]fieldPart{{{value: knownValue(s)}}} }

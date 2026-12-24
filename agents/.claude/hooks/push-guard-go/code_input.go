@@ -264,6 +264,9 @@ func (w *walker) partsText(parts []syntax.WordPart, fields func(syntax.WordPart)
 			for _, row := range rows {
 				var b strings.Builder
 				for _, p := range row {
+					if p.broken {
+						b.WriteByte(' ')
+					}
 					b.WriteString(p.value.code())
 				}
 				if s := b.String(); !slices.Contains(alts, s) {
