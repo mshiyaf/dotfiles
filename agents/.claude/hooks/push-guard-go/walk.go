@@ -132,7 +132,10 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		}
 	}
 	if in.forms && d == zsh {
-		src, file = spacedBraces(src, file)
+		var ok bool
+		if src, file, ok = spacedBraces(src, file); !ok && strict {
+			return &finding{Rule: "parse-error", Detail: "could not parse as zsh after a brace or nocorrect"}
+		}
 	}
 	if f := checkDollarContinuation(src, file); f != nil {
 		return f

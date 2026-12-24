@@ -405,7 +405,9 @@ func valuesCode(args []value) *codeText {
 //     only turns off spelling correction, which a script does not use.
 //
 // In both, x=git is then an assignment.
-func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
+//
+// ok is false when the rewritten text does not parse: zsh reads it so.
+func spacedBraces(src string, file *syntax.File) (string, *syntax.File, bool) {
 	var at []int
 	blank := map[int]int{} // offset of a nocorrect word: its length
 	syntax.Walk(file, func(node syntax.Node) bool {
@@ -426,7 +428,7 @@ func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 		return true
 	})
 	if len(at) == 0 {
-		return src, file
+		return src, file, true
 	}
 	slices.Sort(at)
 	at = slices.Compact(at)
@@ -445,9 +447,9 @@ func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 	b.WriteString(src[last:])
 	spaced, err := syntax.NewParser(syntax.Variant(syntax.LangZsh)).Parse(strings.NewReader(b.String()), "")
 	if err != nil {
-		return src, file
+		return src, file, false
 	}
-	return b.String(), spaced
+	return b.String(), spaced, true
 }
 
 const maxTableFunctions = 64
