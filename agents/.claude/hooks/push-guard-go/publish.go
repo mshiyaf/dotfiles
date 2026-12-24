@@ -31,6 +31,36 @@ func gitFamilyPush(family string, args []value) *finding {
 	return nil
 }
 
+var moreSVNActions = set("tag", "commit-diff")
+
+// morePublishing holds the publishing forms only the inference reading asks
+// for: git svn tag and commit-diff, and git flow BRANCH delete -r.
+func morePublishing(family string, args []value) *finding {
+	i, uncertain := actionPosition(args)
+	if uncertain || i == len(args) {
+		return nil // gitFamilyPush decides an unknown action.
+	}
+	action := args[i].text
+	switch {
+	case family == "svn" && moreSVNActions[action]:
+		return pushFound("git svn " + action)
+	case family == "flow" && gitFlowBranches[action]:
+		rest := args[i+1:]
+		j, _ := actionPosition(rest)
+		if j == len(rest) || rest[j].text != "delete" {
+			return nil
+		}
+		for _, a := range rest[j+1:] {
+			remote := strings.HasPrefix("--remote", a.prefix) && len(a.prefix) > 2 || a.prefix == "--remote=true"
+			short := strings.HasPrefix(a.prefix, "-") && !strings.HasPrefix(a.prefix, "--") && strings.Contains(a.prefix, "r")
+			if remote || short || !a.known && (a.multi || a.prefix == "" || a.prefix[0] == '-') {
+				return pushFound("git flow " + action + " delete -r")
+			}
+		}
+	}
+	return nil
+}
+
 var gitFlowBranches = set("feature", "bugfix", "release", "hotfix")
 
 func gitFlowPush(args []value) *finding {

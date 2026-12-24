@@ -219,7 +219,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 	case "git-push", "git-send-pack", "git-http-push":
 		return pushFound(prog)
 	case "git-subtree", "git-lfs", "git-svn", "git-flow":
-		return gitFamilyPush(strings.TrimPrefix(prog, "git-"), args)
+		family := strings.TrimPrefix(prog, "git-")
+		if f := gitFamilyPush(family, args); f != nil || !w.inference {
+			return f
+		}
+		return morePublishing(family, args)
 	case "gh":
 		return ghPush(args)
 	case "eval":

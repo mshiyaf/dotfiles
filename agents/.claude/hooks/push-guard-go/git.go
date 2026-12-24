@@ -271,6 +271,14 @@ func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDe
 	if f := w.writtenSettings(sub, rest, ctx); f != nil {
 		return f
 	}
+	if w.inference {
+		if f := morePublishing(sub, rest); f != nil {
+			return f
+		}
+		if sub == "for-each-repo" {
+			return w.forEachRepo(rest, ctx, aliasDepth)
+		}
+	}
 	if knownGitCommands[sub] {
 		return nil
 	}
@@ -294,6 +302,30 @@ func (w *walker) gitSubcommand(sub string, rest []value, ctx gitContext, aliasDe
 		return &finding{Rule: "git-alias-unknown", Detail: "could not parse git alias " + truncate(sub, 80)}
 	}
 	return w.git(append(words, rest...), ctx, aliasDepth+1)
+}
+
+// forEachRepo reads the Git arguments that for-each-repo runs in each
+// repository of a list, whose aliases are unknown.
+func (w *walker) forEachRepo(args []value, ctx gitContext, aliasDepth int) *finding {
+	ctx.shellChanged = true
+	for i := 0; i < len(args); i++ {
+		a := args[i]
+		if a.known && a.text == "--config" {
+			i++
+			if i < len(args) && args[i].multi {
+				return unknownGitSubcommand()
+			}
+			continue
+		}
+		if a.known && (a.text == "--keep-going" || a.text == "--no-keep-going") || strings.HasPrefix(a.prefix, "--config=") && !a.multi {
+			continue
+		}
+		if a.known && a.text == "--" {
+			return w.git(args[i+1:], ctx, aliasDepth)
+		}
+		return w.git(args[i:], ctx, aliasDepth)
+	}
+	return nil
 }
 
 // Git's non-shell aliases split on ASCII whitespace, with quotes and

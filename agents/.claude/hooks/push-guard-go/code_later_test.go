@@ -301,3 +301,31 @@ func TestExportedFunctions(t *testing.T) {
 		`f() { git log "$@"; }; f status; export -f f; bash -c 'f x'`,
 	})
 }
+
+func TestMorePublishingForms(t *testing.T) {
+	expectCases(t, []string{
+		`git for-each-repo --config=maintenance.repo push`,
+		`git for-each-repo --config maintenance.repo push`,
+		`git for-each-repo --keep-going --config=x push origin`,
+		`git for-each-repo --config=x -- push`,
+		`git for-each-repo --config=x -c alias.p=push p`,
+		`git for-each-repo --config=x "$c"`,
+		`git svn tag v1`,
+		`git svn --username x tag v1`,
+		`git svn commit-diff a b url`,
+		`git-svn tag v1`,
+		`git flow feature delete -r x`,
+		`git flow feature delete --remote x`,
+		`git flow bugfix delete -fr x`,
+		`git flow release delete $x v1`,
+	}, []string{
+		`git for-each-repo --config=maintenance.repo maintenance run`,
+		`git for-each-repo --config=maintenance.repo status`,
+		`git for-each-repo --config=maintenance.repo`,
+		`git svn log`,
+		`git svn fetch`,
+		`git tag v1`,
+		`git flow feature delete x`,
+		`git flow feature delete --noremote x`,
+	})
+}
