@@ -608,9 +608,7 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 	operands := false // after --
 	assigns := isAssignment
 	if w.inference {
-		assigns = func(t string) bool {
-			return strings.HasPrefix(t, "=") || isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-"))
-		}
+		assigns = func(t string) bool { return isEnvOperand(t) && (operands || !strings.HasPrefix(t, "-")) }
 	}
 	for i := 0; i < len(args); i++ {
 		a := args[i]
@@ -618,10 +616,12 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 			if a.multi && !operands {
 				return wrapperFields("env")
 			}
-			if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil || !a.multi || !w.inference {
+			// It can also be empty and vanish, or be an assignment without a name.
+			skipped := a.multi || strings.HasPrefix(a.prefix, "=")
+			if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil || !w.inference || !skipped {
 				return f
 			}
-			continue // It can also be empty and vanish.
+			continue
 		}
 		t := a.text
 		if !a.known {
@@ -639,24 +639,23 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 				return f
 			}
 			ctx.uncertain = true
-		case assigns(t):
-			if strings.HasPrefix(t, "=") {
-				// zsh expands =git to the program's path.
-				if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil {
-					return f
-				}
+		case w.inference && strings.HasPrefix(t, "="):
+			// An assignment without a name, or a program: zsh expands =git
+			// to its path.
+			if f := w.callWithContext(args[i:], redirs, ctx, depth+1); f != nil {
+				return f
 			}
+		case assigns(t):
 			k, v, _ := strings.Cut(t, "=")
 			ctx = ctx.withEnv(k, knownOrUnknown(v, a.known))
 			if a.multi {
 				ctx.uncertain = true
 			}
 		case strings.HasPrefix(t, "-") && t != "-" && !operands:
-			if name, val, eq := strings.Cut(t, "="); w.inference && len(name) > 2 && strings.HasPrefix("--split-string", name) {
-				// getopt_long accepts any unambiguous abbreviation.
-				t = "--split-string"
-				if eq {
-					t += "=" + val
+			if full, short := fullSplitOption(t); w.inference && short {
+				// Beside the older reading, which skips the option.
+				if f := w.envCall(append([]value{knownValue(full)}, args[i+1:]...), redirs, ctx, depth); f != nil {
+					return f
 				}
 			}
 			if raw, separate, split := envSplitOption(t); split {
@@ -696,6 +695,17 @@ func (w *walker) envCall(args []value, redirs []*syntax.Redirect, ctx gitContext
 // isEnvOperand reports an operand env and sudo take as an assignment: any word
 // with = after its first character, whatever the name.
 func isEnvOperand(t string) bool { return strings.IndexByte(t, '=') > 0 }
+
+// fullSplitOption spells out a shortened --split-string: getopt_long accepts
+// any unambiguous abbreviation.
+func fullSplitOption(option string) (full string, short bool) {
+	const name = "--split-string"
+	given, _, _ := strings.Cut(option, "=")
+	if len(given) <= 2 || given == name || !strings.HasPrefix(name, given) {
+		return option, false
+	}
+	return name + option[len(given):], true
+}
 
 func envSplitOption(option string) (text string, separate, ok bool) {
 	if option == "--split-string" {

@@ -364,6 +364,21 @@ func TestEnvAssignmentWithoutName(t *testing.T) {
 	})
 }
 
+// The env readings of part (a) are added beside the older ones, which skip a
+// shortened option and stop at a word that can split.
+func TestEnvReadingsAreAdded(t *testing.T) {
+	expectCases(t, []string{
+		`env --spl=true 'A-b=x' git push`,
+		`env --s=true git push`,
+		`env --split-s=ls env -i git push`,
+		`x=; env 'A-b=x' '=marker'$x true`,
+		`x=; env '=marker'$x true`,
+	}, []string{
+		`env --spl=true 'A-b=x' git status`,
+		`env 'A-b=x' '=marker' true`,
+	})
+}
+
 // A shell with interactive comments off runs what follows a # (F1).
 func TestCommentsReadAsCode(t *testing.T) {
 	expectCases(t, []string{
