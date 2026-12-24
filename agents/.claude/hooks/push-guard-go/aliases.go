@@ -26,7 +26,7 @@ type inspection struct {
 	reads     map[string]aliasRead
 	deadline  time.Time
 	pushText  bool // some text read so far mentions a push
-	oddQuotes bool // see odd_quotes.go
+	oldDenial bool // see odd_quotes.go
 	inherited bool // see odd_quotes.go
 }
 

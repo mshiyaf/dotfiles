@@ -30,13 +30,13 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 	return child.apart(func(w *walker) *finding {
 		for i, a := range args {
 			// $x [p]ush is push where a file has that name.
-			if !a.known && strings.HasPrefix(a.pattern, "[") {
+			if !a.known && a.pattern != "" && strings.ContainsRune("[?*", rune(a.pattern[0])) {
 				if matches, err := path.Match(a.pattern, "push"); matches && err == nil {
 					return &finding{Rule: "push", Detail: "a glob can be git's push"}
 				}
 			}
 			if a.known && slices.Contains(shellNames, programName(a.text)) {
-				w.inspection.oddQuotes = w.inspection.oddQuotes || emptyOption(args[i+1:])
+				w.inspection.oldDenial = w.inspection.oldDenial || emptyOption(args[i+1:])
 			}
 			if code := a.code(); (strings.ContainsAny(code, ";&|\n(`") || globProgram.MatchString(code)) && mentionsPush(code) {
 				c := &codeText{texts: []string{code}}
@@ -121,7 +121,7 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 	}
 	// These are the programs whose arguments push-guard.py read as a shell's or eval's.
 	asShell := !ctx.elsewhere && (a.text == "" || inFolder || slices.ContainsFunc(append([]string{"eval"}, shellNames...), a.couldName))
-	w.inspection.oddQuotes = w.inspection.oddQuotes || asShell && emptyOption(args)
+	w.inspection.oldDenial = w.inspection.oldDenial || asShell && emptyOption(args)
 	ctx.elsewhere = !asShell
 	ctx.shellText = true
 	read := func(c *codeText, rules ...string) *finding {
@@ -133,8 +133,15 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 		}
 		return nil
 	}
+	// push-guard.py did not read the here-document of a bare $x.
+	readData := func(c *codeText, rules ...string) *finding {
+		before := ctx.elsewhere
+		ctx.elsewhere = true
+		defer func() { ctx.elsewhere = before }()
+		return read(c, rules...)
+	}
 	if any { // Otherwise possibleShell reads a name that can be a shell's.
-		if f := w.unknownShellInput(redirs, inFolder, read); f != nil {
+		if f := w.unknownShellInput(redirs, inFolder, read, readData); f != nil {
 			return f
 		}
 	}
@@ -153,7 +160,7 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 			break
 		}
 		c := w.joinedCode(args[i:])
-		w.inspection.oddQuotes = w.inspection.oddQuotes || asShell && quotesUnreadable(c.texts[0], 0)
+		w.inspection.oldDenial = w.inspection.oldDenial || asShell && quotesUnreadable(c.texts[0], 0)
 		if f := read(c, runsPush...); f != nil {
 			return f
 		}
@@ -171,19 +178,19 @@ func (w *walker) unknownShell(a value, args []value, redirs []*syntax.Redirect, 
 	return nil
 }
 
-func (w *walker) unknownShellInput(redirs []*syntax.Redirect, inFolder bool, read func(*codeText, ...string) *finding) *finding {
+func (w *walker) unknownShellInput(redirs []*syntax.Redirect, inFolder bool, read, readData func(*codeText, ...string) *finding) *finding {
 	for _, r := range redirs {
 		var f *finding
 		switch r.Op {
 		case syntax.WordHdoc:
 			for _, text := range w.redirectText(r) {
-				w.inspection.oddQuotes = w.inspection.oddQuotes || quotesUnreadable(text, 0)
+				w.inspection.oldDenial = w.inspection.oldDenial || quotesUnreadable(text, 0)
 			}
 			f = read(&codeText{texts: w.redirectText(r)}, runsPush...)
 		case syntax.Hdoc, syntax.DashHdoc:
 			rules := runsPush
 			if !inFolder {
-				rules = []string{"push"}
+				rules, read = []string{"push"}, readData
 			}
 			f = read(&codeText{texts: w.redirectText(r)}, rules...)
 		}

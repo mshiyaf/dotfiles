@@ -15,8 +15,16 @@ func (w *walker) call(args []value, redirs []*syntax.Redirect) *finding {
 	return w.callWithContext(args, redirs, gitContext{}, 0)
 }
 
+var takesAssignments = set("env", "sudo", "doas")
+
 func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	f := w.nextWord(args, redirs, ctx, depth)
+	if len(args) > 0 && args[0].known && takesAssignments[programName(args[0].text)] {
+		// In env A=$x git log, x can hold a program of its own.
+		w.inspection.inherited = w.inspection.inherited || slices.ContainsFunc(args[1:], func(a value) bool {
+			return a.multi && strings.Contains(a.prefix, "=")
+		})
+	}
 	if f != nil || !w.inference || len(args) == 0 || args[0].known {
 		return f
 	}

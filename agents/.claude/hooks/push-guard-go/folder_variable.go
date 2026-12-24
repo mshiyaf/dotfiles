@@ -54,6 +54,7 @@ func (w *walker) oneFolder(v value) bool {
 			return false
 		}
 	}
+	w.inspection.oldDenial = w.inspection.oldDenial || found
 	return found
 }
 

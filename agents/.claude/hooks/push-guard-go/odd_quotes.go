@@ -1,6 +1,7 @@
 package main
 
 import (
+	"path"
 	"regexp"
 	"strings"
 )
@@ -8,16 +9,102 @@ import (
 // A program that an inherited variable supplies, as in $g push, is allowed: no
 // text says that it is git. push-guard.py allowed it too, but denied every command
 // whose quotes it could not read, such as $g push # don't. The guard must not
-// allow a push it used to deny, so the two together ask: quotes that push-guard.py
-// could not read (inspection.oddQuotes), and a program or a piece of shell code
-// that comes from a variable (inspection.inherited).
+// allow a push it used to deny, so two things together ask: a program or a piece
+// of shell code that comes from a variable (inspection.inherited), and something
+// else in the text that made push-guard.py deny (inspection.oldDenial). That is
+// quotes it could not read, an array that holds a push, a glob or stray brace that
+// it took for git, and git -C $x with a folder that the text shows.
 
 func (in *inspection) inheritedPush() *finding {
-	if !in.oddQuotes || !in.inherited {
+	if !in.oldDenial || !in.inherited {
 		return nil
 	}
-	return &finding{Rule: "inherited-program", Detail: "a variable supplies a program or code, in a command with unpaired quotes (in a comment, a here-document or $'...') or an empty argument"}
+	return &finding{Rule: "inherited-program", Detail: "a variable supplies a program or code, in a command with unpaired quotes (in a comment, a here-document or $'...'), an empty argument, or a word that could be a git push"}
 }
+
+// deniedBefore reports whether push-guard.py denied text for a reason that need
+// not be a push.
+func deniedBefore(text string) bool {
+	if quotesUnreadable(text, 0) || heredocInQuotes(text) {
+		return true
+	}
+	text = withoutHeredocs(text)
+	if hiddenQuote.MatchString(text) || pushArray.MatchString(text) || unknownGitCommand.MatchString(text) {
+		return true
+	}
+	for _, word := range strings.FieldsFunc(text, func(r rune) bool { return strings.ContainsRune(" \t\n;&|()`<>\"'", r) }) {
+		if looksLikeGit(word) {
+			return true
+		}
+	}
+	return false
+}
+
+// hiddenQuote matches an apostrophe in a comment or escaped in $'...'. Two of
+// them pair up, and hid the text between them from push-guard.py.
+var hiddenQuote = regexp.MustCompile(`(?m)(?:^|\s)#[^\n]*'|\$'(?:[^'\\]|\\[^'])*\\'`)
+
+// pushArray matches a=(git push), which push-guard.py read as a command.
+var pushArray = regexp.MustCompile(`\w\+?=\([^)]*git[^)]*push`)
+
+// unknownGitCommand matches git $x where the Go reading may see no command.
+var unknownGitCommand = regexp.MustCompile(`(?:^|[\s;&|(])git\s+\$`)
+
+// heredocInQuotes reports a here-document inside quoted code whose text holds an
+// apostrophe. push-guard.py did not find where that quoted code ends.
+func heredocInQuotes(text string) bool {
+	quote := byte(0)
+	for i := 0; i < len(text); i++ {
+		switch c := text[i]; {
+		case c == '\\' && quote != '\'':
+			i++
+		case quote == 0 && (c == '\'' || c == '"'):
+			quote = c
+		case quote != 0 && c == quote:
+			quote = 0
+		case quote != 0 && c == '<' && heredocAtStart.MatchString(text[i:]) && text[i-1] != '<':
+			body := text[i:]
+			return strings.Contains(body, "\n") && strings.Contains(body[strings.IndexByte(body, '\n'):], "'")
+		}
+	}
+	return false
+}
+
+var heredocAtStart = regexp.MustCompile(`^<<-?[ \t]*['"\\\w]`)
+
+// looksLikeGit reports a word with a glob or a brace, such as gi? or }git, that
+// push-guard.py took for git or for a command that runs its arguments.
+func looksLikeGit(word string) bool {
+	if misreadPush.MatchString(word) {
+		return true
+	}
+	if !strings.ContainsAny(word, "{}?*[") || strings.ContainsAny(word, "$=") {
+		return false
+	}
+	word = word[strings.LastIndexByte(word, '/')+1:]
+	if bare := strings.NewReplacer("{", "", "}", "", "\\", "").Replace(word); bare != word {
+		word = bare
+		if commandWords[word] || strings.HasPrefix(word, "git-") {
+			return true
+		}
+	}
+	if !strings.ContainsAny(word, "?*[") || strings.Trim(bracketGlob.ReplaceAllString(word, ""), "?*") == "" || word == "git-*" {
+		return false // Such a pattern matches anything.
+	}
+	for _, name := range [...]string{"git", "git-push"} {
+		if matches, err := path.Match(word, name); matches && err == nil {
+			return true
+		}
+	}
+	return false
+}
+
+var bracketGlob = regexp.MustCompile(`\[[^\]]*\]`)
+
+// misreadPush matches push% or push:x, which git refuses, and {push,x}.
+var misreadPush = regexp.MustCompile(`^(?:git-)?push[!%:\]]|^\{(?:.*,)?(?:git|push)(?:,.*)?\}$|^pu[\]\[{}:]+sh`)
+
+var commandWords = set("git", "push", "command", "builtin", "eval", "bash", "sh", "zsh", "env", "sudo", "exec", "su")
 
 // quotesUnreadable reports whether push-guard.py's tokenizer, which knows neither
 // comments nor escapes in $'...', finds a quote in text that does not close.

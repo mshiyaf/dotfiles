@@ -249,6 +249,9 @@ func TestUnknownProgramRunsUnknownGitCommand(t *testing.T) {
 		"/usr/bin/$t <<'E'\ncd r\ngit pus?\nE",
 		`$x [p]ush`,
 		`"$x" [p]ush`,
+		`$x ?ush`,
+		`env -- "$x" -C r ?ush`,
+		`$x *sh`,
 		`$x -u r [p]ush`,
 	}, []string{
 		`$x 'git status'`,
