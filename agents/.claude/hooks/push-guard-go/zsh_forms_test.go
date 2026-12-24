@@ -274,3 +274,14 @@ func TestPrintPromptEscapes(t *testing.T) {
 		`setopt promptsubst; print -rP '$(git status)'`,
 	})
 }
+
+// script -c runs its code in the user's shell, which can be zsh.
+func TestScriptUserShell(t *testing.T) {
+	expectZshCases(t, []string{
+		"script -qc '{aliases[g]=git\neval '\\''g push'\\''}'",
+		`script -qc 'ls *(e:"git push":)' /dev/null`,
+		`script -c 'functions[f]="git push"; f'`,
+	}, []string{
+		`script -qc 'ls *(.)' /dev/null`,
+	})
+}

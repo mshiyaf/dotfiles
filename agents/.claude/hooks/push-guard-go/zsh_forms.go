@@ -515,3 +515,21 @@ func (w *walker) functionCode(src string, base gitContext) *finding {
 	base.functionsDone = true
 	return w.inspection.walkSource(strings.Join(defs, "")+src, zsh, false, w.depth+1, base, nil)
 }
+
+// userShellCode reads the code that script -c hands to the user's shell as
+// zsh too. Other wrappers that take code run sh, or are read elsewhere.
+func (w *walker) userShellCode(prog string, code value, ctx gitContext) *finding {
+	if prog != "script" {
+		return nil
+	}
+	for _, split := range []bool{false, true} {
+		text, f := wrapperCodeText([]value{code}, split)
+		if f == nil {
+			f = w.inspection.walkSource(text, zsh, false, w.depth+1, ctx, nil)
+		}
+		if f != nil {
+			return f
+		}
+	}
+	return nil
+}

@@ -366,7 +366,11 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			ctx.uncertain = true // user, environment or cwd can change
 		}
 		if invocation.code != nil {
-			return w.wrapperCode([]value{*invocation.code}, ctx)
+			if f := w.wrapperCode([]value{*invocation.code}, ctx); f != nil || w.forms == nil {
+				return f
+			}
+			// The user's shell runs it, and that can be zsh.
+			return w.userShellCode(prog, *invocation.code, ctx)
 		}
 		child := args[invocation.pos:]
 		if w.inference && len(child) == 0 && (prog == "sudo" || prog == "doas" || prog == "script") {
@@ -782,10 +786,19 @@ func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *fi
 // wrapperCodeReading reads the joined words as code. With split, a word that
 // can be several fields stays unquoted, since the shell splits it again.
 func (w *walker) wrapperCodeReading(args, appended []value, ctx gitContext, split bool) *finding {
+	text, f := wrapperCodeText(args, split)
+	if f != nil {
+		return f
+	}
+	return w.inspection.walkSource(text, bash, true, w.depth+1, ctx, appended)
+}
+
+// wrapperCodeText joins the words as code, with unknown words as a variable.
+func wrapperCodeText(args []value, split bool) (string, *finding) {
 	parts := make([]string, 0, len(args))
 	for _, a := range args {
 		if a.limited {
-			return &finding{Rule: "word-limit", Detail: "wrapper command exceeded the expansion limit"}
+			return "", &finding{Rule: "word-limit", Detail: "wrapper command exceeded the expansion limit"}
 		}
 		if a.known {
 			parts = append(parts, a.text)
@@ -795,7 +808,7 @@ func (w *walker) wrapperCodeReading(args, appended []value, ctx gitContext, spli
 			parts = append(parts, a.prefix+`"$__push_guard_unknown"`+a.suffix)
 		}
 	}
-	return w.inspection.walkSource(strings.Join(parts, " "), bash, true, w.depth+1, ctx, appended)
+	return strings.Join(parts, " "), nil
 }
 
 func wrapperFields(name string) *finding {
