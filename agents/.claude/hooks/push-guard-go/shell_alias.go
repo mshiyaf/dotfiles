@@ -34,7 +34,7 @@ func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
 		case *syntax.CallExpr:
 			if !slices.ContainsFunc(x.Args, func(word *syntax.Word) bool {
 				t := evalWord(word).text
-				return t == "alias" || t == "eval"
+				return t == "alias" || t == "eval" || t == "source" || t == "."
 			}) {
 				break
 			}
@@ -45,7 +45,25 @@ func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
 				if len(args) == 0 {
 					continue
 				}
+				inside := func(code string) {
+					if depth >= maxPrintDepth {
+						return
+					}
+					for _, s := range stmtsBeforeError(code, w.dialect) {
+						for _, a := range w.collectAliases(s, depth+1) {
+							add(a)
+						}
+					}
+				}
 				switch args[0].text {
+				case "source", ".":
+					for _, a := range args[1:] {
+						if x := wordProcSubst(a.word); x != nil {
+							for _, text := range w.printedCode(stmtNodes(x.Stmts)) {
+								inside(text)
+							}
+						}
+					}
 				case "alias":
 					global := false
 					for _, a := range args[1:] {
@@ -62,13 +80,7 @@ func (w *walker) collectAliases(root syntax.Node, depth int) []shellAlias {
 					for i, a := range args[1:] {
 						code[i] = a.code()
 					}
-					if depth < maxPrintDepth {
-						for _, s := range stmtsBeforeError(strings.Join(code, " "), w.dialect) {
-							for _, a := range w.collectAliases(s, depth+1) {
-								add(a)
-							}
-						}
-					}
+					inside(strings.Join(code, " "))
 				}
 			}
 		case *syntax.Assign:

@@ -90,7 +90,10 @@ func (w *walker) remoteCode(args []value, ctx gitContext) *finding {
 		return first(w.inputCode(bash, ctx), w.inputCode(zsh, ctx))
 	}
 	c := w.joinedCode(args)
-	return first(w.laterCode(c, bash, ctx), w.laterCode(c, zsh, ctx))
+	// The remote shell does not have this shell's variables.
+	remote := *w
+	remote.constants = nil
+	return first(remote.laterCode(c, bash, ctx), remote.laterCode(c, zsh, ctx))
 }
 
 // joinedCode is the text of words that a shell reads joined with spaces.

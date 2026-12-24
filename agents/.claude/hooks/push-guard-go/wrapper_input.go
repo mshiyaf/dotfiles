@@ -68,6 +68,8 @@ var xargsInputOptions = set(
 var parallelInputOptions = set(
 	"a", "C", "d", "E", "I", "J", "arg-file", "argfile", "delimiter", "col-sep", "colsep",
 )
+var parallelOwnStrings = set("I", "C", "J", "N", "n", "L", "W", "d", "rpl", "replace", "delimiter", "col-sep", "colsep",
+	"header", "max-args", "max-replace-args", "profile", "arg-sep", "argsep", "arg-file-sep", "argfilesep")
 var parallelInputs = set(":::", ":::+", "::::", "::::+")
 
 func unknownInput() value { return value{multi: true, array: true} }

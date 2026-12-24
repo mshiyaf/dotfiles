@@ -153,6 +153,7 @@ func TestShellAliases(t *testing.T) {
 		"alias p='echo push'\np | xargs git",
 		"alias sh2=sh\nsh2 <<E\ngit push\nE",
 		"eval 'alias g=git'\ng push",
+		". <(echo 'alias g=git')\ng push",
 		"BASH_ALIASES[g]=git\ng push",
 		"BASH_ALIASES=([g]=git)\ng push",
 		"alias q='git push && ('\nq true)",
@@ -241,6 +242,11 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`parallel git {/} ::: x/push`,
 		`parallel git {.} ::: push.x`,
 		`parallel sh -c {} ::: 'git push'`,
+		`parallel -I, , ::: 'git push'`,
+		`parallel -I, sh -c , ::: 'git push'`,
+		`parallel --colsep ' ' '{1} {2}' ::: 'git push'`,
+		`parallel --rpl '{x} s/a/b/' {x} ::: 'git push'`,
+		`echo 'git push' | parallel -I, ,`,
 		`echo 'git push' | tr a b | parallel {}`,
 	}, []string{
 		`parallel ::: ls 'git status'`,
@@ -250,6 +256,7 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`cat jobs | parallel {}`,
 		`parallel echo {} ::: 'git push'`,
 		`parallel git add {} ::: push`,
+		`parallel -I, git add , ::: x`,
 	})
 }
 
@@ -290,12 +297,17 @@ func TestFindExecNames(t *testing.T) {
 		`find . -exec sh -c 'git {}' ';'`,
 		`find . $x git push ';'`,
 		`find . "$x" git push ';'`,
+		`find . -ex$x git push ';'`,
 		`find . -ok git push ';'`,
 		`find . -true -exec true ';' -okdir git push ';'`,
+		`find /usr/bin/git -exec {} push ';'`,
+		`find /usr/bin -name git -exec {} push ';'`,
 	}, []string{
 		`find . -name '*.go' -exec git add {} ';'`,
 		`find . -name .git -exec git -C {} status ';'`,
 		`find $dir -name push`,
+		`find $a $b -name push`,
+		`find */a */b '*c'`,
 		`find . -type f -exec grep -l 'git push' {} +`,
 		`find . -exec sh -c 'ls "$1"' _ {} ';'`,
 	})
@@ -323,6 +335,7 @@ func TestExportedFunctions(t *testing.T) {
 		`f() { git "$@"; }; f status; declare -fx f; bash -c 'f push'`,
 		`f() { git "$@"; }; f status; typeset -xf f; bash -c 'f push'`,
 		`f() { git "$@"; }; f status; builtin export -f f; bash -c 'f push'`,
+		`o=-f; f() { git "$@"; }; f status; export $o f; bash -c 'f push'`,
 		`f() { git push; }; export -f f; bash -c f`,
 	}, []string{
 		`f() { git "$@"; }; f status; export x=1`,

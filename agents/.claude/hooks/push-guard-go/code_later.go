@@ -266,7 +266,13 @@ func (w *walker) declaredCode(x *syntax.DeclClause) *finding {
 	reference := x.Variant.Value == "nameref"
 	for _, a := range x.Args {
 		if a.Naked && a.Value != nil {
-			w.exportsFunction(evalWord(a.Value))
+			if w.functions != nil {
+				for _, fields := range w.expandWords([]*syntax.Word{a.Value}) {
+					for _, field := range fields {
+						w.exportsFunction(field)
+					}
+				}
+			}
 			t := evalWord(a.Value).text
 			reference = reference || strings.HasPrefix(t, "-") && strings.Contains(t, "n")
 		} else if reference && a.Value != nil {

@@ -232,7 +232,7 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return w.envCall(args, redirs, ctx, depth)
 	case "find":
 		for i, a := range args {
-			if w.inference && !a.known {
+			if w.inference && couldBeFindExec(a) && i+1 < len(args) && !args[i+1].glob {
 				// It can be -exec, or end with it.
 				if f := w.callWithContext(args[i+1:findCommandEnd(args, i+1)], nil, ctx, depth+1); f != nil {
 					return f
@@ -245,9 +245,21 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 				if f := w.callWithContext(args[i+1:end], nil, inner, depth+1); f != nil {
 					return f
 				}
-				if named, ok := withFileNames(args[i+1 : end]); ok && w.inference {
+				if named, ok := withFileNames(args[i+1:end], value{}); ok && w.inference {
 					if f := w.callWithContext(named, nil, inner, depth+1); f != nil {
 						return f
+					}
+					// The files are likely those the other words name.
+					seen := map[string]bool{}
+					for _, file := range args[:i] {
+						if !file.known || seen[file.text] || strings.HasPrefix(file.text, "-") {
+							continue
+						}
+						seen[file.text] = true
+						named, _ = withFileNames(args[i+1:end], file)
+						if f := w.callWithContext(named, nil, inner, depth+1); f != nil {
+							return f
+						}
 					}
 				}
 			}
@@ -337,6 +349,13 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			if file := invocation.argFile; w.inference && file != nil && parallelInputStart(child) == 0 {
 				if f := w.argumentFile(*file, ctx); f != nil {
 					return f
+				}
+			}
+			if w.inference && invocation.ownStrings {
+				if c := w.joinedCode(child); len(child) > 0 && c.mentions || slices.ContainsFunc(child, func(a value) bool {
+					return mentionsPush(a.text)
+				}) || ctx.inputMentions() {
+					return &finding{Rule: "code-mentions-push", Detail: "parallel jobs that mention a push, with their own replacement strings"}
 				}
 			}
 			return w.parallel(child, invocation, ctx)
@@ -465,14 +484,18 @@ func findCommandEnd(args []value, from int) int {
 	return len(args)
 }
 
-// withFileNames puts an unknown name in the place of each {}.
-func withFileNames(args []value) (named []value, found bool) {
+// withFileNames puts a file's name, known or not, in the place of each {}.
+func withFileNames(args []value, file value) (named []value, found bool) {
 	named = slices.Clone(args)
 	for i, a := range args {
 		if !a.known || !strings.Contains(a.text, "{}") {
 			continue
 		}
 		found = true
+		if file.known {
+			named[i] = knownValue(strings.ReplaceAll(a.text, "{}", file.text))
+			continue
+		}
 		named[i] = value{
 			text:   strings.ReplaceAll(a.text, "{}", ""),
 			prefix: a.text[:strings.Index(a.text, "{}")],
@@ -484,6 +507,18 @@ func withFileNames(args []value) (named []value, found bool) {
 	return named, found
 }
 
+func couldBeFindExec(a value) bool {
+	if a.known || a.glob {
+		return false
+	}
+	for option := range findExec {
+		if strings.HasPrefix(option, a.prefix) {
+			return true
+		}
+	}
+	return false
+}
+
 var findExec = set("-exec", "-execdir", "-ok", "-okdir")
 
 type wrapperInvocation struct {
@@ -493,6 +528,7 @@ type wrapperInvocation struct {
 	inputUnknown bool
 	replace      *value
 	argFile      *value
+	ownStrings   bool // parallel builds jobs in a way the guard does not follow
 }
 
 func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *finding) {
@@ -567,6 +603,7 @@ func wrapperCommand(prog string, wr wrapper, args []value) (wrapperInvocation, *
 				}
 			case "parallel":
 				in.inputUnknown = in.inputUnknown || parallelInputOptions[name]
+				in.ownStrings = in.ownStrings || parallelOwnStrings[name]
 				if name == "a" || name == "arg-file" || name == "argfile" {
 					in.argFile = &v
 				}
