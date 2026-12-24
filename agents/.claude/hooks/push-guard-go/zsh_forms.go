@@ -357,15 +357,33 @@ func (w *walker) expandedAgain(p *syntax.ParamExp) *finding {
 func (w *walker) formCall(prog string, args []value, ctx gitContext) *finding {
 	switch prog {
 	case "print":
-		// The option can stand alone or with others, before the first operand.
+		// Options stand alone or together, before the first operand.
+		prompt, raw, at := false, false, len(args)
 		for i, a := range args {
-			if !a.known || !strings.HasPrefix(a.text, "-") || a.text == "-" || a.text == "--" {
+			if !a.known || !strings.HasPrefix(a.text, "-") || a.text == "-" {
+				at = i
 				break
 			}
-			if strings.ContainsRune(a.text, 'P') {
-				return w.promptCode(valuesCode(args[i+1:]), ctx)
+			if a.text == "--" {
+				at = i + 1
+				break
+			}
+			prompt = prompt || strings.ContainsRune(a.text, 'P')
+			raw = raw || strings.ContainsAny(a.text, "rR")
+		}
+		if !prompt {
+			return nil
+		}
+		c := valuesCode(args[at:])
+		if !raw {
+			// print decodes backslash escapes, as in \', before the prompt.
+			for _, text := range c.texts {
+				if decoded := decodeANSIC(text); decoded != text {
+					c.texts = append(c.texts, decoded)
+				}
 			}
 		}
+		return w.promptCode(c, ctx)
 	}
 	return nil
 }

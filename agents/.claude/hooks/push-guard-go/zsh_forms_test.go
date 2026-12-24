@@ -262,3 +262,15 @@ func TestZshFuzzShapes(t *testing.T) {
 		`nocorrect ls`,
 	})
 }
+
+// print decodes backslash escapes before it expands a prompt.
+func TestPrintPromptEscapes(t *testing.T) {
+	expectZshCases(t, []string{
+		`setopt promptsubst; print -P '$(x=\'git\'; $x push)'`,
+		`setopt promptsubst; print -P '$(setopt shwordsplit; x='\''\'\''git'\''\'\'' push'\''; $x)'`,
+		`setopt promptsubst; print -P -n '$(git push)'`,
+		`setopt promptsubst; print -n -P -- '$(git push)'`,
+	}, []string{
+		`setopt promptsubst; print -rP '$(git status)'`,
+	})
+}
