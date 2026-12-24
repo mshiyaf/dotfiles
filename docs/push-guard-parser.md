@@ -848,6 +848,8 @@ It is implemented on `feat/push-guard-p3c`, one commit per form or sub-shape, ea
 All of it sits behind the inference switch.
 The zsh forms are read in a third walk of their own, which runs only after main's two walks have found nothing.
 What that walk adds to a list of values therefore cannot take the place of anything the older walks read, and a list that grows past its bound there makes the word unknown instead of dropping the new values.
+The same holds inside an expansion: past 16 values, or where a step cannot tell what it makes of a known value (an unknown pattern, a flag that is not modelled, a subscript that is not known), the expansion is unknown and asks in command position (`word-limit`); it never keeps only some of the values.
+A slice whose offset or length is not known gives every part of a short text.
 
 ### What the Go reading covers
 
@@ -862,11 +864,13 @@ Part (c) adds these:
 - **Brace groups.** In `{x=git`, zsh still reads `x=git` as an assignment; the parser reads a plain word.
   `nocorrect x=git` is the same, so these texts are read again with a blank after the brace and without `nocorrect`.
 - **Arrays filled by builtins.** `$argv`, and the variables that `read -A`, `set -A`, `print -v`, `zstyle -a`, `zparseopts -a` and `printf -v` fill, can supply the command, as an array does (`array-command`).
+  A destination such as `"$n"` is read through the known values; when it cannot be known, every variable can be written, so any variable in command position asks.
 - **Equals expansion.** An expansion that can be empty, followed by `=name` or `==name`, can name the program in zsh, as in `$(true)=git push`.
   This closes the parked shape `$(echo \<<true)=\` followed by a newline and `git push`: zsh reads `\<` and then the redirect `<true`, which fails, so the substitution prints nothing.
 - **Comments glued to a word.** bash does not start a comment at a `#` glued to the word before it, as in `a=(1)#; git push`, which the parser reads as a comment.
 - **Code that sets variables.** The text is read again with each `eval` of literal words replaced by its code, so `eval g=git; $g push` asks, in bash too.
   This was a known limit of Phase 3b.
+  The code can hold another such `eval`, as in `eval 'eval g=git'`, so the result is read the same way, four levels deep; a fifth level asks.
 - **`script -c`.** The user's shell runs the code, so it is read as zsh as well as bash.
 - **`trap`.** A first operand that starts with `-` but is not an option, such as `'- git push'`, is code.
 
@@ -913,6 +917,8 @@ Main was at `39574b4`.
 - **Go against Go** (main's Go reading against the branch's, inference on, every dialect), at `7e864d9`: no command that main denies and the branch allows among the 1,686 Go fixtures, the 3,652 Bun fixtures and 321,931 commands.
   Those are 210,313 fresh `--zsh` commands, 29,960 default, 21,558 `--later` and 29,875 `--wrappers` ones, plus the 30,225 commands of this part's gate that Go allowed.
 - **`--inference-off`:** the branch agrees with main exactly on all of them.
+- **After the review fixes**, at `d199b9b`: no such command among 1,708 Go fixtures, 3,652 Bun fixtures and 291,706 fresh commands (the same 210,313 `--zsh` and others), and `--inference-off` still agrees with main exactly.
+  The stricter bounds add 338 asks on the zsh reading of those commands (68,473 to 68,811 that main allows and the branch asks).
 
 ### Corpus and latency
 
