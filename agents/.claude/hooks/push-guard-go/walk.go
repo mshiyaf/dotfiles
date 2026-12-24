@@ -183,6 +183,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		if f := w.aliasCode(src, outer); f != nil {
 			return f
 		}
+		if in.forms {
+			w.forms = w.collectForms(src)
+		}
 		if redirs := execRedirects(file); len(redirs) > 0 {
 			w = w.withInput(codeInput{redirs: redirs})
 		}
@@ -223,6 +226,7 @@ type walker struct {
 	sawTrap       *bool                     // set when printedTexts skips one
 	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed
 	current       *syntax.Stmt              // the statement being walked
+	forms         *formState                // nil unless this walk reads the zsh forms
 }
 
 func unsupported(n any) *finding {
@@ -449,7 +453,7 @@ func (w *walker) word(x *syntax.Word) *finding {
 		return nil
 	}
 	for _, p := range x.Parts {
-		if f := first(w.part(p), w.globGroup(p)); f != nil {
+		if f := first(w.part(p), w.globGroup(p), w.qualifierCode(p), w.globValue(p)); f != nil {
 			return f
 		}
 	}

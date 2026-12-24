@@ -22,6 +22,7 @@ const (
 type inspection struct {
 	cwd       string
 	inference bool
+	forms     bool // the walk that also reads the zsh forms (zsh_forms.go)
 	reads     map[string]aliasRead
 	deadline  time.Time
 }

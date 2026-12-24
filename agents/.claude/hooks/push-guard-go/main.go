@@ -114,6 +114,12 @@ func decideCommands(commands []any, cwd string, readings []reading, inference bo
 		return shown, f
 	}
 	in.inference = true
+	if shown, f := in.checkCommands(commands, readings); f != nil {
+		return shown, f
+	}
+	// The zsh forms get a third walk, so that nothing they add to the lists of
+	// values can take the place of something the older readings find.
+	in.forms = true
 	return in.checkCommands(commands, readings)
 }
 

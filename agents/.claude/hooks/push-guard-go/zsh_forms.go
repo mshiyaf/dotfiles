@@ -1,0 +1,236 @@
+package main
+
+import (
+	"regexp"
+	"strings"
+
+	"mvdan.cc/sh/v3/syntax"
+)
+
+// zsh forms that run code or build a command in ways the older readings do not
+// follow (docs/push-guard-parser.md, "Phase 3c status"). They are read in a walk
+// of their own, after the older ones have found nothing, so they can only add
+// denials.
+
+// formState is what that walk knows about one parsed text.
+type formState struct {
+	globValues bool // the values of variables can be patterns
+}
+
+var namesGlobSubst = regexp.MustCompile(`(?i)glob_?subst`)
+
+func (w *walker) collectForms(src string) *formState {
+	return &formState{globValues: namesGlobSubst.MatchString(src)}
+}
+
+// qualifierCode checks the code in the glob qualifiers of a zsh pattern, such
+// as *(e:'code':), and the command that *(+name) runs.
+func (w *walker) qualifierCode(p syntax.WordPart) *finding {
+	lit, ok := p.(*syntax.Lit)
+	if w.forms == nil || w.dialect != zsh || !ok || !isGlobGroup(lit) {
+		return nil
+	}
+	return w.qualifierText(lit.Value[1 : len(lit.Value)-1])
+}
+
+func (w *walker) qualifierText(raw string) *finding {
+	if !strings.ContainsAny(raw, "e+") {
+		return nil
+	}
+	doc, ok := unquotedDocument(raw)
+	if !ok {
+		if mentionsPush(raw) {
+			return &finding{Rule: "parse-error", Detail: "could not parse the qualifiers of a pattern that mentions a push"}
+		}
+		return nil
+	}
+	texts := w.partsText(doc.Parts, func(p syntax.WordPart) ([][]fieldPart, bool) {
+		return w.fieldParts([]syntax.WordPart{p}, true)
+	}, true)
+	for _, text := range texts {
+		if f := w.runQualifiers(text, doc); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// runQualifiers checks the code in a list of qualifiers whose quotes are gone.
+func (w *walker) runQualifiers(text string, source syntax.Node) *finding {
+	for _, code := range qualifierCodes(text) {
+		c := &codeText{texts: []string{code}, uncertain: strings.Contains(code, unknownField)}
+		c.mentions = c.uncertain && w.mentions(source)
+		if f := w.laterCode(c, zsh, w.base); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// unquotedDocument removes the quotes of a shell text and parses its expansions.
+func unquotedDocument(raw string) (*syntax.Word, bool) {
+	literal := strings.NewReplacer(`\`, `\\`, `$`, `\$`, "`", "\\`")
+	var b strings.Builder
+	quoted := false
+	for i := 0; i < len(raw); i++ {
+		switch c := raw[i]; {
+		case c == '\\' && i+1 < len(raw):
+			i++
+			if quoted && !strings.ContainsRune("$`\"\\\n", rune(raw[i])) {
+				b.WriteString(`\\`)
+			}
+			b.WriteString(literal.Replace(raw[i : i+1]))
+		case c == '"':
+			quoted = !quoted
+		case c == '\'' && !quoted:
+			end := closingQuote(raw, i)
+			if end < 0 {
+				return nil, false
+			}
+			text := raw[i+1 : end]
+			if i > 0 && raw[i-1] == '$' {
+				text = decodeANSIC(text)
+				kept := strings.TrimSuffix(b.String(), "$")
+				b.Reset()
+				b.WriteString(kept)
+			}
+			b.WriteString(literal.Replace(text))
+			i = end
+		case (c == '$' && i+1 < len(raw) && (raw[i+1] == '(' || raw[i+1] == '{')):
+			end := closingBracket(raw, i+1)
+			if end < 0 {
+				return nil, false
+			}
+			b.WriteString(raw[i : end+1])
+			i = end
+		default:
+			b.WriteByte(c)
+		}
+	}
+	doc, err := syntax.NewParser(syntax.Variant(syntax.LangZsh)).Document(strings.NewReader(b.String()))
+	return doc, err == nil
+}
+
+// qualifierCodes reads a list of glob qualifiers up to the first text that is
+// not one, and returns the code it runs.
+func qualifierCodes(text string) []string {
+	var codes []string
+	i := 0
+	if strings.HasPrefix(text, "#q") {
+		i = 2
+	}
+	// delimited reads a string between delimiters, as in e:code: or e[code].
+	delimited := func() (string, bool) {
+		if i >= len(text) {
+			return "", false
+		}
+		shut := text[i : i+1]
+		if at := strings.IndexByte("([{<", text[i]); at >= 0 {
+			shut = ")]}>"[at : at+1]
+		}
+		rest := text[i+1:]
+		end := strings.LastIndex(rest, shut)
+		if first := strings.Index(rest, shut); first >= 0 && first < end {
+			// The code ends at the first delimiter. Read to the last one too:
+			// it can stand in quotes that are gone by now.
+			codes = append(codes, rest[:end])
+			end = first
+		}
+		if end < 0 {
+			return rest, false
+		}
+		i += end + 2
+		return rest[:end], true
+	}
+	skip := func(chars string) {
+		for i < len(text) && strings.IndexByte(chars, text[i]) >= 0 {
+			i++
+		}
+	}
+	command := func() bool {
+		if text[i] == 'e' {
+			i++
+			code, more := delimited()
+			codes = append(codes, code)
+			return more
+		}
+		i++
+		from := i
+		for i < len(text) && (text[i] == '_' || text[i] == '-' || text[i] == '.' || asciiLetter(text[i]) || text[i] >= '0' && text[i] <= '9' || text[i] >= 0x80) {
+			i++
+		}
+		codes = append(codes, text[from:i])
+		return i > from
+	}
+	for i < len(text) {
+		c := text[i]
+		switch {
+		case c == 'e' || c == '+':
+			if !command() {
+				return codes
+			}
+		case c == 'o' || c == 'O':
+			i++
+			if i < len(text) && (text[i] == 'e' || text[i] == '+') {
+				if !command() {
+					return codes
+				}
+			} else {
+				i++
+			}
+		case c == 'P' || c == 'f' && i+1 < len(text) && strings.IndexByte("0123456789=+-", text[i+1]) < 0:
+			i++
+			codesBefore := len(codes)
+			_, more := delimited()
+			codes = codes[:codesBefore]
+			if !more {
+				return codes
+			}
+		case (c == 'u' || c == 'g') && i+1 < len(text) && (text[i+1] < '0' || text[i+1] > '9'):
+			i++
+			codesBefore := len(codes)
+			_, more := delimited()
+			codes = codes[:codesBefore]
+			if !more {
+				return codes
+			}
+		case strings.IndexByte("dlugamcLYf", c) >= 0:
+			i++
+			skip("MwhmskKpPgGtT=+-0123456789")
+		case c == '[':
+			end := strings.IndexByte(text[i:], ']')
+			if end < 0 {
+				return codes
+			}
+			i += end + 1
+		case strings.IndexByte("/F.@=p*%bcrwxAIERWXsStUGNDMTn^-,", c) >= 0:
+			i++
+		default: // Modifiers, or not a list of qualifiers.
+			return codes
+		}
+	}
+	return codes
+}
+
+// globValue checks the values of a variable that zsh reads as a pattern, as in
+// ${~x}.
+func (w *walker) globValue(p syntax.WordPart) *finding {
+	x, ok := p.(*syntax.ParamExp)
+	if w.forms == nil || w.dialect != zsh || !ok || x.GlobSubst != syntax.OptOn && !w.forms.globValues {
+		return nil
+	}
+	plain := *x
+	plain.GlobSubst = syntax.OptUnset
+	for _, text := range w.wordCode(&syntax.Word{Parts: []syntax.WordPart{&plain}}).texts {
+		// Any group can be the one that ends the pattern.
+		for i, c := range text {
+			if c != '(' {
+				continue
+			}
+			if f := w.runQualifiers(strings.TrimSuffix(text[i+1:], ")"), x); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
+}
