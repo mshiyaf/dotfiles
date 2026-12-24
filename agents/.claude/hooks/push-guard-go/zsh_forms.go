@@ -415,8 +415,8 @@ func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 				at = append(at, i)
 			}
 		case *syntax.CallExpr:
-			if len(x.Args) > 1 && x.Args[0].Lit() == "nocorrect" {
-				i := int(x.Args[0].Pos().Offset())
+			for j := 0; j+1 < len(x.Args) && x.Args[j].Lit() == "nocorrect"; j++ {
+				i := int(x.Args[j].Pos().Offset())
 				if i+len("nocorrect") <= len(src) && src[i:i+len("nocorrect")] == "nocorrect" {
 					at = append(at, i)
 					blank[i] = len("nocorrect")

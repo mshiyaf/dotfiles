@@ -257,6 +257,7 @@ func TestZshFuzzShapes(t *testing.T) {
 		`a=x; read -A a <<< 'git push'; $a`,
 		`nocorrect g=git; $g push`,
 		`nocorrect g=git h=x; $g push`,
+		`nocorrect nocorrect g=git; $g push`,
 	}, []string{
 		`nocorrect g=git; $g status`,
 		`nocorrect ls`,
