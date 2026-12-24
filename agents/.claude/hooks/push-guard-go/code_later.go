@@ -643,10 +643,31 @@ func (w *walker) configParameters(raw string, ctx gitContext) *finding {
 	return nil
 }
 
+// Options of git config that only choose where to look or how to show it, and
+// the operations that write no value.
+var configScopes = set("--global", "--local", "--system", "--worktree", "-z", "--null", "--name-only", "--show-origin",
+	"--show-scope", "--includes")
+var configReadOptions = set("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool",
+	"-l", "--list", "--unset", "--unset-all", "--remove-section", "--rename-section")
+var configReadCommands = set("get", "list", "unset", "remove-section", "rename-section")
+
+// readsConfig reports a git config command that writes no value. Before the
+// operation only options without a value of their own may come, because --get
+// can also be the value of an option.
+func readsConfig(args []value) bool {
+	for _, a := range args {
+		if !a.known || !configScopes[a.text] {
+			// Git refuses a second operation after this one.
+			return a.known && (configReadCommands[a.text] || configReadOptions[a.text])
+		}
+	}
+	return false
+}
+
 // writtenSettings checks the settings a Git subcommand writes: git config KEY
 // VALUE, also for aliases, and the -c option of clone and others.
 func (w *walker) writtenSettings(sub string, args []value, ctx gitContext) *finding {
-	if !w.inference || sub != "config" && sub != "clone" && sub != "submodule" {
+	if !w.inference || sub != "config" && sub != "clone" && sub != "submodule" || sub == "config" && readsConfig(args) {
 		return nil
 	}
 	for i, a := range args[:max(len(args)-1, 0)] {
