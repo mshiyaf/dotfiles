@@ -16,6 +16,19 @@ func (w *walker) call(args []value, redirs []*syntax.Redirect) *finding {
 }
 
 func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	f := w.nextWord(args, redirs, ctx, depth)
+	if f != nil || !w.inference || len(args) < 2 || args[0].known {
+		return f
+	}
+	if f := w.unknownInFolder(args[0], args[1:], ctx); f != nil {
+		return f
+	}
+	return w.laterWords(args[1:], redirs, ctx, depth)
+}
+
+// nextWord reads the command at the first word that is known, trying each
+// unknown word before it as the program too.
+func (w *walker) nextWord(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
 	if len(args) == 0 {
 		return nil
 	}
@@ -229,6 +242,14 @@ func (w *walker) lookupWrapper(prog string) (wrapper, bool) {
 	if w.inference && prog == "sshpass" {
 		return wrapper{short: "fdpP"}, true
 	}
+	if w.inference {
+		switch prog {
+		case "unbuffer":
+			return wrapper{}, true
+		case "caffeinate":
+			return wrapper{short: "tw"}, true
+		}
+	}
 	wr, ok := wrappers[prog]
 	return wr, ok
 }
@@ -329,6 +350,8 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.trap(args, ctx)
 		case "ssh", "autossh":
 			return w.ssh(prog, args, ctx)
+		case "hc":
+			return w.herdr(args, redirs, ctx, depth)
 		case "export", "declare", "typeset", "local", "readonly":
 			for _, a := range args {
 				w.exportsFunction(a)

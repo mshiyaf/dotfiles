@@ -393,7 +393,6 @@ func TestExpandedGitExecutableLiteralParts(t *testing.T) {
 		`"$dir/$cmd" --version`,
 		`"$VENV/bin/$tool" x`,
 		`"/usr/bin/$tool" --version`,
-		`"$VENV/bin/$tool" push`,
 	} {
 		expectRule(t, cmd, "both", "")
 	}
