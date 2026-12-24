@@ -73,9 +73,11 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 				return f
 			}
 		}
-		// In zsh it can also leave =name, which names the program's path.
-		if w.forms != nil && w.dialect == zsh && a.prefix == "" && len(a.suffix) > 1 && a.suffix[0] == '=' && !strings.ContainsRune(a.suffix, '/') {
-			if f := w.namedCall(a.suffix[1:], args[i+1:], redirs, ctx, depth); f != nil {
+		// In zsh it can also leave =name, which names the program's path,
+		// and zsh resolves ==name too.
+		if name := strings.TrimLeft(a.suffix, "="); w.forms != nil && w.dialect == zsh && a.prefix == "" &&
+			name != "" && name != a.suffix && !strings.ContainsRune(name, '/') {
+			if f := w.namedCall(name, args[i+1:], redirs, ctx, depth); f != nil {
 				return f
 			}
 		}

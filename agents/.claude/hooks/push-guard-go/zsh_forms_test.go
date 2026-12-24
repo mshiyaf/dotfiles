@@ -286,3 +286,11 @@ func TestScriptUserShell(t *testing.T) {
 		`script -qc 'ls *(.)' /dev/null`,
 	})
 }
+
+// zsh resolves ==name like =name.
+func TestDoubleEquals(t *testing.T) {
+	expectZshCases(t, []string{
+		`$()==git push`,
+		"setopt promptsubst; print -P '$($(echo \\<<true)=\\\n=git push)'",
+	}, nil)
+}
