@@ -1,19 +1,31 @@
-"""Check that `push-guard.sh deny --dialect zsh` (no --client) decides as main's.
+"""Check what `push-guard.sh deny --dialect zsh` (no --client) stops denying.
 
 The differential check compares the Go reading in process. This runs main's and
 the branch's whole wrapper, each with its own push-guard.py and freshly built
-binary, over the same Go and Bun fixtures and the private corpus. Any decision
-or output difference, either way, fails. Only counts are printed.
+binary, over the same Go and Bun fixtures and the private corpus.
 
-Usage: python3 tests/push_guard_wrapper_parity.py SNAPSHOT
+Since Phase 6 the branch decides with its Go binary alone, where main may still
+run push-guard.py too. The check fails when
+
+- the branch's wrapper and its binary decide differently, or
+- a denial of main that the branch drops did not come from push-guard.py: main's
+  reason names a rule of the Go reading, other than a rule in RELAXED.
+
+What it cannot tell is whether a dropped denial was a push: --losses FILE writes
+those commands (private, mode 0600), for tests/push_guard_oracle.py. Only counts
+are printed: dropped denials by the kind of main's reason, and new ones.
+
+Usage: python3 tests/push_guard_wrapper_parity.py [--losses FILE] SNAPSHOT
 """
 
 import argparse
 import base64
+from collections import Counter
 from concurrent.futures import ThreadPoolExecutor
 import json
 import os
 from pathlib import Path
+import re
 import subprocess
 import sys
 import tempfile
@@ -22,6 +34,10 @@ sys.dont_write_bytecode = True
 import push_guard_differential as differential  # noqa: E402
 
 HOOKS = Path("agents/.claude/hooks")
+GO_RULE = re.compile(r"push guard \(go reading, ([a-z-]+)\)")
+# Go rules that Phase 6 relaxed on purpose: git -C $VAR in the agent's zsh, and
+# brace expansions of up to 4096 words.
+RELAXED = {"git-option-fields", "word-limit"}
 
 
 def install(revision, destination, env):
@@ -36,14 +52,25 @@ def install(revision, destination, env):
     return hooks / "push-guard.sh"
 
 
+def kind(output):
+    """What denied, from the reason: a Go rule, or a push or error finding."""
+    reason = json.loads(output)["hookSpecificOutput"]["permissionDecisionReason"]
+    if match := GO_RULE.match(reason):
+        return match[1]
+    if match := re.search(r"could not check this command \((\w+)", reason):
+        return "error " + match[1]
+    return "push"
+
+
 def run(wrapper, case, scratch, cwd):
     env = dict(case.get("env") or {})
-    # The shadow log must never reach the real home.
+    # The shadow log of main's hook must never reach the real home.
     if not env.get("HOME", "").startswith(str(scratch)):
         env["HOME"] = str(scratch / "home")
     env.setdefault("PATH", "/usr/bin:/bin")
+    shell = ["/usr/bin/bash"] if wrapper.suffix == ".sh" else []
     result = subprocess.run(
-        ["/usr/bin/bash", wrapper, "deny", "--dialect", "zsh"],
+        [*shell, wrapper, "deny", "--dialect", "zsh"],
         input=base64.b64decode(case["payload"]), env=env, cwd=cwd, capture_output=True, timeout=60,
     )
     if result.returncode or (result.stdout and b'"deny"' not in result.stdout):
@@ -52,38 +79,54 @@ def run(wrapper, case, scratch, cwd):
 
 
 def compare(source, cases, wrappers, scratch, cwd):
+    """Return (failures, commands whose denial the branch drops)."""
     if not cases:
         raise ValueError(f"no {source} fixtures recorded")
     cases = [json.loads(line) for line in cases]
+    # The branch's binary on its own, beside both wrappers.
+    programs = [*wrappers, wrappers[1].parent / "push-guard-go/bin/push-guard"]
 
-    def both(case):
-        return [run(wrapper, case, scratch, cwd) for wrapper in wrappers]
+    def decide(case):
+        return [run(program, case, scratch, cwd) for program in programs]
 
     with ThreadPoolExecutor(max_workers=os.cpu_count()) as pool:
-        results = list(pool.map(both, cases))
+        results = list(pool.map(decide, cases))
     # A time budget can run out under load: run those and any difference again alone.
     retried = 0
-    for i, (old, new) in enumerate(results):
-        if old != new or b"timed out" in old:
-            results[i] = both(cases[i])
+    for i, (old, new, binary) in enumerate(results):
+        if old != new or new != binary or b"timed out" in old:
+            results[i] = decide(cases[i])
             retried += 1
-    summary = {
+    dropped = [i for i, (old, new, _) in enumerate(results) if old and not new]
+    kinds = Counter(kind(results[i][0]) for i in dropped)
+    # main prints a push finding with one text for both guards, so push alone does
+    # not name one; the differential check compares the Go readings themselves.
+    unexplained = sum(n for name, n in kinds.items() if name != "push" and not name.startswith("error ") and name not in RELAXED)
+    unlike = sum(new != binary for _, new, binary in results)
+    print(json.dumps({
         "source": source,
         "cases": len(cases),
-        "main_denies": sum(bool(old) for old, _ in results),
-        "main_denies_branch_allows": sum(bool(old) and not new for old, new in results),
-        "main_allows_branch_denies": sum(bool(new) and not old for old, new in results),
-        "output_differs": sum(old != new for old, new in results),
+        "main_denies": sum(bool(old) for old, _, _ in results),
+        "main_denies_branch_allows": len(dropped),
+        "dropped_by_kind": dict(kinds.most_common()),
+        "main_allows_branch_denies": sum(bool(new) and not old for old, new, _ in results),
+        "wrapper_differs_from_binary": unlike,
         "retried": retried,
-    }
-    print(json.dumps(summary), flush=True)
-    return summary["output_differs"]
+    }), flush=True)
+    losses = []
+    for i in dropped:
+        tool_input = json.loads(base64.b64decode(cases[i]["payload"])).get("tool_input")
+        command = tool_input.get("command") if isinstance(tool_input, dict) else tool_input
+        losses.append({"source": source, "kind": kind(results[i][0]), "command": command})
+    return unexplained + unlike, losses
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("snapshot", type=Path, help="private NUL-separated UTF-8 Phase 0 snapshot")
+    parser.add_argument("--losses", type=Path, help="new private file for the commands whose denial the branch drops")
     args = parser.parse_args()
+    losses = []
     try:
         differential.require_clean_tree()
         main_commit, branch_commit = differential.commit("main"), differential.commit("HEAD")
@@ -98,18 +141,22 @@ def main():
             ]
             (scratch / "home").mkdir()
             fixture_cwd, fixture_env = differential.make_alias_fixture(scratch)
-            differences = sum(
-                compare(source, cases, wrappers, scratch, fixture_cwd)
-                for source, cases in differential.collect_fixtures(scratch, env, fixture_cwd, fixture_env)
-            )
-            corpus = list(differential.corpus_cases(args.snapshot, fixture_cwd, fixture_env))
-            differences += compare("corpus", corpus, wrappers, scratch, fixture_cwd)
+            sources = list(differential.collect_fixtures(scratch, env, fixture_cwd, fixture_env))
+            sources.append(("corpus", list(differential.corpus_cases(args.snapshot, fixture_cwd, fixture_env))))
+            failures = 0
+            for source, cases in sources:
+                failed, dropped = compare(source, cases, wrappers, scratch, fixture_cwd)
+                failures += failed
+                losses += dropped
             differential.require_clean_tree()
     except (OSError, UnicodeError, subprocess.SubprocessError):
         parser.exit(1, "could not build, collect fixtures, read the snapshot, or run a wrapper\n")
     except ValueError as error:
         parser.exit(1, f"{error}\n")
-    return int(bool(differences))
+    if args.losses:
+        with open(os.open(args.losses, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600), "w", encoding="utf-8") as out:
+            json.dump(losses, out)
+    return int(bool(failures))
 
 
 if __name__ == "__main__":
