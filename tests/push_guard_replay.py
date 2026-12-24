@@ -34,7 +34,7 @@ def load_python_guard():
 
 def build_go_guard(binary):
     subprocess.run(
-        ["go", "build", "-trimpath", "-tags", "pushguard_goonly", "-o", str(binary), "."],
+        ["go", "build", "-trimpath", "-o", str(binary), "."],
         cwd=GO_DIR,
         env={**os.environ, "CGO_ENABLED": "0", "GOFLAGS": "-mod=vendor", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
         check=True,
@@ -45,7 +45,7 @@ def go_rule(binary, dialect, command):
     # Omit cwd to keep local Git aliases out of a snapshot without workdirs.
     payload = {"tool_name": "Bash", "tool_input": {"command": command}}
     run = subprocess.run(
-        [str(binary), "deny", "--go-only", "--dialect", dialect],
+        [str(binary), "deny", "--dialect", dialect],
         input=json.dumps(payload).encode(),
         capture_output=True,
         env={"LC_ALL": "C"},

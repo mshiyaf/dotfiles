@@ -6,16 +6,16 @@
 # (defaults: ask, both, no client)
 #
 # When the Go binary has been built (`make push-guard`), this script execs it
-# with --helper=<push-guard.py beside this script, as invoked>, then its own
-# arguments, and untouched stdin; the binary runs that push-guard.py as a child
-# (denying with "helper missing" when it is not there), adds its own reading (a
-# real shell parser) and denies if either denies or fails, within a 3 s budget.
-# See push-guard-go/hook.go and docs/push-guard-parser.md. The binary is found
-# beside this script's real path (readlink -f), so the stowed symlink in
-# ~/.claude/hooks finds it in the repo checkout.
+# with its own arguments and untouched stdin; the binary parses the command with
+# a real shell parser and decides alone, within a 3 s budget. See
+# push-guard-go/hook.go and docs/push-guard-parser.md. The binary is found beside
+# this script's real path (readlink -f), so the stowed symlink in ~/.claude/hooks
+# finds it in the repo checkout. It is also passed --helper=<push-guard.py beside
+# this script, as invoked>, which it ignores: only a binary built before it
+# stopped running the Python guard needs that.
 #
-# Only a binary that does not exist falls back to the Python guard alone, which
-# runs exactly as before the Go reading: push-guard.py (shlex tokenizer, see its
+# Only a binary that does not exist falls back to the Python guard alone,
+# push-guard.py (shlex tokenizer, see its
 # header), failing closed if python3 is missing or the helper crashes. A binary
 # that is there but cannot run (not an executable ELF file, or its exec fails),
 # or a path that cannot be looked up (any error but ENOENT), denies. Without
@@ -24,13 +24,13 @@
 # up), which denies.
 # The first argument must be exactly ask or deny (none means ask), the others
 # only --dialect bash|zsh|both and --client commandcode; anything else denies,
-# with or without the binary. --client commandcode (Command Code's hook) makes both
-# readings also check that agent's `args` and key aliases, and an allow is then
-# one JSON line instead of no output.
+# with or without the binary. --client commandcode (Command Code's hook) makes either
+# guard also check that agent's `args` and key aliases, and an allow is then one
+# JSON line instead of no output.
 # Known limit: the path lookups here run before the binary's time budget, so a
 # hung filesystem (a stalled automount) can stall the hook until the agent's own
-# timeout (Pi: 5 s), as the old wrapper's python3 lookup could.
-# Trust: the guard trusts its own folder, as push-guard.py always has. The ELF
+# timeout (Pi: 5 s), as the fallback's python3 lookup could.
+# Trust: the guard trusts its own folder. The ELF
 # check and the exec open the binary separately, and any ELF file there (even
 # /usr/bin/true, which allows everything) is run; anything that can write there
 # can already edit push-guard.py or the hook settings.
@@ -136,8 +136,7 @@ run_go() {
 }
 
 # readlink comes from the system's default PATH. Without it (or if it fails) the
-# hook runs as the old wrapper did, with the Python guard beside the invoked
-# script, unless a Go binary is there: then it is known to exist but cannot be
+# hook runs the Python guard beside the invoked script, unless a Go binary is there: then it is known to exist but cannot be
 # reached through the real path, and that denies. Only the binary's path decides,
 # so a fresh checkout (Go source, nothing built) runs Python alone.
 args=("$@")
@@ -147,7 +146,7 @@ else
 	absent "${BASH_SOURCE[0]%/*}/push-guard-go/bin/push-guard" || fail "could not find the hook's real path"
 fi
 
-# The Python guard alone, as before the Go reading.
+# No binary: the Python guard alone.
 [ -f "$helper" ] || fail "helper missing"
 # Prefer the system Python: a python3 found on PATH may be a version-manager shim
 # (mise), which costs about 35 ms per call.

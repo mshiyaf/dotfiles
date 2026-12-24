@@ -2,9 +2,9 @@
 
 Opt-in, not part of `bun test`. It generates commands from atoms taken from
 the push guard test and review cases, combined at random from a seed, and
-checks each one with the Python guard (in process) and the Go reading alone
-(a `pushguard_goonly` build of the current worktree, run with an empty Git
-configuration in an empty directory):
+checks each one with the Python guard (in process) and the Go binary (built
+from the current worktree, run with an empty Git configuration in an empty
+directory):
 
 - Every command where Python denies and Go allows runs through the bwrap
   execution oracle (tests/push_guard_oracle.py). A hit is a gate failure, and
@@ -405,7 +405,7 @@ def load_python_guard():
 
 def build_go_guard(binary):
     subprocess.run(
-        ["go", "build", "-trimpath", "-tags", "pushguard_goonly", "-o", str(binary), "."],
+        ["go", "build", "-trimpath", "-o", str(binary), "."],
         cwd=GO_DIR,
         env={**os.environ, "CGO_ENABLED": "0", "GOFLAGS": "-mod=vendor", "GOPROXY": "off", "GOTOOLCHAIN": "local"},
         check=True,
@@ -430,7 +430,7 @@ def go_rule(command):
     binary, dialect, workdir, home = _go
     payload = {"tool_name": "Bash", "cwd": workdir, "tool_input": {"command": command}}
     run = subprocess.run(
-        [binary, "deny", "--go-only", "--dialect", dialect],
+        [binary, "deny", "--dialect", dialect],
         input=json.dumps(payload).encode(),
         capture_output=True,
         env=go_env(home),

@@ -5,7 +5,6 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
-	"syscall"
 	"testing"
 	"time"
 
@@ -569,242 +568,43 @@ func TestPayload(t *testing.T) {
 	}
 }
 
-func TestShadowLog(t *testing.T) {
-	p := filepath.Join(testHome(t), ".local", "state", "push-guard", "disagree.jsonl")
-	shadowLog("ls", "allow", nil)
-	shadowLog("git push", "push", &finding{Rule: "push"})
-	if _, err := os.Stat(p); !os.IsNotExist(err) {
-		t.Fatal("logged an agreement")
-	}
-	shadowLog("echo a # don't", "error", nil)
-	shadowLog("git @(push)", "allow", &finding{Rule: "git-unknown-subcommand", Detail: "x"})
-	data, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	lines := strings.Split(strings.TrimSpace(string(data)), "\n")
-	if len(lines) != 2 {
-		t.Fatalf("want 2 lines, got %q", data)
-	}
-	var e map[string]string
-	if err := json.Unmarshal([]byte(lines[1]), &e); err != nil {
-		t.Fatal(err)
-	}
-	want := map[string]string{"command": "git @(push)", "python": "allow", "go": "deny", "denied_by": "go", "rule": "git-unknown-subcommand"}
-	if len(e) != len(want) {
-		t.Errorf("unexpected fields: %v", e)
-	}
-	for k, v := range want {
-		if e[k] != v {
-			t.Errorf("%s = %q, want %q", k, e[k], v)
-		}
-	}
-	// A Python-only denial names the reading and its verdict.
-	if err := json.Unmarshal([]byte(lines[0]), &e); err != nil {
-		t.Fatal(err)
-	}
-	if e["denied_by"] != "python" || e["rule"] != "python-error" {
-		t.Errorf("python-only denial logged as %v", e)
-	}
-	if st, _ := os.Stat(p); st.Mode().Perm() != 0o600 {
-		t.Errorf("log mode %v", st.Mode().Perm())
-	}
-	// Rotation at 1 MB keeps one previous file.
-	if err := os.WriteFile(p, []byte(strings.Repeat("x", shadowMax-10)+"\n"), 0o600); err != nil {
-		t.Fatal(err)
-	}
-	shadowLog("ls", "error", nil)
-	if st, err := os.Stat(p + ".1"); err != nil || st.Size() != shadowMax-9 {
-		t.Fatalf("no rotation: %v", err)
-	}
-	if data, _ := os.ReadFile(p); !strings.HasPrefix(string(data), `{"command":"ls"`) {
-		t.Errorf("new log after rotation: %q", data)
-	}
-}
-
-func TestShadowLogCapsRecords(t *testing.T) {
-	p := filepath.Join(testHome(t), ".local", "state", "push-guard", "disagree.jsonl")
-	shadowLog(strings.Repeat("é", shadowMax), "error", nil)
-	data, err := os.ReadFile(p)
-	if err != nil {
-		t.Fatal(err)
-	}
-	if len(data) > shadowRecordMax+256 {
-		t.Errorf("record of %d bytes, cap %d", len(data), shadowRecordMax)
-	}
-	var e map[string]any
-	if err := json.Unmarshal(data, &e); err != nil {
-		t.Fatalf("capped record is not JSON: %v", err)
-	}
-	if c, _ := e["command"].(string); !strings.HasPrefix(c, "éé") || strings.ContainsRune(c, '\uFFFD') {
-		t.Errorf("command cut badly: %q...", truncate(c, 20))
-	}
-	if e["truncated"] != true {
-		t.Errorf("truncated not marked: %v", e["truncated"])
-	}
-}
-
-// The log never follows a symlink, never blocks on a FIFO and writes only to a
-// regular file in a real directory.
-func TestShadowLogRefusesNonRegularTargets(t *testing.T) {
-	// dir is $HOME/.local/state for each case.
-	stateDir := func() string {
-		dir := filepath.Join(testHome(t), ".local", "state")
-		if err := os.MkdirAll(dir, 0o700); err != nil {
-			t.Fatal(err)
-		}
-		return dir
-	}
-	disagree := func(string) {
-		done := make(chan struct{})
-		go func() { shadowLog("git @(push)", "allow", &finding{Rule: "x"}); close(done) }()
-		select {
-		case <-done:
-		case <-time.After(2 * time.Second):
-			t.Fatal("shadowLog blocked")
-		}
-	}
-
-	// A symlink at the log path.
-	dir := stateDir()
-	outside := filepath.Join(t.TempDir(), "outside")
-	if err := os.WriteFile(outside, nil, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	os.MkdirAll(filepath.Join(dir, "push-guard"), 0o700)
-	if err := os.Symlink(outside, filepath.Join(dir, "push-guard", "disagree.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	disagree(dir)
-	if data, _ := os.ReadFile(outside); len(data) != 0 {
-		t.Errorf("followed a symlinked log: %q", data)
-	}
-
-	// A symlinked state directory.
-	dir = stateDir()
-	target := t.TempDir()
-	if err := os.Symlink(target, filepath.Join(dir, "push-guard")); err != nil {
-		t.Fatal(err)
-	}
-	disagree(dir)
-	if entries, _ := os.ReadDir(target); len(entries) != 0 {
-		t.Errorf("followed a symlinked log directory: %v", entries)
-	}
-
-	// A FIFO at the log path, with and without a reader.
-	dir = stateDir()
-	os.MkdirAll(filepath.Join(dir, "push-guard"), 0o700)
-	fifo := filepath.Join(dir, "push-guard", "disagree.jsonl")
-	if err := syscall.Mkfifo(fifo, 0o600); err != nil {
-		t.Fatal(err)
-	}
-	disagree(dir)
-	r, err := os.OpenFile(fifo, os.O_RDONLY|syscall.O_NONBLOCK, 0)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer r.Close()
-	disagree(dir)
-	buf := make([]byte, 64)
-	if n, _ := r.Read(buf); n != 0 {
-		t.Errorf("wrote to a FIFO: %q", buf[:n])
-	}
-}
-
-// Every directory between $HOME and the log is opened without following
-// symlinks (Q5): a symlinked ~/.local/state or ~/.local is refused, and nothing
-// lands where it points. XDG_STATE_HOME is ignored (R5): naming the symlinked
-// ~/.local/state there must not make it trusted.
-func TestShadowLogRefusesSymlinkedAncestors(t *testing.T) {
-	for _, link := range []string{".local", ".local/state"} {
-		for _, xdg := range []string{"", "home", "target"} {
-			home := testHome(t)
-			target := t.TempDir()
-			os.MkdirAll(filepath.Join(home, filepath.Dir(link)), 0o700)
-			if err := os.Symlink(target, filepath.Join(home, link)); err != nil {
-				t.Fatal(err)
-			}
-			switch xdg {
-			case "home":
-				t.Setenv("XDG_STATE_HOME", filepath.Join(home, ".local", "state"))
-			case "target":
-				t.Setenv("XDG_STATE_HOME", target)
-			}
-			shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-			filepath.WalkDir(target, func(p string, d os.DirEntry, err error) error {
-				if p != target {
-					t.Errorf("%s symlinked, XDG_STATE_HOME %q: wrote %s", link, xdg, p)
-				}
-				return nil
-			})
-		}
-	}
-
-	// The default location works with real directories, created 0700, whatever
-	// XDG_STATE_HOME says.
-	home := testHome(t)
-	other := t.TempDir()
-	t.Setenv("XDG_STATE_HOME", other)
-	shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-	if _, err := os.Stat(filepath.Join(home, ".local", "state", "push-guard", "disagree.jsonl")); err != nil {
-		t.Fatal(err)
-	}
-	if st, _ := os.Stat(filepath.Join(home, ".local", "state", "push-guard")); st.Mode().Perm() != 0o700 {
-		t.Errorf("state dir mode %v", st.Mode().Perm())
-	}
-	if entries, _ := os.ReadDir(other); len(entries) != 0 {
-		t.Errorf("used XDG_STATE_HOME: %v", entries)
-	}
-
-	// A missing or relative $HOME logs nothing.
-	for _, h := range []string{filepath.Join(t.TempDir(), "gone"), "rel"} {
-		t.Setenv("HOME", h)
-		shadowLog("git @(push)", "allow", &finding{Rule: "x"})
-		if _, err := os.Stat(h); !os.IsNotExist(err) {
-			os.RemoveAll("rel")
-			t.Errorf("HOME %q was created", h)
-		}
-	}
-}
-
-// testHome points $HOME at a new temp dir, with XDG_STATE_HOME unset.
-func testHome(t *testing.T) string {
-	home := t.TempDir()
-	t.Setenv("HOME", home)
-	t.Setenv("XDG_STATE_HOME", "")
-	return home
-}
-
 func TestParseArgs(t *testing.T) {
-	const h = "--helper=/hooks/push-guard.py "
 	ok := map[string]options{
-		h:                        {helper: "/hooks/push-guard.py", mode: "ask", dialect: "both"},
-		h + "ask":                {helper: "/hooks/push-guard.py", mode: "ask", dialect: "both"},
-		h + "deny --dialect zsh": {helper: "/hooks/push-guard.py", mode: "deny", dialect: "zsh"},
-		h + "ask --dialect=bash": {helper: "/hooks/push-guard.py", mode: "ask", dialect: "bash"},
+		"":                   {mode: "ask", dialect: "both"},
+		"ask":                {mode: "ask", dialect: "both"},
+		"deny --dialect zsh": {mode: "deny", dialect: "zsh"},
+		"ask --dialect=bash": {mode: "ask", dialect: "bash"},
 	}
+	// push-guard.sh passes --helper=PATH first; it is ignored.
 	for in, want := range ok {
-		if got := parseArgs(strings.Fields(in)); got != want {
-			t.Errorf("%q: got %+v, want %+v", in, got, want)
+		for _, helper := range []string{"", "--helper=/hooks/push-guard.py ", "--helper= "} {
+			if got := parseArgs(strings.Fields(helper + in)); got != want {
+				t.Errorf("%q: got %+v, want %+v", helper+in, got, want)
+			}
 		}
 	}
 	// The mode comes only from the first hook argument; anything unknown denies
-	// (Q7). --go-only exists only in the test build (-tags pushguard_goonly, R4).
-	// The helper comes only from push-guard.sh's leading --helper= (R6).
+	// (Q7). --helper is accepted only in front.
 	for _, args := range [][]string{{""}, {"maybe"}, {"--dialect", "zsh"}, {"deny", "--dialect", "zsh", "ask"},
 		{"ask", "--bogus"}, {"ask", "--dialect"}, {"deny", "--go-only"}, {"deny", "--dialect", "zsh", "--go-only"},
-		{"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}, {"--helper="}, {"ask", "--helper=/x"}} {
+		{"ask", "--dialect", "fish"}, {"ask", "--dialect=", "zsh"}, {"ask", "--helper=/x"}} {
 		for _, args := range [][]string{args, append([]string{"--helper=/h"}, args...)} {
 			if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
 				t.Errorf("%q: got %+v, want a denial", args, got)
 			}
 		}
 	}
-	// Without --helper even valid hook arguments deny.
-	for _, args := range [][]string{{}, {"ask"}, {"deny", "--dialect", "zsh"}} {
-		if got := parseArgs(args); got.bad == "" || got.mode != "deny" {
-			t.Errorf("%q: got %+v, want a denial", args, got)
-		}
+}
+
+// A push has exactly the reason of push-guard.py, which Amp's plugin matches.
+func TestFindingReason(t *testing.T) {
+	long := "git push " + strings.Repeat("é", 200)
+	want := "push guard: this command publishes commits to a remote: git push " + strings.Repeat("é", 91)
+	if got := findingReason(long, pushFound("git push")); got != want {
+		t.Errorf("got %q, want %q", got, want)
+	}
+	if got := findingReason("x", &finding{Rule: "depth", Detail: "d"}); got != "push guard (go reading, depth): d" {
+		t.Errorf("got %q", got)
 	}
 }
 
@@ -826,42 +626,6 @@ func mustReadings(t *testing.T, dialect string) []reading {
 		t.Fatal(err)
 	}
 	return r
-}
-
-func TestParsePythonOutput(t *testing.T) {
-	line := `{"hookSpecificOutput": {"hookEventName": "PreToolUse", "permissionDecision": "deny", "permissionDecisionReason": "push guard: x é"}}`
-	if v, out, ok := parsePythonOutput(nil, "deny"); !ok || v != "allow" || out != "" {
-		t.Errorf("empty: %v %q %v", v, out, ok)
-	}
-	v, out, ok := parsePythonOutput([]byte(line+"\n"), "deny")
-	if !ok || v != "push" || out != hookJSON("deny", "push guard: x é") {
-		t.Errorf("decision: %v %q %v", v, out, ok)
-	}
-	if v, _, _ := parsePythonOutput([]byte(strings.Replace(line, "x", "could not check", 1)+"\n"), "deny"); v != "error" {
-		t.Errorf("python's own failure is %q", v)
-	}
-	for name, bad := range map[string]string{
-		"no newline":     line,
-		"blank line":     line + "\n\n",
-		"two lines":      line + "\n" + line + "\n",
-		"allow word":     "allow\n",
-		"only newline":   "\n",
-		"NUL in line":    strings.Replace(line, "x", "x\x00", 1) + "\n",
-		"NUL around":     "al\x00low\n",
-		"bad UTF-8":      strings.Replace(line, "x", "x\xff", 1) + "\n",
-		"weaker":         strings.Replace(line, `"deny"`, `"ask"`, 1) + "\n",
-		"extra field":    strings.Replace(line, `}}`, `, "x": 1}}`, 1) + "\n",
-		"extra top":      strings.Replace(line, `}}`, `}, "x": 1}`, 1) + "\n",
-		"empty object":   `{"hookSpecificOutput": {}}` + "\n",
-		"other event":    strings.Replace(line, "PreToolUse", "PostToolUse", 1) + "\n",
-		"number reason":  strings.Replace(line, `"push guard: x é"`, `1`, 1) + "\n",
-		"trailing space": line + " \n",
-		"raw control":    strings.Replace(line, "x", "x\x01", 1) + "\n",
-	} {
-		if _, _, ok := parsePythonOutput([]byte(bad), "deny"); ok {
-			t.Errorf("%s: accepted %q", name, bad)
-		}
-	}
 }
 
 // taskset -p (pid mode) changes an existing process's affinity and runs no

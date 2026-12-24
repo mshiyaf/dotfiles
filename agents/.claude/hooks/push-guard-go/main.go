@@ -1,15 +1,14 @@
 // Command push-guard is the push guard hook: push-guard.sh execs it, when it
-// has been built, with the hook's arguments and stdin. It runs the Python guard
-// (push-guard.py) as a child and its own reading, which parses the command with
-// mvdan.cc/sh and walks the syntax tree for any `git push`, and denies if either
-// denies or fails. It prints nothing to allow, or one PreToolUse hook decision.
+// has been built, with the hook's arguments and stdin. It parses the command
+// with mvdan.cc/sh and walks the syntax tree for any `git push`. It prints
+// nothing to allow (one allow line with --client), or one PreToolUse hook
+// decision.
 //
-// Usage: push-guard --helper=PATH [ask|deny] [--dialect bash|zsh|both]
-// PATH is the push-guard.py beside the invoked push-guard.sh, which passes it.
-// The test build (-tags pushguard_goonly) also takes --go-only.
+// Usage: push-guard [--helper=PATH] [ask|deny] [--dialect bash|zsh|both] [--client commandcode]
+// --helper is accepted and ignored (see parseArgs).
 //
-// See hook.go for the process handling and time budget, shadow.go for the local
-// log of disagreements, and docs/push-guard-parser.md for the design.
+// See hook.go for the arguments and the time budget, and
+// docs/push-guard-parser.md for the design.
 package main
 
 import (
@@ -176,11 +175,15 @@ func hookJSON(decision, reason string) string {
 	return string(out)
 }
 
+// truncate keeps the first n characters of s, as Python's s[:n] does.
 func truncate(s string, n int) string {
-	if len(s) <= n {
-		return s
+	for i := range s {
+		if n == 0 {
+			return s[:i]
+		}
+		n--
 	}
-	return s[:n]
+	return s
 }
 
 func main() {

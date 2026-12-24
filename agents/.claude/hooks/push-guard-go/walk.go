@@ -655,8 +655,10 @@ func (w *walker) callExpr(c *syntax.CallExpr, redirs []*syntax.Redirect, stdin v
 
 var shells = map[string]dialect{"bash": bash, "sh": bash, "dash": bash, "ksh": bash, "zsh": zsh}
 
+const publishes = "this command publishes commits to a remote"
+
 func pushFound(how string) *finding {
-	return &finding{Rule: "push", Detail: "this command publishes commits to a remote (" + how + ")"}
+	return &finding{Rule: "push", Detail: publishes + " (" + how + ")"}
 }
 
 // eval reads its arguments as code, with a second reading for one leading --.

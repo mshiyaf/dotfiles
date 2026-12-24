@@ -13,16 +13,13 @@ const repo = resolve(import.meta.dir, "..");
 // The hook under test is a copy of push-guard.sh and push-guard.py in a temp
 // hooks dir, with the Go binary built from the current source beside it when Go
 // is installed (the hook takes no binary path from its environment, and a
-// binary left in the repo tree may be stale). The shadow log goes to a temp
-// HOME, never ~.
+// binary left in the repo tree may be stale). HOME is a temp dir, never ~.
 const hooksSrc = resolve(repo, "agents/.claude/hooks");
 const goDir = resolve(hooksSrc, "push-guard-go");
 const hasGo = Bun.which("go") !== null;
 const scratch = mkdtempSync(resolve(tmpdir(), "push-guard-go-"));
 const liveHook = resolve(scratch, "hooks/push-guard.sh");
 const goBin = resolve(scratch, "hooks/push-guard-go/bin/push-guard");
-// The Go reading alone (--go-only) exists only in a test build (R4).
-const goOnlyBin = resolve(scratch, "go-only/push-guard");
 const savedEnv = { HOME: process.env.HOME, PATH: process.env.PATH };
 // A python3 on PATH may be a version-manager shim that refuses the fake HOME
 // (mise, from a folder under the real one), so hooks get a real interpreter.
@@ -31,7 +28,6 @@ const testHome = resolve(scratch, "home");
 const fakeGitDir = resolve(scratch, "fake-git");
 const fakeGit = resolve(fakeGitDir, "git");
 const testGitConfig = resolve(testHome, "gitconfig");
-const shadowLogPath = resolve(testHome, ".local/state/push-guard/disagree.jsonl");
 
 // A hooks dir: push-guard.sh and push-guard.py (or a fake helper, Python code),
 // and push-guard-go/bin/push-guard when bin is "built" (a copy of goBin) or a
@@ -59,13 +55,11 @@ beforeAll(() => {
   if (!hasGo) {
     console.warn("push guard: Go is not installed, so the Go reading tests are skipped and hooks run without it");
   } else {
-    for (const [out, tags] of [[goBin, "pushguard_testgit"], [goOnlyBin, "pushguard_testgit,pushguard_goonly"]] as const) {
-      const build = Bun.spawnSync(["go", "build", "-trimpath", "-tags", tags, "-o", out, "."], {
-        cwd: goDir,
-        env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
-      });
-      if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
-    }
+    const build = Bun.spawnSync(["go", "build", "-trimpath", "-tags", "pushguard_testgit", "-o", goBin, "."], {
+      cwd: goDir,
+      env: { ...process.env, CGO_ENABLED: "0", GOFLAGS: "-mod=vendor", GOPROXY: "off", GOTOOLCHAIN: "local" },
+    });
+    if (build.exitCode !== 0) throw new Error(`go build failed: ${build.stderr.toString()}`);
   }
   // After the build, which keeps its cache under the real HOME.
   mkdirSync(testHome, { recursive: true });
@@ -241,7 +235,6 @@ export const deepPushCommands = [
   'git -c "alias.p=$y x" p',
   // An unquoted expansion in git's options may split into a push subcommand.
   "x=' push '; git -C .${x}origin",
-  "git -C $x log",
   "git -c k=$v status",
   "git --git-dir=$x status",
   "git --no-pager$x status",
@@ -249,7 +242,6 @@ export const deepPushCommands = [
   "git -C {a,b} status",
   'git -C "$@" status',
   'git -C "${a[@]}" status',
-  "env -S 'git -C' .${x}origin",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -404,6 +396,7 @@ function runHook(script: string, command: string, env: Record<string, string> = 
 
 describe("Claude Code push guard hook", () => {
   const hook = liveHook;
+  const pythonAlone = hooksLayout("claude-python-alone");
 
   test.each([...pushCommands, ...deepPushCommands])("asks for %s", (command) => {
     expect(runHook(hook, command)?.permissionDecision).toBe("ask");
@@ -449,7 +442,7 @@ describe("Claude Code push guard hook", () => {
     try {
       // A "python" that allows everything must not replace the Python reading.
       fs.writeFileSync(resolve(dir, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
-      const proc = spawnGuardFixture([resolve(repo, hook), "deny"], {
+      const proc = spawnGuardFixture([pythonAlone, "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
         env: { ...process.env, PUSH_GUARD_PYTHON: resolve(dir, "python3") },
       });
@@ -465,7 +458,7 @@ describe("Claude Code push guard hook", () => {
     try {
       // A python3 on PATH that would allow everything is not used when /usr/bin/python3 exists.
       fs.writeFileSync(resolve(bin, "python3"), "#!/bin/sh\ncat >/dev/null\n", { mode: 0o755 });
-      const proc = spawnGuardFixture([resolve(repo, hook), "deny"], {
+      const proc = spawnGuardFixture([pythonAlone, "deny"], {
         stdin: new TextEncoder().encode('{"tool_name":"Bash","tool_input":{"command":"git push"}}'),
         env: { ...process.env, PATH: `${bin}:${process.env.PATH}` },
       });
@@ -488,6 +481,10 @@ const valueErrorCases = ["# it's fine\nls", 'python3 -c "print(1)" # what\'s', "
 const pythonHeredoc = "python3 - <<'PY'\n# it's Python data\nprint(1)\nPY\n";
 const herdrHeredoc = (tail = "") =>
   "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n" + tail + "'";
+
+// Pushes only in a shell that splits an unquoted variable, with x='. push':
+// bash does, zsh does not, so an agent that runs zsh may run them.
+const bashSplitCommands = ["git -C $x log", "env -S 'git -C' .${x}origin"];
 
 // Go-only cases from the reviews of Phases 1 and 2.
 const phase2PushCases = [
@@ -549,9 +546,9 @@ const wrapperSafeCases = [
   "script -q -c 'echo git push' /dev/null",
 ];
 
-describe("Go reading alone", () => {
+describe("Go reading", () => {
   const run = (command: string | string[], dialect = "zsh", env = withTestGit(), cwd: string | null = scratch) => {
-    const proc = spawnGuardFixture([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+    const proc = spawnGuardFixture([goBin, "deny", "--dialect", dialect], {
       env,
       timeout: 4_500,
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: cwd ?? undefined, tool_input: { command } })),
@@ -569,6 +566,13 @@ describe("Go reading alone", () => {
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])("allows every safeCommands entry (%s)", (dialect) => {
     const denied = safeCommands.filter((c) => run(c, dialect) !== null);
     expect(denied).toEqual([]);
+  });
+
+  test.skipIf(!hasGo).each(bashSplitCommands)("denies %p unless the shell is zsh", (command) => {
+    expect(run(command, "both")?.permissionDecision).toBe("deny");
+    expect(run(command, "bash")?.permissionDecision).toBe("deny");
+    expect(run(command, "zsh")).toBeNull();
+    expect(run(`setopt shwordsplit; ${command}`, "zsh")?.permissionDecision).toBe("deny");
   });
 
   test.skipIf(!hasGo)("denies the deep push cases", () => {
@@ -600,7 +604,7 @@ describe("Go reading alone", () => {
     }
   });
 
-  test.skipIf(!hasGo).each(additionalPushCommands)("denies the Q6 spelling %p in the union", (command) => {
+  test.skipIf(!hasGo).each(additionalPushCommands)("denies the Q6 spelling %p", (command) => {
     expect(run(command)?.permissionDecision).toBe("deny");
     expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
   });
@@ -785,7 +789,7 @@ describe("Go reading alone", () => {
     expect(run(command)).toBeNull();
   });
 
-  test.skipIf(!hasGo).each(wrapperPushCases)("denies the additional wrapper %p in the Go reading and union", (command) => {
+  test.skipIf(!hasGo).each(wrapperPushCases)("denies the additional wrapper %p", (command) => {
     expect(run(command, "both")?.permissionDecision).toBe("deny");
     expect(runHook(liveHook, command)?.permissionDecision).toBe("ask");
   });
@@ -798,8 +802,8 @@ describe("Go reading alone", () => {
     expect(run("git @(push)", "bash").permissionDecisionReason).toContain("git-unknown-subcommand");
   });
 
-  // R4: the hook's own binary does not know --go-only, so it can never skip Python.
-  test.skipIf(!hasGo)("is refused by the hook", () => {
+  // --go-only was a test build's flag while the hook ran both guards.
+  test.skipIf(!hasGo)("--go-only is an unknown argument", () => {
     for (const hook of [liveHook, goBin]) {
       const r = hookRun(hook, ["deny", "--dialect", "zsh", "--go-only"], bashPayload("ls"));
       expect(r.decision?.permissionDecision).toBe("deny");
@@ -822,16 +826,12 @@ function hookRun(hook: string, args: string[], payload: string | Uint8Array, env
 }
 const bashPayload = (command: string) => JSON.stringify({ tool_name: "Bash", tool_input: { command } });
 
-describe("push-guard.sh with both readings", () => {
+describe("push-guard.sh", () => {
   const run = (command: string, hook = liveHook) => {
     const r = hookRun(hook, ["deny", "--dialect", "zsh"], bashPayload(command));
     expect(r.exitCode).toBe(0);
     return r.decision;
   };
-  // A hooks dir with the real Go binary and a fake Python helper (Python code).
-  const withHelper = (name: string, helper: string) => hooksLayout(name, { bin: "built", helper });
-  const denyLine = (reason: string) =>
-    JSON.stringify({ hookSpecificOutput: { hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: reason } });
 
   const pythonOnly = hooksLayout("python-quote-recovery");
 
@@ -863,28 +863,69 @@ describe("push-guard.sh with both readings", () => {
 
   test.each([
     "echo don't",
-    "echo a # don't; git push",
-    "hc run --bg 'node - <<'\\''NODE'\\''\nconsole.log(1)\n'",
     'bash -i -c ": # don\'t; git push"',
   ])("fails closed when quoting or comment interpretation is unresolved in %p", (command) => {
     expect(run(command, pythonOnly)?.permissionDecision).toBe("deny");
     expect(run(command)?.permissionDecision).toBe("deny");
   });
 
-  test.skipIf(!hasGo)("denies what only the Go reading finds, and logs the disagreement", () => {
-    const decision = run("git @(push)");
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).toContain("go reading");
-    const log = require("node:fs").readFileSync(shadowLogPath, "utf8");
-    expect(log).toContain('{"command":"git @(push)","python":"allow","go":"deny","denied_by":"go","rule":"git-unknown-subcommand"}');
+  // Phase 6: with the binary there, its decision is the only one.
+  test.skipIf(!hasGo)("never runs push-guard.py when the binary exists", () => {
+    const ran = resolve(scratch, "helper-ran");
+    const helper = `open(${JSON.stringify(ran)}, "w").close()\nprint("junk")`;
+    const hook = hooksLayout("go-alone", { bin: "built", helper });
+    expect(run("ls", hook)).toBeNull();
+    expect(run("git push", hook)?.permissionDecision).toBe("deny");
+    require("node:fs").rmSync(resolve(hook, "../push-guard.py"));
+    expect(run("ls", hook)).toBeNull();
+    expect(run("git push", hook)?.permissionDecision).toBe("deny");
+    expect(existsSync(ran)).toBe(false);
+    expect(existsSync(resolve(testHome, ".local/state/push-guard"))).toBe(false);
   });
 
-  test.skipIf(!hasGo)("logs a Python-only denial after answering", () => {
-    const helper = "import sys\nsys.stdin.read()\nprint(" + JSON.stringify(denyLine("push guard: could not check this command (ValueError)")) + ")";
-    expect(run("echo safe", withHelper("python-error", helper))?.permissionDecision).toBe("deny");
-    expect(require("node:fs").readFileSync(shadowLogPath, "utf8")).toContain(
-      '{"command":"echo safe","python":"error","go":"allow","denied_by":"python","rule":"python-error"}',
-    );
+  test.each([
+    "echo a # don't; git push",
+    "hc run --bg 'node - <<'\\''NODE'\\''\nconsole.log(1)\n'",
+  ])("denies %p only without the Go binary", (command) => {
+    expect(run(command, pythonOnly)?.permissionDecision).toBe("deny");
+    if (hasGo) expect(run(command)).toBeNull();
+  });
+
+  test.skipIf(!hasGo)("names the rule when the Go reading denies", () => {
+    expect(run("git @(push)")?.permissionDecisionReason).toContain("go reading, git-unknown-subcommand");
+  });
+
+  // False positives of the Python guard, or of the Go reading's bounds, that end
+  // with Phase 6. pushes: the same shape with a push still denies.
+  const braces = (n: number) => "{a,b,c,d}".repeat(n);
+  test.skipIf(!hasGo).each([
+    ["git -C $VAR log", "git -C $VAR push"],
+    ["git -C ${VAR}/sub status", "git -C ${VAR}/sub push"],
+    ["VAR=/x; git -C $VAR log --oneline", "VAR=/x; git -C $VAR push"],
+    ['"$VENV/bin/$tool" x', '"$VENV/bin/$tool" push'],
+    [`git add src/*/${braces(5)}.*`, `git push origin ${braces(5)}`],
+    ["sudo rm -f /var/log/*.{1..300}", "sudo rm -f /var/log/*.{1..300}; git push"],
+    ["python3 - <<PY\n# it's data\nPY", "bash - <<X\n# it's data\ngit push\nX"],
+    ["cat <<'EOF'\nit's text: git push\nEOF", "cat <<'EOF'\nit's text\nEOF\ngit push"],
+    ["bash <<'EOF'\n# it's a script\nls\nEOF", "bash <<'EOF'\n# it's a script\ngit push\nEOF"],
+    ...valueErrorCases.map((c) => [c, `${c}\ngit push`]),
+  ])("allows %p and denies %p", (safe, push) => {
+    for (const mode of ["ask", "deny"]) {
+      const decide = (command: string) => hookRun(liveHook, [mode, "--dialect", "zsh"], bashPayload(command));
+      expect(decide(safe).out).toBe("");
+      expect(decide(push).decision?.permissionDecision).toBe(mode);
+    }
+  });
+
+  // Pushes that only the Python guard denied before Phase 6.
+  test.skipIf(!hasGo).each([
+    "$ssh host git push",
+    "$x -u root git push",
+    '"$DIR/$tool" push',
+    "hc run 'git push'",
+    "hc run --bg --name s 'node - <<'\\''N'\\''\n// it'\\''s data\nN\ngit push\n'",
+  ])("still denies %p", (command) => {
+    expect(run(command)?.permissionDecision).toBe("deny");
   });
 
   test("runs the Python reading alone when the binary does not exist", () => {
@@ -906,8 +947,8 @@ describe("push-guard.sh with both readings", () => {
     expect(r.decision?.permissionDecision).toBe("deny");
   });
 
-  // A raw NUL makes the payload invalid JSON; neither reading may see it stripped.
-  test.each([["with the Go reading", true], ["with Python alone", false]])("denies a payload with a raw NUL byte (%s)", (_, withGo) => {
+  // A raw NUL makes the payload invalid JSON; neither guard may see it stripped.
+  test.each([["with the Go binary", true], ["with Python alone", false]])("denies a payload with a raw NUL byte (%s)", (_, withGo) => {
     if (withGo && !hasGo) return;
     const hook = withGo ? liveHook : hooksLayout("nul-no-go");
     // "\u0000" in this TypeScript string is a raw NUL byte in the payload.
@@ -982,32 +1023,24 @@ describe("push-guard.sh with both readings", () => {
     }
   });
 
-  // As after stow: push-guard.sh (and push-guard.py, unless helper is null) are
+  // As after stow: push-guard.sh (and push-guard.py, unless helper is false) are
   // symlinks in another dir, into a hooks dir with the real Go binary.
-  const stowed = (name: string, helper: string | null = "link") => {
+  const stowed = (name: string, helper = true) => {
     const fs = require("node:fs");
     const real = hooksLayout(`${name}-real`, { bin: "built" });
     const dir = resolve(scratch, name);
     fs.mkdirSync(dir, { recursive: true });
     fs.symlinkSync(real, resolve(dir, "push-guard.sh"));
-    if (helper === "link") fs.symlinkSync(resolve(real, "../push-guard.py"), resolve(dir, "push-guard.py"));
-    else if (helper !== null) fs.writeFileSync(resolve(dir, "push-guard.py"), helper);
+    if (helper) fs.symlinkSync(resolve(real, "../push-guard.py"), resolve(dir, "push-guard.py"));
     return resolve(dir, "push-guard.sh");
   };
 
-  // R6: the Python helper is the one beside the invoked script, as before Phase 1.
-  test.skipIf(!hasGo)("reaches the binary through a symlinked hook and uses the helper beside it", () => {
-    const hook = stowed("stowed");
-    expect(run("ls", hook)).toBeNull();
-    expect(run("git push", hook)?.permissionDecision).toBe("deny");
-    const own = stowed("stowed-own", `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine("the helper beside the hook"))})`);
-    expect(run("ls", own)?.permissionDecisionReason).toBe("the helper beside the hook");
-  });
-
-  test.skipIf(!hasGo)("denies when no helper is beside the invoked script", () => {
-    const decision = run("ls", stowed("stowed-no-helper", null));
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).toContain("helper missing");
+  test.skipIf(!hasGo)("reaches the binary through a symlinked hook, with or without a helper beside it", () => {
+    for (const hook of [stowed("stowed"), stowed("stowed-no-helper", false)]) {
+      expect(run("ls", hook)).toBeNull();
+      expect(run("git push", hook)?.permissionDecision).toBe("deny");
+      expect(run("git @(push)", hook)?.permissionDecisionReason).toContain("go reading");
+    }
   });
 
   // R3: a lookup error other than ENOENT (EIO on a failing disk, here
@@ -1069,81 +1102,25 @@ describe("push-guard.sh with both readings", () => {
     }
   });
 
-  test.skipIf(!hasGo)("passes on Python's decision", () => {
-    const helper = `import sys; sys.stdin.read(); print(${JSON.stringify(denyLine('a "quoted" < reason'))})`;
-    const decision = run("ls", withHelper("py-deny", helper));
-    expect(decision).toEqual({ hookEventName: "PreToolUse", permissionDecision: "deny", permissionDecisionReason: 'a "quoted" < reason' });
-  });
-
-  test.skipIf(!hasGo)("gives Python the payload's exact bytes", () => {
-    const helper = `import sys\nraw = sys.stdin.buffer.read()\nif raw != ${JSON.stringify(bashPayload("ls é"))}.encode(): print(${JSON.stringify(denyLine("bytes differ"))})`;
-    expect(run("ls é", withHelper("py-bytes", helper))).toBeNull();
-  });
-
-  test.skipIf(!hasGo).each([
-    ["crashes", "import sys; sys.stdin.read(); sys.exit(3)", "helper crashed"],
-    ["prints junk", "print('maybe')", "helper printed invalid output"],
-    ["prints allow", "print('allow')", "helper printed invalid output"],
-    ["prints a NUL (Q4)", "import sys; sys.stdout.write('al\\0low\\n')", "helper printed invalid output"],
-    ["prints a NUL in a decision", `import sys; sys.stdout.write(${JSON.stringify(denyLine("x"))}.replace('x', 'x\\0') + '\\n')`, "helper printed invalid output"],
-    ["prints two lines", `print(${JSON.stringify(denyLine("x"))}); print('allow')`, "helper printed invalid output"],
-    ["prints a blank line", "print()", "helper printed invalid output"],
-    ["prints an empty decision", `print('{"hookSpecificOutput":{}}')`, "helper printed invalid output"],
-    ["prints a weaker decision", `print(${JSON.stringify(denyLine("x"))}.replace('deny', 'ask'))`, "helper printed invalid output"],
-    ["prints an extra field", `print(${JSON.stringify(denyLine("x"))}[:-2] + ',"x":1}}')`, "helper printed invalid output"],
-    ["prints too much", "print('x' * 100000)", "helper printed invalid output"],
-  ])("denies when Python %s", (name, helper, reason) => {
-    const decision = run("ls", withHelper(`py-${name.replace(/\W+/g, "-")}`, helper));
-    expect(decision?.permissionDecision).toBe("deny");
-    expect(decision?.permissionDecisionReason).toContain(reason);
-  });
-
-  // The whole hook answers within its 3 s budget, under Pi's 5 s deadline.
-  test.skipIf(!hasGo)("denies when Python is too slow, within the budget", () => {
-    const r = hookRun(withHelper("py-slow", "import time; time.sleep(30)"), ["deny"], bashPayload("ls"));
-    expect(r.decision?.permissionDecision).toBe("deny");
-    expect(r.decision?.permissionDecisionReason).toContain("timed out");
-    expect(r.ms).toBeLessThan(4_000);
+  // The hook answers within its 3 s budget, under Pi's 5 s deadline, also when
+  // its stdin never ends.
+  test.skipIf(!hasGo)("denies within the budget when the payload does not end", async () => {
+    const start = Date.now();
+    const proc = Bun.spawn([liveHook, "deny"], { stdin: "pipe", stdout: "pipe", env: withTestGit() });
+    proc.stdin.write('{"tool_name":"Bash",');
+    proc.stdin.flush();
+    const out = JSON.parse(await new Response(proc.stdout).text()).hookSpecificOutput;
+    expect(Date.now() - start).toBeLessThan(4_500);
+    expect(out.permissionDecision).toBe("deny");
+    expect(out.permissionDecisionReason).toContain("timed out");
+    proc.kill();
   }, 15_000);
 
-  // Q2: a child that left Python's process group keeps its stdout open.
-  test.skipIf(!hasGo)("denies at once when Python leaves a detached child holding its output", () => {
-    const helper = "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'], start_new_session=True)";
-    const r = hookRun(withHelper("py-detached", helper), ["deny"], bashPayload("ls"));
+  // The most text the agents could send stays within the budget or denies.
+  test.skipIf(!hasGo)("denies a payload over 16 MB", () => {
+    const r = hookRun(liveHook, ["deny"], bashPayload("ls " + "a".repeat(17 << 20)));
     expect(r.decision?.permissionDecision).toBe("deny");
-    expect(r.decision?.permissionDecisionReason).toContain("helper left its output open");
-    expect(r.ms).toBeLessThan(2_000);
-  }, 15_000);
-
-  test.skipIf(!hasGo)("kills a child left in Python's process group and reads on", () => {
-    const helper = "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'])";
-    const r = hookRun(withHelper("py-child", helper), ["deny"], bashPayload("ls"));
-    expect(r.out).toBe("");
-    expect(r.ms).toBeLessThan(2_000);
-  }, 15_000);
-
-  test.skipIf(!hasGo)("returns Python's denial at once", () => {
-    const r = hookRun(liveHook, ["deny"], bashPayload("git push"));
-    expect(r.decision?.permissionDecision).toBe("deny");
-    expect(r.decision?.permissionDecisionReason).not.toContain("go reading");
-    expect(r.ms).toBeLessThan(2_000);
-  });
-
-  // Pi runs the hook with a 5 s timeout and SIGKILL (pi push-guard.ts).
-  test.skipIf(!hasGo).each([
-    ["slow", "import time; time.sleep(30)"],
-    ["detached", "import subprocess, sys; sys.stdin.read(); subprocess.Popen(['sleep', '30'], start_new_session=True)"],
-  ])("answers before Pi's 5 s deadline when Python is %s", async (name, helper) => {
-    const hook = withHelper(`pi-${name}`, helper);
-    const { execFile } = require("node:child_process");
-    const result: { error: any; stdout: string } = await new Promise((done) => {
-      const child = execFile(hook, ["deny"], { encoding: "utf8", timeout: 5_000, killSignal: "SIGKILL" }, (error: any, stdout: string) =>
-        done({ error, stdout }),
-      );
-      child.stdin.end(bashPayload("ls"));
-    });
-    expect(result.error).toBeNull();
-    expect(JSON.parse(result.stdout).hookSpecificOutput.permissionDecision).toBe("deny");
+    expect(r.decision?.permissionDecisionReason).toContain("payload too large");
   }, 15_000);
 });
 
@@ -1165,7 +1142,7 @@ describe("push-guard.sh arguments", () => {
   );
 
   // Anything unknown after the first argument denies: the binary checks them,
-  // and so does the Python-alone fallback (U2), so --go-only never skips Python.
+  // and so does the Python-alone fallback (U2).
   test.each([
     [["deny", "--dialect", "zsh", "ask"]],
     [["ask", "deny"]],
@@ -1311,8 +1288,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
   {
     reason: "The script file named git holds code outside the command text (section 2). (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob (the sandbox's git file is empty))",
     commands: [
-      "$x . $(echo) git push",
-      "$x bash $(echo) git push",
       ". $(echo) git push",
       ". $(echo) git push 2>&1",
       "A=$B . $(echo) git push",
@@ -1326,16 +1301,18 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "Under section 2's bare-unknown rule, a leading $x supplies no literal evidence of a Git executable and the Go reading allows these cases. The union still denies through Python. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
+    reason: "Here $x runs a word that is not git, or a quoted text, and no later word starts a push. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob with x unset)",
     commands: [
-      "$x echo git push",
       "$x gh pr create --body 'Document `git push`'",
       "$x git commit -m \"a; git push later\"",
       "$x git commit -m 'Document $(git push)'",
       "$x grep -c 'git push' notes.txt",
-      "$x repeat 1 git push",
       "$x watch -xn1 echo 'ok; git push'",
     ],
+  },
+  {
+    reason: "zsh keeps an unquoted $x one word, so these stay git -C with a folder; bash and both deny. (oracle: Phase 6 run, no push in zsh with x set to '. push')",
+    commands: bashSplitCommands.flatMap((c) => [c, `ls; ${c}`, `${c} 2>&1`, `A=$B ${c}`]),
   },
   {
     reason: "Python raises ValueError on the apostrophe in the heredoc passed to node through hc run. (oracle: parked run, hc unexercised, representative shell source produced no push)",
@@ -1344,23 +1321,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
       "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
       "bash -c 'hc run --bg --name sample '\\''node - <<'\\''\\'\\'''\\''NODE'\\''\\'\\'''\\''\n// it'\\''\\'\\'''\\''s JavaScript data\nconsole.log(1)\nNODE\n'\\'''",
       "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n' 2>&1",
-    ],
-  },
-];
-
-// Commands Go allows and Python denies that need Phase 3 machinery. The
-// oracle shows some of them push: Phase 3 must deny them, and then this test
-// asks for their removal. The union keeps denying them through Python.
-const goPhase3Gaps: { reason: string; commands: string[] }[] = [
-  {
-    reason: "Phase 3: hc run may start a one-word command line through a shell, which Go does not read as code. (oracle: parked run, hc unexercised, representative shell source pushed in all four shell modes)",
-    commands: [
-      "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
-      "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
-      "bash -c 'hc run --bg --name sample '\\''node - <<'\\''\\'\\'''\\''NODE'\\''\\'\\'''\\''\n// it'\\''\\'\\'''\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'\\'''",
-      "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
-      "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n' 2>&1",
-      "ls; hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\ngit push\n'",
     ],
   },
 ];
@@ -1393,11 +1353,11 @@ const codexArgvCases: string[][] = [
   ["git", "--work-tree", "/tmp/r", "push"], ["git", "deploy"], ["bash", "-lc", "git status"],
 ];
 
-describe("Go reading alone against the Python guard", () => {
+describe("Go reading against the Python guard", () => {
   const lists = [
     pushCommands, additionalPushCommands, deepPushCommands, dataPushText, safeCommands, expansionSafeCommands,
     quotedPushText, reviewCases, valueErrorCases, phase2PushCases, phase2SafeCases, bareExecutableSafeCases,
-    gitExecutablePushCases, wrapperPushCases, wrapperSafeCases, historicalCases,
+    gitExecutablePushCases, wrapperPushCases, wrapperSafeCases, historicalCases, bashSplitCommands,
     [pythonHeredoc, herdrHeredoc(), herdrHeredoc("git push\n")],
   ];
   const base = [...new Set(lists.flat())];
@@ -1410,7 +1370,7 @@ describe("Go reading alone against the Python guard", () => {
     python = new Map(cases.map((c, i) => [c, decisions[i]]));
   });
   const goAllows = (command: unknown, dialect: string) => {
-    const proc = spawnGuardFixture([goOnlyBin, "deny", "--dialect", dialect, "--go-only"], {
+    const proc = spawnGuardFixture([goBin, "deny", "--dialect", dialect], {
       env: withTestGit(),
       timeout: 4_500,
       stdin: new TextEncoder().encode(JSON.stringify({ tool_name: "Bash", cwd: scratch, tool_input: { command } })),
@@ -1418,7 +1378,7 @@ describe("Go reading alone against the Python guard", () => {
     expect(proc.exitCode).toBe(0);
     return proc.stdout.toString() === "";
   };
-  const groups = [...goAllowsPythonDenies, ...goPhase3Gaps];
+  const groups = goAllowsPythonDenies;
   const reviewed = new Set(groups.flatMap((g) => g.commands));
 
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])(
@@ -1569,24 +1529,47 @@ describe("Command Code push guard: both readings", () => {
   };
   const shell = (tool_input: unknown) => ({ tool_name: "shell", cwd: scratch, tool_input });
 
-  // main's hook from the line after the AGENT_WORKER gate to its end.
-  test("keeps main's reading byte for byte", () => {
+  // The destructive patterns and the Python fallback, changed only on purpose.
+  test("keeps the first reading byte for byte", () => {
     const body = fs.readFileSync(hook, "utf8").match(/# >>> main reading\n([\s\S]*?)# <<< main reading\n/)?.[1] ?? "";
     expect(createHash("sha256").update(body).digest("hex")).toBe(
-      "b4aefb7d3ad904f720bfc4e23244ee44fb5e1a8a42adecf823e2a24f6d780345",
+      "567b3b65b84a4707f3fa1f731d4d86934b3b3d38ed7a6a949626ee520a59e492",
     );
   });
 
   test.each([...pushCommands, ...deepPushCommands, "git push>/dev/null"])(
-    "main's reading still denies %s when the shared guard allows",
+    "without a Go binary, the first reading denies %s when the shared guard allows",
     (command) => {
       expect(run(shell({ command }), { PUSH_GUARD_SH: allowing() })?.permissionDecision).toBe("deny");
     },
   );
 
-  test("denies for main's reading when its coarse fallback does", () => {
-    const env = { PUSH_GUARD_PY: "/nonexistent/push-guard.py" };
+  test("without a Go binary, denies when the coarse fallback does", () => {
+    const env = { PUSH_GUARD_PY: "/nonexistent/push-guard.py", PUSH_GUARD_SH: hooksLayout("cc-coarse") };
     expect(run(shell({ command: "git stash push" }), env)?.permissionDecision).toBe("deny");
+  });
+
+  test.skipIf(!hasGo)("with a Go binary, never runs push-guard.py", () => {
+    const helper = resolve(scratch, "cc-helper.py");
+    writeFileSync(helper, `print('"permissionDecision": "deny"')`);
+    const python = { PUSH_GUARD_SH: hooksLayout("cc-no-binary"), PUSH_GUARD_PY: helper };
+    expect(run(shell({ command: "echo a" }), python)?.permissionDecision).toBe("deny");
+    // The stowed wrapper is a link into the folder that has the binary.
+    const link = resolve(scratch, "cc-linked.sh");
+    symlinkSync(liveHook, link);
+    for (const guard of [liveHook, link]) {
+      const env = { PUSH_GUARD_SH: guard, PUSH_GUARD_PY: helper };
+      for (const command of ["echo a", "git stash push", "echo a # it's fine", '"$VENV/bin/$tool" x']) {
+        expect(run(shell({ command }), env)).toBeNull();
+      }
+      expect(run(shell({ command: "git push" }), env)?.permissionDecision).toBe("deny");
+      expect(run(shell({ command: "rm -rf x" }), env)?.permissionDecisionReason).toContain("destructive");
+    }
+  });
+
+  test("denies when the Go binary beside the shared guard cannot run", () => {
+    const env = { PUSH_GUARD_SH: hooksLayout("cc-broken-binary", { bin: "exit 0" }) };
+    expect(run(shell({ command: "echo a" }), env)?.permissionDecision).toBe("deny");
   });
 
   test.skipIf(!hasGo)("denies a push only the Go reading sees", () => {
@@ -1709,7 +1692,7 @@ describe("shared wrapper --client commandcode", () => {
     { command: "echo a", shell: "echo b" },
   ];
 
-  for (const [name, hook] of [["both readings", liveHook], ["Python alone", pythonAlone]] as const) {
+  for (const [name, hook] of [["Go", liveHook], ["Python alone", pythonAlone]] as const) {
     test.each(denies.map((input) => [input]))(`${name}: denies %j`, (input) => {
       expect(wrapper(hook, input)?.permissionDecision).toBe("deny");
     });
@@ -1725,7 +1708,6 @@ describe("shared wrapper --client commandcode", () => {
   });
 
   test.skipIf(!hasGo).each([
-    ["a silent helper beside the Go reading", { bin: "built", helper: "" }],
     ["a silent Go binary", { bin: "exit 0" }],
     ["a silent helper alone", { helper: "" }],
   ])("never says allow with %s", (name, opts) => {
@@ -1861,8 +1843,8 @@ describe("Amp push guard", () => {
     expect(result.confirms).toBe(0);
   });
 
-  // Only the Python reading's own push finding can be approved; every other
-  // finding (the Go reading's, or a check failure) is rejected outright.
+  // Only a push finding with push-guard.py's reason, which the Go reading prints
+  // too, can be approved; any other finding or a check failure is rejected.
   test.each(denied)("interactive mode rejects a declined %s", async (command) => {
     const result = await call(command, false);
     expect(result.action).toBe("reject-and-continue");
@@ -2081,7 +2063,7 @@ describe("Codex apply_patch payload", () => {
     expect(python(applyPatchPayload(name))?.permissionDecision).toBe("deny");
   });
 
-  test("the hook allows apply_patch, with both readings or Python alone", () => {
+  test("the hook allows apply_patch, with the Go binary or Python alone", () => {
     for (const hook of [liveHook, hooksLayout("apply-patch-no-go")]) {
       const r = hookRun(hook, ["deny", "--dialect", "zsh"], applyPatchPayload("apply_patch"));
       expect(r.exitCode).toBe(0);
