@@ -459,7 +459,7 @@ const maxPrintDepth = 3
 func runsCode(args []value) bool {
 	return slices.ContainsFunc(args, func(a value) bool {
 		_, shell := shells[programName(a.text)]
-		return a.known && (shell || a.text == "eval")
+		return a.known && (shell || a.text == "eval" || a.text == "trap")
 	})
 }
 

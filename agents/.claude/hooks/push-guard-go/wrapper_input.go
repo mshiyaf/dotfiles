@@ -180,6 +180,11 @@ func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitCon
 	ctx.shellChanged = true
 	end := parallelInputStart(args)
 	template, inputs := args[:end], args[end:]
+	if lines, ok := inputLines(inputs); ok && w.inference {
+		if f := w.parallel(append(slices.Clone(template), lines...), invocation, ctx); f != nil {
+			return f
+		}
+	}
 	if len(template) == 0 {
 		if w.inference {
 			return w.parallelJobs(args, ctx)
@@ -261,6 +266,22 @@ func replacedJob(template string, job []string, quoted bool) (text string, ok bo
 }
 
 var parallelReplacement = regexp.MustCompile(`\{(\d*)(\.|/|//|/\.)?\}`)
+
+// inputLines splits the known values after ::: at line ends, because parallel
+// makes each line a job of its own.
+func inputLines(inputs []value) (lines []value, split bool) {
+	for _, v := range inputs {
+		if !v.known || !strings.Contains(v.text, "\n") {
+			lines = append(lines, v)
+			continue
+		}
+		split = true
+		for line := range strings.SplitSeq(v.text, "\n") {
+			lines = append(lines, knownValue(line))
+		}
+	}
+	return lines, split
+}
 
 // replacedJobs reads the template with each job in its replacement strings, or
 // after it when it has none.

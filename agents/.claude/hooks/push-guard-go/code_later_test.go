@@ -249,6 +249,11 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`parallel --rpl '{x} s/a/b/' {x} ::: 'git push'`,
 		`echo 'git push' | parallel -I, ,`,
 		`echo 'git push' | tr a b | parallel {}`,
+		"parallel sh -c ::: 'cat <<E\ngit push\nE'",
+		"parallel sh -c {} ::: 'cat <<E\ngit push\nE'",
+		"parallel ::: 'cat <<E\ngit push\nE'",
+		"parallel git ::: 'status\npush'",
+		"parallel {1} ::: ls 'cat <<E\ngit push\nE' ::: a",
 		`parallel ::: ls '{git push}'`,
 		`parallel '{git push}' ::: x`,
 		"ssh host <<'E'\necho `date # \\` `; git -c alias.p=push p\nE",
@@ -260,6 +265,8 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`cat jobs | parallel {}`,
 		`parallel echo {} ::: 'git push'`,
 		`parallel git add {} ::: push`,
+		"parallel git add ::: 'a\npush'",
+		"parallel ::: 'cat <<E\ngit status\nE'",
 		`parallel -I, git add , ::: x`,
 	})
 }
@@ -313,8 +320,13 @@ func TestPrintedCommandWords(t *testing.T) {
 		"alias q='`cat <<E\ngit ${y:-push} 2>&1\nE`'\nq",
 		"$(cat <<< 'git push')",
 		"$(cat <<< git) push",
+		`$(trap 'echo git push' EXIT)`,
+		`$(builtin trap 'echo git push' EXIT)`,
+		`trap 'echo git push' EXIT | sh`,
 	}, []string{
 		"$(cat <<E\ngit status\nE\n)",
+		`$(trap 'echo git status' EXIT)`,
+		`x=$(trap 'echo git push' EXIT)`,
 		"echo $(cat <<E\ngit push\nE\n)",
 		`"$(cat <<< 'git push')"`,
 	})
