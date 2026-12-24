@@ -234,7 +234,7 @@ func TestGitWordShapes(t *testing.T) {
 	}
 	expectRule(t, "git {push,x}", "zsh", "push")
 	expectRule(t, "git --git-dir=$x status", "zsh", "git-unknown-subcommand")
-	for _, c := range []string{"git -C $x log", `git -C "$@" status`, "git -C * status", "git -C {a,b} status"} {
+	for _, c := range []string{"git -C $@ log", `git -C "$@" status`, "git -C * status", "git -C {a,b} status"} {
 		expectRule(t, c, "zsh", "git-option-fields")
 	}
 	expectRule(t, "git @(push)", "bash", "git-unknown-subcommand")
