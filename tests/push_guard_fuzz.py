@@ -24,6 +24,9 @@ names the failing commands, which are generated, never taken from transcripts.
 `--print N` prints N generated commands for a seed and checks nothing.
 `--wrappers` generates mostly env and other wrappers, with shortened options and
 odd assignment names; without it a seed gives the same commands as before.
+`--later` generates code that runs later or elsewhere: traps, prompts, aliases,
+ssh, parallel, find -exec and exported functions. Python reads few of those, so
+the oracle then runs every command Go allows.
 """
 
 import argparse
@@ -147,6 +150,43 @@ WRAPPER_PARTS = {
 }
 WRAPPER_NAMES = ["env"] * 12 + ["/usr/bin/env", "\\env", "$x env"] + [name for name in WRAPPER_PARTS if name != "env"]
 
+# For --later: templates that run a command later or elsewhere. X is its text, Q the
+# text quoted once, D the text in double quotes, P a prompt that runs it.
+LATER = [
+    "trap Q EXIT", "trap Q 0", "trap -- Q EXIT", "trap D DEBUG; true", "trap Q ERR; false", "trap $x Q EXIT",
+    "f() { trap Q RETURN; :; }; f", "builtin trap Q EXIT", "c=Q; trap \"$c\" EXIT", "trap \"$(echo Q)\" 0", "trap Q INT; kill -INT $$",
+    "trap - EXIT; X", "trap '' INT; X", "trap Q EXIT; trap - EXIT", "TRAPEXIT() { X; }; :",
+    "PS4=P bash -xc :", "export PS4=P; bash -xc :", "PS4=P; set -x; true", "env PS4=P bash -xc :", "c=P; PS4=$c bash -xc :",
+    "export PS4; PS4=P; bash -xc :", "PS4=P bash -c :", "sudo PS4=P bash -xc :", "PS4=P sh -xc :", "PS4+=P bash -xc :",
+    "read -r PS4 <<< P; set -x; true", "printf -v PS4 %s P; set -x; true", "declare -n r=PS4; r=P; set -x; true",
+    "for PS4 in P; do set -x; true; done", ": ${PS4:=P}; set -x; true", "setopt promptsubst; PS4=P; set -x; true",
+    "echo : | PS1=P bash --norc -i", "echo : | PROMPT_COMMAND=Q bash --norc -i", "echo : | PROMPT_COMMAND=Q bash -i",
+    "BASH_ENV=P bash -c :", "BASH_ENV=<(echo Q) bash -c :", "env 'BASH_FUNC_f%%=() { X; }' bash -c f",
+    "A\nalias q=Q\nq", "A\nalias q=D\nq", "A\nalias g=git\ng push", "A\nalias g='git -C .'\ng W", "A\nalias a=g g=git\na W",
+    "A\nalias s='command ' q=Q\ns q", "A\nalias s='env ' g=git\ns g W", "A\neval alias g=git\ng W", "A\nBASH_ALIASES[g]=git\ng W",
+    "A\nalias g=git\nf() { g W; }\nf", "A\nalias g=git\necho $(g W)", "A\nalias g=git\n\\g W", "A\nx=git\nalias g=$x\ng W",
+    "alias -g P=push\neval 'git P'", "alias g=git\neval 'g W'", "aliases[g]=git\neval 'g W'", "A\nalias g=git\nunalias g\ng W",
+    "ssh host Q", "ssh host X", "ssh -t host D", "ssh -p 22 host -- X", "ssh host -t Q", "ssh $o host Q", "ssh -$o host Q",
+    "ssh -o A=b host Q", "echo Q | ssh host", "ssh host sh -c \"Q\"", "ssh host <<'E'\nX\nE", "ssh host bash -s <<'E'\nX\nE",
+    "ssh host \"$x; \"Q", "timeout 5 ssh host Q", "c=Q; ssh host \"$c\"", "ssh -v -- host X",
+    "echo Q | parallel", "parallel ::: Q", "parallel ::: true Q", "parallel ::: git ::: W", "parallel sh -c ::: Q",
+    "parallel :::: <(echo Q)", "parallel -j 1 ::: Q", "parallel {} ::: Q", "echo W | parallel git", "parallel git ::: W",
+    "echo Q | xargs -I{} sh -c {}", "echo W | xargs git", "echo Q | xargs -d '\\n' sh -c", "echo W | xargs -I% git %", "xargs git <<< W",
+    "echo() { printf W; }; echo status | xargs git", "printf() { command printf W; }; printf status | xargs git",
+    "echo() { command echo Q; }; echo hi | sh", "echo() { printf W; }; export -f echo; bash -c 'echo status | xargs git'",
+    "find . -maxdepth 0 -exec X ';'", "find . -maxdepth 0 -exec sh -c Q ';'", "find push -exec git {} ';'",
+    "o=-exec; find . -maxdepth 0 $o X ';'", "find . -maxdepth 0 -exec true ';' -exec X ';'", "find push -exec sh -c 'git \"$1\"' _ {} ';'",
+    "find push -execdir git {} +", "find . -maxdepth 0 -exec env X {} +", "find . -maxdepth 0 -okdir X ';'",
+    "watch Q", "watch -x X", "watch -n 1 X", "watch D", "script -qc Q /dev/null", "su -c D",
+    "f() { git \"$@\"; }; f status; export -f f; bash -c 'f W'", "f() { git \"$1\"; }; f log; declare -fx f; bash -c 'f W'",
+    "f() { X; }; export -f f; bash -c f", "f() { \"$@\"; }; f true; typeset -fx f; sh -c 'f X'",
+]
+LATER_COMMANDS = [
+    "git push", "git push", "git push origin main", "git -C . push", "g=git; $g push", "git pu\"sh\"", "'git' push", "git $p",
+    "git -c alias.p=push p", "command git push", "env git push", "git status", "git log", "echo git push", "true",
+    "git commit -m push", ": # git push", "git stash push", "echo ok; git push", "eval git push", "sh -c 'git push'",
+]
+
 # Templates wrapping a command X: lists, compound commands, substitutions,
 # functions, nested shells, heredocs and comments.
 WRAPS = [
@@ -218,6 +258,27 @@ def wrap(rng, inner):
     return template.replace("X", inner)
 
 
+def later(rng):
+    text = rng.choice(LATER_COMMANDS)
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+        if rng.random() < 0.15:
+            # Through one of the ordinary templates.
+            text = wrap(rng, text)
+            continue
+        parts = {
+            "X": text, "Q": sq(text), "D": dq(text),
+            "P": sq(rng.choice(["$(%s)", "+ $(%s) ", "`%s`", "${u:-$(%s)}"]) % text),
+            "W": rng.choice(["push", "push", "push origin", "status"]),
+            "A": rng.choice(["shopt -s expand_aliases", "shopt -s expand_aliases", ":"]),
+        }
+        text = re.sub(r"(?<![A-Za-z0-9_$-])[XQDPWA](?![A-Za-z0-9_=])", lambda m: parts[m[0]], rng.choice(LATER))
+    if rng.random() < 0.3:
+        text = rng.choice(["; ", "\n", " && "]).join([rng.choice([p for p in PREAMBLES if p]), text])
+    if rng.random() < 0.2:
+        text += rng.choice(["; ", "\n", " && ", " | "]) + rng.choice(["ls", "true", "git status", "cat"])
+    return text
+
+
 def wrapper_words(rng):
     words = []
     for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
@@ -269,10 +330,10 @@ def command(rng, wrappers=False):
     return inner
 
 
-def generate(seed, count, wrappers=False):
+def generate(seed, count, wrappers=False, later_forms=False):
     rng = random.Random(seed)
     for _ in range(count):
-        yield command(rng, wrappers)
+        yield later(rng) if later_forms else command(rng, wrappers)
 
 
 # ---------------------------------------------------------------------------
@@ -371,12 +432,14 @@ def main():
     parser.add_argument("--print", type=int, metavar="N", help="print N commands and exit")
     parser.add_argument("--wrappers", action="store_true",
                         help="generate mostly env and other wrappers with odd options (the default stream is unchanged)")
+    parser.add_argument("--later", action="store_true",
+                        help="generate code that runs later or elsewhere; the oracle runs all that Go allows")
     parser.add_argument("--no-oracle", action="store_true", help="skip the bwrap oracle (the gate is then incomplete)")
     parser.add_argument("report", nargs="?", type=Path)
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     if args.print:
-        for c in generate(args.seed, args.print, args.wrappers):
+        for c in generate(args.seed, args.print, args.wrappers, args.later):
             print(json.dumps(c))
         return
     if args.report is None:
@@ -393,7 +456,7 @@ def main():
 
 def run_gate(args, destination):
     """Run the gate and publish its report; True if the gate failed."""
-    commands = list(dict.fromkeys(generate(args.seed, args.count, args.wrappers)))
+    commands = list(dict.fromkeys(generate(args.seed, args.count, args.wrappers, args.later)))
     counts = Counter(generated=args.count, unique=len(commands))
     candidates, syntax_failures, go_failures = [], [], []
     with tempfile.TemporaryDirectory(prefix="push-guard-fuzz-") as scratch:
@@ -410,7 +473,7 @@ def run_gate(args, destination):
                 counts["go_allows" if rule is None else "go_denies"] += 1
                 if rule == "go-failed":
                     go_failures.append(command)
-                if py and rule is None:
+                if (py or args.later) and rule is None:
                     candidates.append(command)
                 if syntax:
                     syntax_failures.append(command)
@@ -433,7 +496,8 @@ def run_gate(args, destination):
         "dialect": args.dialect,
         **({"wrappers": True} if args.wrappers else {}),
         **counts,
-        "python_denies_go_allows": len(candidates),
+        **({"later": True} if args.later else {}),
+        ("go_allows_checked" if args.later else "python_denies_go_allows"): len(candidates),
         "oracle_checked": 0 if args.no_oracle else len(candidates),
         "oracle_hits": len(hits),
         "oracle_unchecked": len(unchecked),
