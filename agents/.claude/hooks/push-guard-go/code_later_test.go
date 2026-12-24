@@ -238,3 +238,18 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`cat jobs | parallel`,
 	})
 }
+
+// xargs reads what a redefined echo or printf prints, not its arguments.
+func TestRedefinedPrinters(t *testing.T) {
+	expectCases(t, []string{
+		`echo() { printf push; }; echo status | xargs git`,
+		`printf() { command printf push; }; printf status | xargs git`,
+		`function echo { command echo push; }; echo status | xargs git`,
+		`echo() { printf push; }; export -f echo; bash -c 'echo status | xargs git'`,
+		`echo() { command echo 'git push'; }; echo hi | sh`,
+		`echo() { command echo 'git push'; }; echo hi | parallel`,
+	}, []string{
+		`f() { printf push; }; echo status | xargs git`,
+		`echo status | xargs git`,
+	})
+}

@@ -176,6 +176,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		file: file, assigned: new(map[string][]syntax.Node),
 	}
 	if in.inference {
+		if w.functions != nil && len(w.functions.byName["echo"])+len(w.functions.byName["printf"]) > 0 {
+			w.base.ownPrinters, outer.ownPrinters = true, true
+		}
 		if f := w.aliasCode(src, outer); f != nil {
 			return f
 		}
@@ -268,7 +271,12 @@ func (w *walker) stmtWithInput(s *syntax.Stmt, stdin value) *finding {
 			if w.inference {
 				y = w.withInput(codeInput{stmts: []*syntax.Stmt{cmd.X}})
 			}
-			return first(w.stmtWithInput(cmd.X, stdin), y.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
+			f := first(w.stmtWithInput(cmd.X, stdin), y.stmtWithInput(cmd.Y, pipelineOutput(cmd.X)))
+			if f == nil && w.base.ownPrinters {
+				// The producer may print something else.
+				f = y.stmtWithInput(cmd.Y, value{})
+			}
+			return f
 		}
 	}
 	return w.command(s.Cmd)

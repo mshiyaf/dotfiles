@@ -23,6 +23,7 @@ type gitContext struct {
 	interactive bool    // the shell may treat # as an ordinary character
 	generated   bool    // the code may hold unknownField
 	aliases     []shellAlias
+	ownPrinters bool // a function may replace echo or printf
 	aliasesDone bool // the text of the next parse has its aliases replaced
 }
 
