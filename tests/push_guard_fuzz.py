@@ -27,6 +27,10 @@ odd assignment names; without it a seed gives the same commands as before.
 `--later` generates code that runs later or elsewhere: traps, prompts, aliases,
 ssh, parallel, find -exec and exported functions. Python reads few of those, so
 the oracle then runs every command Go allows.
+`--zsh` generates zsh forms: precommand modifiers, `=cmd`, glob qualifiers that
+run code, parameter flags and modifiers, the functions and aliases tables,
+arrays filled by builtins, option changes and brace groups. The oracle runs
+every command Go allows, as for `--later`.
 """
 
 import argparse
@@ -187,6 +191,37 @@ LATER_COMMANDS = [
     "git commit -m push", ": # git push", "git stash push", "echo ok; git push", "eval git push", "sh -c 'git push'",
 ]
 
+# For --zsh: templates of zsh forms. X is the command's text, Q the text quoted
+# once, D the text in double quotes, W a subcommand, G a spelling of git.
+ZSH = [
+    "noglob X", "nocorrect X", "- X", "builtin command X", "command -p X", "exec X", "noglob nocorrect - X",
+    "=G W", "repeat 2 X", "repeat 1; do X; done", "{ true } always { X }", "() { X }", "() { $1 W } G",
+    "() { \"$@\" } G W", "function { X }", "{X}", "{X\n}", "{x=1\nX}", "if [[ -n x ]] X", "for i in a; X",
+    "ls *(e:Q:)", "ls *(.e:Q:)", "ls *(Ne:Q:)", "ls *(e[Q])", "ls *(e{X})", "ls *(oe:Q:)", "ls *(#qe:Q:)",
+    "f() { X }; ls *(+f)", "f() { reply=(); X }; ls *(+f)", "p=*(e:Q:); ls $~p", "p=*(e:Q:); ls ${~p}",
+    "setopt globsubst; p=*(e:Q:); ls $p", "ls *(e:'[[ -n $REPLY ]]':) W",
+    "x=Q; echo ${(e)x}", "x='$('Q')'; echo ${(e)x}", "echo ${(e):-'$('Q')'}", "x=Q; ${=x}", "x=Q; ${(z)x}",
+    "x=Q; ${(s: :)x}", "x=Q; eval ${(q)x}", "x=G; ${(L)x} W", "x=G; ${x:l} W", "x=G; $x:l W", "x=xG; ${x#x} W",
+    "x=/a/G; $x:t W", "x=G.x; ${x:r} W", "x=aG; $x[2,-1] W", "y=G; x=y; ${(P)x} W", "y=Q; x=y; ${=${(P)x}}",
+    "setopt promptsubst; print -P '$('Q')'", "setopt promptsubst; x='$('Q')'; echo ${(%)x}",
+    "functions[f]=Q; f", "functions[f]=Q", "functions+=([f]=Q); f", "functions=(f Q); f", "functions[f]='$1 W'; f G",
+    "zmodload zsh/parameter; functions[f]=Q; f", "aliases[g]=G; eval 'g W'", "{aliases[g]=G\neval 'g W'}",
+    "aliases[q]=Q\nq", "galiases[P]=W\neval 'G P'", "f() { X }; zle -N w f", "autoload -U f; f",
+    "set -- G W; $argv", "argv=(G W); $argv", "f() { $argv }; f G W", "read -A a <<< Q; $a", "set -A a G W; $a",
+    "set -A a G W; $a[1] $a[2]", "print -v x Q; ${=x}", "print -v x G; $x W", "printf -v x G; $x W",
+    "zstyle :x y G W; zstyle -a :x y a; $a", "a=(G W); $a", "a=(G W); ${a[@]}", "a=(x W); a[1]=G; $a",
+    "a=(G); a+=(W); $a", "mapfile -t a <<< Q; \"${a[@]}\"",
+    "setopt shwordsplit; x=Q; $x", "emulate sh -c 'x=\"'X'\"; $x'", "emulate sh; x=Q; $x", "emulate -L sh; x=Q; $x",
+    "setopt aliases; alias g=G; g W", "setopt interactivecomments; X #x", "setopt nointeractivecomments; : #; X",
+    "zsh -i <<'E'\nsetopt nointeractivecomments\n: #; X\nE", "a=(1)#; X", "$(echo \\<<true)=\\\nG W", "$()=G W",
+    "$(true)=G W", "x=; $x=G W",
+]
+ZSH_COMMANDS = [
+    "git push", "git push", "git push origin main", "git -C . push", "g=git; $g push", "git pu\"sh\"", "'git' push",
+    "command git push", "=git push", "git status", "git log", "echo git push", "true", "git stash push", ": # git push",
+]
+ZSH_GITS = ["git", "git", "git", "/usr/bin/git", "gi\"t\"", "=git", "\\git"]
+
 # Templates wrapping a command X: lists, compound commands, substitutions,
 # functions, nested shells, heredocs and comments.
 WRAPS = [
@@ -279,6 +314,24 @@ def later(rng):
     return text
 
 
+def zsh_form(rng):
+    text = rng.choice(ZSH_COMMANDS)
+    for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
+        if rng.random() < 0.15:
+            text = wrap(rng, text)
+            continue
+        parts = {
+            "X": text, "Q": sq(text), "D": dq(text),
+            "W": rng.choice(["push", "push", "push origin", "status"]), "G": rng.choice(ZSH_GITS),
+        }
+        text = re.sub(r"(?<![A-Za-z0-9_$-])[XQDWG](?![A-Za-z0-9_=])", lambda m: parts[m[0]], rng.choice(ZSH))
+    if rng.random() < 0.3:
+        text = rng.choice(["; ", "\n", " && "]).join([rng.choice([p for p in PREAMBLES if p]), text])
+    if rng.random() < 0.2:
+        text += rng.choice(["; ", "\n", " && ", " | "]) + rng.choice(["ls", "true", "git status", "cat"])
+    return text
+
+
 def wrapper_words(rng):
     words = []
     for _ in range(rng.choice([1, 1, 1, 2, 2, 3])):
@@ -330,10 +383,10 @@ def command(rng, wrappers=False):
     return inner
 
 
-def generate(seed, count, wrappers=False, later_forms=False):
+def generate(seed, count, wrappers=False, later_forms=False, zsh_forms=False):
     rng = random.Random(seed)
     for _ in range(count):
-        yield later(rng) if later_forms else command(rng, wrappers)
+        yield zsh_form(rng) if zsh_forms else later(rng) if later_forms else command(rng, wrappers)
 
 
 # ---------------------------------------------------------------------------
@@ -434,12 +487,14 @@ def main():
                         help="generate mostly env and other wrappers with odd options (the default stream is unchanged)")
     parser.add_argument("--later", action="store_true",
                         help="generate code that runs later or elsewhere; the oracle runs all that Go allows")
+    parser.add_argument("--zsh", action="store_true",
+                        help="generate zsh forms; the oracle runs all that Go allows")
     parser.add_argument("--no-oracle", action="store_true", help="skip the bwrap oracle (the gate is then incomplete)")
     parser.add_argument("report", nargs="?", type=Path)
     args = parser.parse_args()
     sys.dont_write_bytecode = True
     if args.print:
-        for c in generate(args.seed, args.print, args.wrappers, args.later):
+        for c in generate(args.seed, args.print, args.wrappers, args.later, args.zsh):
             print(json.dumps(c))
         return
     if args.report is None:
@@ -456,7 +511,7 @@ def main():
 
 def run_gate(args, destination):
     """Run the gate and publish its report; True if the gate failed."""
-    commands = list(dict.fromkeys(generate(args.seed, args.count, args.wrappers, args.later)))
+    commands = list(dict.fromkeys(generate(args.seed, args.count, args.wrappers, args.later, args.zsh)))
     counts = Counter(generated=args.count, unique=len(commands))
     candidates, syntax_failures, go_failures = [], [], []
     with tempfile.TemporaryDirectory(prefix="push-guard-fuzz-") as scratch:
@@ -473,7 +528,7 @@ def run_gate(args, destination):
                 counts["go_allows" if rule is None else "go_denies"] += 1
                 if rule == "go-failed":
                     go_failures.append(command)
-                if (py or args.later) and rule is None:
+                if (py or args.later or args.zsh) and rule is None:
                     candidates.append(command)
                 if syntax:
                     syntax_failures.append(command)
@@ -497,7 +552,8 @@ def run_gate(args, destination):
         **({"wrappers": True} if args.wrappers else {}),
         **counts,
         **({"later": True} if args.later else {}),
-        ("go_allows_checked" if args.later else "python_denies_go_allows"): len(candidates),
+        **({"zsh": True} if args.zsh else {}),
+        ("go_allows_checked" if args.later or args.zsh else "python_denies_go_allows"): len(candidates),
         "oracle_checked": 0 if args.no_oracle else len(candidates),
         "oracle_hits": len(hits),
         "oracle_unchecked": len(unchecked),

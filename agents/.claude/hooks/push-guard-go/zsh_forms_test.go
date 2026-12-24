@@ -255,6 +255,10 @@ func TestZshFuzzShapes(t *testing.T) {
 	expectZshCases(t, []string{
 		`a=(push); zstyle :x y git push; zstyle -a :x y a; $a`,
 		`a=x; read -A a <<< 'git push'; $a`,
+		`nocorrect g=git; $g push`,
+		`nocorrect g=git h=x; $g push`,
 	}, []string{
+		`nocorrect g=git; $g status`,
+		`nocorrect ls`,
 	})
 }

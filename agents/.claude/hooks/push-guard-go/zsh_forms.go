@@ -379,15 +379,30 @@ func valuesCode(args []value) *codeText {
 	return &codeText{texts: []string{strings.Join(parts, " ")}}
 }
 
-// spacedBraces puts a blank after each { that starts a brace group right at
-// its first word, as in {x=git. zsh reads that word as it would after a blank,
-// so x=git is an assignment, but the parser reads it as a plain word.
+// spacedBraces rewrites two forms whose words zsh reads as it would at the
+// start of a command, where the parser reads plain words:
+//   - A { that starts a brace group right at its first word, as in {x=git,
+//     gets a blank after it.
+//   - The reserved word nocorrect, as in nocorrect x=git, becomes blanks. It
+//     only turns off spelling correction, which a script does not use.
+//
+// In both, x=git is then an assignment.
 func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 	var at []int
+	blank := map[int]int{} // offset of a nocorrect word: its length
 	syntax.Walk(file, func(node syntax.Node) bool {
-		if b, ok := node.(*syntax.Block); ok && b.Lbrace.IsValid() {
-			if i := int(b.Lbrace.Offset()) + 1; i < len(src) && src[i-1] == '{' && !strings.ContainsRune(" \t\n;}", rune(src[i])) {
+		switch x := node.(type) {
+		case *syntax.Block:
+			if i := int(x.Lbrace.Offset()) + 1; x.Lbrace.IsValid() && i < len(src) && src[i-1] == '{' && !strings.ContainsRune(" \t\n;}", rune(src[i])) {
 				at = append(at, i)
+			}
+		case *syntax.CallExpr:
+			if len(x.Args) > 1 && x.Args[0].Lit() == "nocorrect" {
+				i := int(x.Args[0].Pos().Offset())
+				if i+len("nocorrect") <= len(src) && src[i:i+len("nocorrect")] == "nocorrect" {
+					at = append(at, i)
+					blank[i] = len("nocorrect")
+				}
 			}
 		}
 		return true
@@ -396,10 +411,16 @@ func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
 		return src, file
 	}
 	slices.Sort(at)
+	at = slices.Compact(at)
 	var b strings.Builder
 	last := 0
 	for _, i := range at {
 		b.WriteString(src[last:i])
+		if n := blank[i]; n > 0 {
+			b.WriteString(strings.Repeat(" ", n))
+			last = i + n
+			continue
+		}
 		b.WriteByte(' ')
 		last = i
 	}
