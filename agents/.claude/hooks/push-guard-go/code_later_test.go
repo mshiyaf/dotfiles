@@ -248,6 +248,9 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		`parallel --rpl '{x} s/a/b/' {x} ::: 'git push'`,
 		`echo 'git push' | parallel -I, ,`,
 		`echo 'git push' | tr a b | parallel {}`,
+		`parallel ::: ls '{git push}'`,
+		`parallel '{git push}' ::: x`,
+		"ssh host <<'E'\necho `date # \\` `; git -c alias.p=push p\nE",
 	}, []string{
 		`parallel ::: ls 'git status'`,
 		`echo 'git status' | parallel`,

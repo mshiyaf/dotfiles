@@ -77,7 +77,8 @@ func unknownInput() value { return value{multi: true, array: true} }
 // parallelJobs reads the input lines and arguments that parallel, without a
 // template, runs as commands. args starts at the first input marker.
 func (w *walker) parallelJobs(args []value, ctx gitContext) *finding {
-	if f := w.inputCode(bash, ctx); f != nil {
+	// The user's shell runs the jobs.
+	if f := first(w.inputCode(bash, ctx), w.inputCode(zsh, ctx)); f != nil {
 		return f
 	}
 	choices := [][]value{nil}
@@ -103,7 +104,8 @@ func (w *walker) parallelJobs(args []value, ctx gitContext) *finding {
 	}
 	for _, job := range choices {
 		if len(job) > 0 {
-			if f := w.laterCode(w.joinedCode(job), bash, ctx); f != nil {
+			c := w.joinedCode(job)
+			if f := first(w.laterCode(c, bash, ctx), w.laterCode(c, zsh, ctx)); f != nil {
 				return f
 			}
 		}
@@ -221,7 +223,8 @@ func replacedJob(template string, job []string, quoted bool) (text string, ok bo
 
 var parallelReplacement = regexp.MustCompile(`\{(\d*)(\.|/|//|/\.)?\}`)
 
-// replacedJobs reads the template with each job in its replacement strings.
+// replacedJobs reads the template with each job in its replacement strings, or
+// after it when it has none.
 func (w *walker) replacedJobs(template []value, jobs [][]value, ctx gitContext) *finding {
 	c := w.joinedCode(template)
 	for _, job := range jobs {
@@ -232,9 +235,13 @@ func (w *walker) replacedJobs(template []value, jobs [][]value, ctx gitContext) 
 			uncertain = uncertain || !v.known
 		}
 		for _, quoted := range []bool{false, true} {
+			if quoted && len(job) == 0 {
+				continue
+			}
 			text, ok := replacedJob(c.texts[0], words, quoted)
 			if !ok {
-				return nil
+				all, _ := replacedJob("{}", words, quoted)
+				text = c.texts[0] + " " + all
 			}
 			code := &codeText{texts: []string{text}, uncertain: uncertain, mentions: c.mentions}
 			if strings.HasPrefix(c.texts[0], "{") {
@@ -242,7 +249,7 @@ func (w *walker) replacedJobs(template []value, jobs [][]value, ctx gitContext) 
 				code.mentions = code.mentions || ctx.inputMentions() ||
 					slices.ContainsFunc(job, func(v value) bool { return mentionsPush(v.text) || w.wordMentions(v.word) })
 			}
-			if f := w.laterCode(code, bash, ctx); f != nil {
+			if f := first(w.laterCode(code, bash, ctx), w.laterCode(code, zsh, ctx)); f != nil {
 				return f
 			}
 		}

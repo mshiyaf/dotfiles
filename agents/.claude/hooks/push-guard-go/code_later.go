@@ -23,6 +23,15 @@ func (w *walker) valueCode(v value) *codeText {
 	return c
 }
 
+// unreadPush reports code that mentions a push and does not parse, so that
+// walking it shows only what comes before the error.
+func unreadPush(src string, d dialect) bool {
+	if !mentionsPush(strings.ReplaceAll(src, unknownField, "")) {
+		return false
+	}
+	return !parses(src, d)
+}
+
 func parses(src string, d dialect) bool {
 	_, err := syntax.NewParser(syntax.Variant(d.lang())).Parse(strings.NewReader(src), "")
 	return err == nil
@@ -35,7 +44,7 @@ func (w *walker) laterCode(c *codeText, d dialect, ctx gitContext) *finding {
 		return f
 	}
 	for _, text := range c.texts {
-		if mentionsPush(text) && !parses(text, d) {
+		if unreadPush(text, d) {
 			return &finding{Rule: "code-mentions-push", Detail: "code that mentions a push and does not parse"}
 		}
 	}
@@ -145,7 +154,7 @@ func (w *walker) promptCode(c *codeText, ctx gitContext) *finding {
 			for _, d := range []dialect{bash, zsh} {
 				// A here-document has the same expansions and no others.
 				doc := ": <<" + promptEnd + "\n" + src + "\n" + promptEnd
-				if mentionsPush(src) && !parses(doc, d) {
+				if !parses(doc, d) && mentionsPush(strings.ReplaceAll(src, unknownField, "")) {
 					return &finding{Rule: "code-mentions-push", Detail: "a prompt that mentions a push and does not parse"}
 				}
 				if f := w.inspection.walkSource(doc, d, false, w.depth+1, w.childContext(ctx), nil); f != nil {

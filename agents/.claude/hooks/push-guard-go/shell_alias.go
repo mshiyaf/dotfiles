@@ -144,7 +144,7 @@ func (w *walker) aliasCode(src string, base gitContext) *finding {
 				return &finding{Rule: "word-limit", Detail: "shell aliases expand to too much text"}
 			}
 			text = next
-			if mentionsPush(text) && !parses(text, w.dialect) {
+			if unreadPush(text, w.dialect) {
 				return &finding{Rule: "code-mentions-push", Detail: "an alias that mentions a push and does not parse"}
 			}
 			if f := w.inspection.walkSource(text, w.dialect, false, w.depth+1, base, nil); f != nil {

@@ -155,7 +155,7 @@ func (w *walker) inputCode(d dialect, ctx gitContext) *finding {
 	// A shell started by this code reads the rest of the same text.
 	ctx.input = nil
 	for ; in != nil; in = in.outer {
-		if f := w.checkCode(in.content(), d, ctx); f != nil {
+		if f := w.laterCode(in.content(), d, ctx); f != nil {
 			return f
 		}
 	}
