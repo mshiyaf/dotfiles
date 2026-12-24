@@ -72,6 +72,9 @@ func heredocInQuotes(text string) bool {
 
 var heredocAtStart = regexp.MustCompile(`^<<-?[ \t]*['"\\\w]`)
 
+// gitOptionVariable matches git -C $x log, in code that does not parse.
+var gitOptionVariable = regexp.MustCompile(`(?:^|[\s;&|(/])git\s+-[^\n;&|]*\$`)
+
 // looksLikeGit reports a word with a glob or a brace, such as gi? or }git, that
 // push-guard.py took for git or for a command that runs its arguments.
 func looksLikeGit(word string) bool {

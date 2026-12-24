@@ -37,6 +37,9 @@ func TestInheritedProgramWithOddQuotes(t *testing.T) {
 		`a=(git push); $g push`,
 		`$x gi? log`,
 		`$x origin push!`,
+		// The parser does not read an array assignment before a command.
+		`bash -c "A[1]=2 git -C $d log"`,
+		`bash -c "A[1]=2 git -c alias.p=$y p"`,
 		"echo # don't\n$g push\necho # it's",
 		`echo $'a\'b'; $g push # don't`,
 		`$x log; echo {push,x}`,

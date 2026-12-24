@@ -128,6 +128,10 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		if !base.generated {
 			return nil
 		}
+		if in.inference && !base.elsewhere && gitOptionVariable.MatchString(src) {
+			// Nothing reads the rest: bash -c "A[1]=2 git -C $x log".
+			in.inherited, in.oldDenial = true, true
+		}
 		// The shell runs the statements before the error.
 		file = &syntax.File{Stmts: stmtsBeforeError(src, d)}
 		if len(file.Stmts) == 0 {
