@@ -34,11 +34,8 @@ func (c constants) inheritConstants(outer constants) {
 
 // unknownCode checks a code string with unknown parts, such as sh -c "$x".
 func (w *walker) unknownCode(v value, d dialect, ctx gitContext) *finding {
-	c := &codeText{texts: []string{v.code()}, uncertain: true}
-	c.mentions = mentionsPush(v.text) || w.wordMentions(v.word) || ctx.inputMentions()
-	if v.word != nil {
-		c.texts = append(c.texts, w.substTexts(v.word)...)
-	}
+	c := w.valueCode(v)
+	c.mentions = c.mentions || ctx.inputMentions()
 	// The unknown part can be the input, as in sh -c "$(cat)".
 	return first(w.checkCode(c, d, ctx), w.inputCode(d, ctx))
 }

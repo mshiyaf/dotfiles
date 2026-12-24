@@ -244,6 +244,8 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			return w.source(args, ctx)
 		case "emulate":
 			return w.emulate(args, ctx)
+		case "trap":
+			return w.trap(args, ctx)
 		}
 	}
 	if w.inference && suPrograms[prog] {
