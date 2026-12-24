@@ -116,6 +116,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 	if len(aliasArgs) > 0 {
 		src += ` "$@"`
 	}
+	if in.inference {
+		in.oddQuotes = in.oddQuotes || quotesUnreadable(src, 0)
+	}
 	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
 	file, err := parser.Parse(strings.NewReader(src), "")
 	if err != nil {

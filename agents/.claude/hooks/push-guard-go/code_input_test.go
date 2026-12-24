@@ -269,9 +269,12 @@ func TestCodeBeforeSyntaxError(t *testing.T) {
 		"eval \"git p\\${y}ush $x\n'\"",
 		"source <(echo \"git p\\${y}ush $x\n'\")",
 		"bash <<E\nif :; then\ngit p\\${y}ush $x\nfi\n'\nE\n",
-	}, []string{
+		// x can hold '; git push', and push-guard.py denied these quotes.
 		"bash <<E\ngit status $x\n'\nE\n",
 		"sh <<< \"ls $x\n'\"",
+	}, []string{
+		"bash <<E\ngit status $x\nE\n",
+		"sh <<< \"ls $x\"",
 	})
 }
 

@@ -1217,10 +1217,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     reason: "Python raises ValueError on these apostrophes in comments, heredocs or ANSI-C quotes. (oracle: Phase 4c run, no push in bash, bash extglob, zsh and zsh extendedglob)",
     commands: [
       "# it's fine\nls 2>&1",
-      "$x # it's fine\nls",
-      "$x echo $'a\\'b'",
-      "$x echo a # don't",
-      "$x python3 -c \"print(1)\" # what's",
       "A=$B # it's fine\nls",
       "A=$B echo $'a\\'b'",
       "A=$B echo a # don't",
@@ -1279,7 +1275,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
   {
     reason: "Python raises ValueError on the apostrophe in the heredoc passed to node through hc run. (oracle: parked run, hc unexercised, representative shell source produced no push)",
     commands: [
-      "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
       "A=$B hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
       "bash -c 'hc run --bg --name sample '\\''node - <<'\\''\\'\\'''\\''NODE'\\''\\'\\'''\\''\n// it'\\''\\'\\'''\\''s JavaScript data\nconsole.log(1)\nNODE\n'\\'''",
       "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n' 2>&1",

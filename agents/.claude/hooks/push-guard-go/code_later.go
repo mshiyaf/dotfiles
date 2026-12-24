@@ -48,6 +48,9 @@ func (w *walker) laterCode(c *codeText, d dialect, ctx gitContext) *finding {
 		return f
 	}
 	for _, text := range c.texts {
+		if strings.ContainsAny(text, "$`") && !parses(text, d) {
+			w.inspection.inherited = true // Nothing has read its variables.
+		}
 		if unreadPush(text, d) {
 			return &finding{Rule: "code-mentions-push", Detail: "code that mentions a push and does not parse"}
 		}
@@ -62,6 +65,7 @@ var trapOption = regexp.MustCompile(`^-[lpP]*$`)
 
 // trap reads the code operand of trap, for any signal.
 func (w *walker) trap(args []value, ctx gitContext) *finding {
+	ctx.shellText = true // Its variables expand now, and the shell splits them later.
 	for _, a := range args {
 		if a.known && a.text == "--" {
 			continue

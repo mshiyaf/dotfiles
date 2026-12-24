@@ -430,7 +430,14 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 			}
 		case "watch":
 			if !invocation.exec {
-				return w.wrapperCode(child, ctx)
+				f := w.wrapperCode(child, ctx)
+				if f == nil && w.inference {
+					// Its shell splits the joined words again.
+					if f = w.checkCode(w.joinedCode(child), bash, ctx); f != nil && f.Rule != "push" {
+						f = nil
+					}
+				}
+				return f
 			}
 		case "parallel":
 			if w.inference && invocation.ownStrings {

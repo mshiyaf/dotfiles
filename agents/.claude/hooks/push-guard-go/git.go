@@ -126,8 +126,11 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			if a.multi || !strings.HasPrefix(a.prefix, "-") {
 				return unknownGitSubcommand()
 			}
-			if ctx.shellText && splitsAgain(a) {
-				return gitOptionFields()
+			if splitsAgain(a) {
+				if ctx.shellText {
+					return gitOptionFields()
+				}
+				w.inspection.inherited = true
 			}
 			name, _, attached := strings.Cut(a.prefix, "=")
 			if attached {
@@ -187,8 +190,11 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 			}
 			i++
 			v := args[i]
-			if ctx.shellText && splitsAgain(v) {
-				return gitOptionFields()
+			if splitsAgain(v) {
+				if ctx.shellText {
+					return gitOptionFields()
+				}
+				w.inspection.inherited = true
 			}
 			if v.multi || v.brace {
 				if !opt.path || !w.oneFolder(v) {
