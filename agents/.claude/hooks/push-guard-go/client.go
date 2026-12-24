@@ -27,13 +27,6 @@ var (
 // the payload. The extra check follows the unchanged one, so it can only add
 // denials.
 func decideClient(raw []byte, readings []reading, client string) (string, *finding) {
-	if client != "" {
-		// Command Code does not say which shell runs its commands.
-		readings = slices.Clone(readings)
-		for i := range readings {
-			readings[i].ownZsh = false
-		}
-	}
 	shown, f := decide(raw, readings)
 	if f != nil || client != commandCode {
 		return shown, f

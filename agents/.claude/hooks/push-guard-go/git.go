@@ -191,18 +191,8 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 				return gitOptionFields()
 			}
 			if v.multi || v.brace {
-				one, empty := false, false
-				if opt.path {
-					one, empty = w.oneFolder(v)
-				}
-				if !one {
+				if !opt.path || !w.oneFolder(v) {
 					return gitOptionFields()
-				}
-				if empty {
-					// Without the value the option takes the next word.
-					if f := w.gitOptionValue(args, i, ctx, name, aliasDepth, branches); f != nil {
-						return f
-					}
 				}
 			}
 			if f := w.optionCode(name, v, ctx); f != nil {

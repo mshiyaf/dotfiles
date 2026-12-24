@@ -1,70 +1,74 @@
 package main
 
-import (
-	"encoding/json"
-	"testing"
-)
+import "testing"
 
-// zsh does not split an unquoted $VAR, so in an agent that runs zsh the value
-// of git -C is one folder, or nothing.
+// git -C $VAR is one folder only when the text itself gives VAR such a value. An
+// inherited VAR can be '. push' in a shell that splits it, or an array.
 func TestFolderFromVariable(t *testing.T) {
-	for _, c := range []string{
+	expectCases(t, []string{
+		// VAR is inherited.
 		`git -C $VAR log`,
 		`git -C ${VAR} diff --stat`,
 		`git -C $VAR/sub status`,
 		`git -C $HOME/dev/x log --oneline -5 | head`,
-		`VAR=/x; git -C $VAR log`,
 		`cd /x && git --git-dir $VAR status`,
-		`for d in a b; do git -C $d status; done`,
-	} {
-		expectRule(t, c, "zsh", "")
-		for _, d := range []string{"bash", "both"} {
-			expectRule(t, c, d, "git-option-fields")
-		}
-	}
-	for _, c := range []string{
-		`git -C $VAR push`,
-		`git -C $VAR $cmd`,
-		`git -C $VAR log push`, // $VAR can be empty: git -C log push
-		`git -C $VAR stash push`,
-		`VAR='. push'; git -C $VAR log; setopt shwordsplit`,
-		`setopt shwordsplit; git -C $VAR log`,
-		`builtin setopt shwordsplit; git -C $VAR log`,
-		`s=setopt; $s shwordsplit; git -C $VAR log`,
-		`emulate sh; git -C $VAR log`,
-		`eval "$x"; git -C $VAR log`,
-		`source ./env; git -C $VAR log`,
-		`options[shwordsplit]=on; git -C $VAR log`,
+		`D=/x; git -C $D/$VAR log`,
+		// Its value is not plain.
+		`VAR='. push'; git -C $VAR log`,
+		`VAR='*'; git -C $VAR log`,
+		`VAR=; git -C $VAR log push`,
+		`VAR=~/x; git -C $VAR log`,
+		`VAR=$HOME/x; git -C $VAR log`,
+		`VAR=$(pwd); git -C $VAR log`,
+		`VAR=/x; VAR+=' push'; git -C $VAR log`,
+		`VAR=/x; [ -d y ] && VAR='. push'; git -C $VAR log`,
 		`VAR=(. push); git -C $VAR log`,
-		`read -A VAR; git -C $VAR log`,
-		`: ${(A)VAR::=. push}; git -C $VAR log`,
-		`n=VAR; set -A "$n" . push; git -C $VAR log`,
-		`typeset -a VAR; git -C $VAR log`,
+		`for d in a '. push'; do git -C $d status; done`,
+		`for d in *; do git -C $d status; done`,
+		`for d in; do :; done; git -C $d status`,
+		`for d; do git -C $d status; done`,
+		// The assignment may not have run, or not in this shell.
+		`git -C $VAR log; VAR=/x`,
+		`VAR=/x git -C $VAR log`,
+		`false && VAR=/x; git -C $VAR log`,
+		`true || VAR=/x; git -C $VAR log`,
+		`(VAR=/x); git -C $VAR log`,
+		`VAR=/x | cat; git -C $VAR log`,
+		`VAR=/x & git -C $VAR log`,
+		`f() { VAR=/x; }; git -C $VAR log`,
+		`if ls; then VAR=/x; fi; git -C $VAR log`,
+		`while git -C $VAR log; do VAR=/x; done`,
+		`for d in a b; do ls; done; git -C $e log`,
+		// Something else can change it, or how it splits.
+		`VAR=/x; unset VAR; git -C $VAR log push`,
+		`VAR=/x; read VAR; git -C $VAR log`,
+		`VAR=/x; n=VAR; printf -v "$n" '. push'; git -C $VAR log`,
+		`VAR=/x; eval "$y"; git -C $VAR log`,
+		`VAR=/x; source ./env; git -C $VAR log`,
+		`VAR=/x; typeset -a VAR; git -C $VAR log`,
+		`VAR=xpushx; IFS=x; git -C $VAR log`,
 		`git -C $path log`,
 		`git -C $@ log`,
 		`git -C $1 log`,
-		`git -C $=VAR log`,
-		`git -C ${=VAR} log`,
-		`git -C $~VAR log`,
-		`git -C $VAR* log`,
-		`git -C $(pwd) log`,
-		`git -C {$VAR,push} log`,
-		`git -c $VAR log`,
+		`VAR=/x; git -C {$VAR,push} log`,
+		`VAR=/x; git -C $VAR* log`,
+		`VAR=/x; git -C $VAR push`,
+		`VAR=/x; git -C $VAR $cmd`,
+		`VAR=/x; git -C $VAR stash push; git push`,
 		`bash -c 'git -C $VAR log'`,
-	} {
-		for _, d := range allDialects {
-			if f := check(t, c, d); f == nil {
-				t.Errorf("%q (%s): want deny, got allow", c, d)
-			}
-		}
-	}
-	// Command Code may run another shell.
-	raw, err := json.Marshal(map[string]any{"tool_name": "shell", "tool_input": map[string]any{"command": `git -C $VAR log`}})
-	if err != nil {
-		t.Fatal(err)
-	}
-	r, _ := readingsFor("zsh")
-	if _, f := decideClient(raw, r, commandCode); f == nil {
-		t.Error("--client commandcode: want deny, got allow")
-	}
+	}, []string{
+		`VAR=/x; git -C $VAR log`,
+		`VAR=/x; git -C ${VAR} log --oneline`,
+		`VAR="/x/y-z" && git -C $VAR/sub status`,
+		`cd /x && VAR=/y && git -C $VAR status`,
+		"VAR=/x\nls\ngit -C $VAR log | head",
+		`export VAR=/x; git --git-dir $VAR status`,
+		`VAR=/x; (cd y; git -C $VAR log)`,
+		`VAR=/x; if ls; then git -C $VAR log; fi`,
+		`VAR=/x; echo "$(git -C $VAR log)"`,
+		`A=/x; B=y; git -C $A/$B log`,
+		`for d in a b; do git -C $d status; done`,
+		`R=/r; for d in a b; do echo $d; git -C $R/$d status; done`,
+		`git -C "$VAR" log`,
+	})
 }

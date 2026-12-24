@@ -2,18 +2,20 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
 )
 
-// zsh does not split an unquoted $VAR into words, so in git -C $VAR log the
-// value of -C is one folder, or nothing when $VAR is empty. bash splits it, and
-// VAR='. push' makes that a push. Only the text the agent's own zsh runs is
-// read the zsh way (reading.ownZsh, depth 0), and only when nothing in it
-// can turn splitting on or make the variable an array.
+// In git -C $VAR log a shell can split $VAR, and VAR='. push' makes that a push.
+// Whether it does depends on the shell and its options, and an inherited VAR can
+// be an array. So the value is one folder only when the text itself gives VAR a
+// value that no splitting or globbing changes, in this shell, before the use.
 
-var plainFolderText = regexp.MustCompile(`^[A-Za-z0-9_./@%+,-]*$`)
+// plainFolder has no characters of the default IFS and none a glob uses. ~ is out
+// too: it stands for a home folder the text does not show.
+var plainFolder = regexp.MustCompile(`^[A-Za-z0-9_./@%+,:-]+$`)
 
 // zshArrays are zsh's own array parameters, which expand to several words.
 var zshArrays = set("argv", "path", "fpath", "cdpath", "manpath", "mailpath", "module_path", "fignore", "psvar",
@@ -22,42 +24,115 @@ var zshArrays = set("argv", "path", "fpath", "cdpath", "manpath", "mailpath", "m
 	"dis_patchars", "keymaps", "historywords", "match", "mbegin", "mend", "reply", "region_highlight", "signals",
 	"compstate", "words", "errnos", "epochtime")
 
-// optionWriters are the commands that can change zsh's options, run code that
-// does, or fill an array under a name the text does not show.
+// optionWriters are the commands that can write a variable under a name the text
+// does not show, or run code that does.
 var optionWriters = set("setopt", "unsetopt", "emulate", "set", "eval", "source", ".", "trap", "alias", "autoload",
 	"zmodload", "builtin", "command", "noglob", "nocorrect", "-", "read", "print", "printf", "zstyle", "zparseopts",
 	"mapfile", "readarray", "getopts", "vared", "sched", "add-zsh-hook", "zle", "disable", "enable", "coproc")
 
 // oneFolder reports whether v, the value of a git option that names a folder, is
-// at most one word in the agent's zsh, and whether it can be no word at all.
-func (w *walker) oneFolder(v value) (one, empty bool) {
-	if !w.ownZsh || w.depth != 0 || v.known || !v.multi || v.brace || v.array || v.glob || v.limited || v.word == nil {
-		return false, false
+// exactly one word in every shell.
+func (w *walker) oneFolder(v value) bool {
+	if w.depth != 0 || v.known || !v.multi || v.brace || v.array || v.glob || v.limited || v.word == nil {
+		return false
 	}
-	empty = true
-	var names []string
+	found := false
 	for _, part := range v.word.Parts {
 		switch p := part.(type) {
 		case *syntax.Lit:
-			if !plainFolderText.MatchString(p.Value) {
-				return false, false
+			if !plainFolder.MatchString(p.Value) {
+				return false
 			}
-			empty = empty && p.Value == ""
 		case *syntax.ParamExp:
-			if !plainParameter(p) || p.Param.Value == unknownFieldName || zshArrays[p.Param.Value] || w.arrays[p.Param.Value] {
-				return false, false
+			name := p.Param
+			if !plainParameter(p) || name.Value == unknownFieldName || zshArrays[name.Value] || w.arrays[name.Value] ||
+				!w.staysPlain(name.Value) || !setBefore(w.file.Stmts, name.Value, p.Pos().Offset(), false) {
+				return false
 			}
-			names = append(names, p.Param.Value)
+			found = true
 		default:
-			return false, false
+			return false
 		}
 	}
-	for _, name := range names {
-		if !w.staysScalar(name) {
-			return false, false
+	return found
+}
+
+// setBefore reports whether name has been assigned in this shell when the code at
+// the offset runs. set says that it was before list. It only follows the plain
+// constructs; staysPlain has checked what the values are.
+func setBefore(list []*syntax.Stmt, name string, at uint, set bool) bool {
+	for _, s := range list {
+		if s.Pos().Offset() > at {
+			return false
+		}
+		if at < s.End().Offset() {
+			return setInside(s, name, at, set)
+		}
+		set = set || assigns(s, name, false)
+	}
+	return false
+}
+
+func setInside(s *syntax.Stmt, name string, at uint, set bool) bool {
+	in := func(list []*syntax.Stmt) bool {
+		return len(list) > 0 && list[0].Pos().Offset() <= at && at < list[len(list)-1].End().Offset()
+	}
+	switch cmd := s.Cmd.(type) {
+	case *syntax.BinaryCmd:
+		if at < cmd.X.End().Offset() {
+			return setInside(cmd.X, name, at, set)
+		}
+		if !isPipe(cmd) {
+			set = set || assigns(cmd.X, name, cmd.Op == syntax.AndStmt)
+		}
+		return setInside(cmd.Y, name, at, set)
+	case *syntax.Block:
+		if in(cmd.Stmts) {
+			return setBefore(cmd.Stmts, name, at, set)
+		}
+	case *syntax.Subshell:
+		if in(cmd.Stmts) {
+			return setBefore(cmd.Stmts, name, at, set)
+		}
+	case *syntax.ForClause:
+		if in(cmd.Do) {
+			loop, ok := cmd.Loop.(*syntax.WordIter)
+			return setBefore(cmd.Do, name, at, set || ok && loop.Name != nil && loop.Name.Value == name)
+		}
+	case *syntax.IfClause:
+		for c := cmd; c != nil; c = c.Else {
+			if in(c.Then) {
+				return setBefore(c.Then, name, at, set)
+			}
 		}
 	}
-	return len(names) > 0, empty
+	return set
+}
+
+// assigns reports whether s always sets name in this shell, or with succeeded
+// whenever it succeeds.
+func assigns(s *syntax.Stmt, name string, succeeded bool) bool {
+	if s.Background || s.Coprocess || s.Negated || len(s.Redirs) > 0 {
+		return false
+	}
+	var list []*syntax.Assign
+	switch cmd := s.Cmd.(type) {
+	case *syntax.CallExpr:
+		if len(cmd.Args) == 0 {
+			list = cmd.Assigns
+		}
+	case *syntax.DeclClause: // staysPlain allows only export.
+		list = cmd.Args
+	case *syntax.BinaryCmd:
+		return !isPipe(cmd) && (assigns(cmd.X, name, false) ||
+			succeeded && cmd.Op == syntax.AndStmt && (assigns(cmd.X, name, true) || assigns(cmd.Y, name, true)))
+	}
+	for _, a := range list {
+		if a.Name != nil && a.Name.Value == name && !a.Naked {
+			return true
+		}
+	}
+	return false
 }
 
 // plainParameter is $NAME or ${NAME} without flags, subscripts or operators.
@@ -69,10 +144,14 @@ func plainParameter(p *syntax.ParamExp) bool {
 		p.Slice == nil && p.Repl == nil && p.Names == 0 && p.Exp == nil
 }
 
-// staysScalar reports whether name can only hold one string, and zsh's options
-// stay as they are, in the text of this walk. Every place the text has the name
-// must be a plain expansion, a plain assignment or a loop over it.
-func (w *walker) staysScalar(name string) bool {
+// staysPlain reports whether name can only hold plain folders that the text shows,
+// once it is assigned. Every place the text has the name must be a plain
+// expansion, an assignment of such a value or a loop over such values.
+func (w *walker) staysPlain(name string) bool {
+	plain := func(word *syntax.Word) bool {
+		v := evalWord(word)
+		return word != nil && v.known && plainFolder.MatchString(v.text)
+	}
 	ok, seen := true, 0
 	syntax.Walk(w.file, func(n syntax.Node) bool {
 		switch n := n.(type) {
@@ -84,14 +163,12 @@ func (w *walker) staysScalar(name string) bool {
 			if n.Name == nil {
 				break
 			}
-			if n.Name.Value == "options" {
-				ok = false
-			}
-			if n.Name.Value == name && n.Array == nil && n.Index == nil && !n.Append && !n.Naked {
+			if n.Name.Value == name && n.Array == nil && n.Index == nil && !n.Append && !n.Naked && plain(n.Value) {
 				seen++
 			}
 		case *syntax.WordIter:
 			if n.Name != nil && n.Name.Value == name {
+				ok = len(n.Items) > 0 && !slices.ContainsFunc(n.Items, func(word *syntax.Word) bool { return !plain(word) })
 				seen++
 			}
 		case *syntax.DeclClause:
@@ -106,7 +183,7 @@ func (w *walker) staysScalar(name string) bool {
 		}
 		return ok
 	})
-	return ok && seen == countWord(w.fileText, name)
+	return ok && seen == countWord(w.fileText, name) && countWord(w.fileText, "IFS") == 0
 }
 
 // countWord counts name in text where it is not part of a longer name.

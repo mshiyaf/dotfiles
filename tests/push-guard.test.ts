@@ -235,6 +235,7 @@ export const deepPushCommands = [
   'git -c "alias.p=$y x" p',
   // An unquoted expansion in git's options may split into a push subcommand.
   "x=' push '; git -C .${x}origin",
+  "git -C $x log",
   "git -c k=$v status",
   "git --git-dir=$x status",
   "git --no-pager$x status",
@@ -242,6 +243,7 @@ export const deepPushCommands = [
   "git -C {a,b} status",
   'git -C "$@" status',
   'git -C "${a[@]}" status',
+  "env -S 'git -C' .${x}origin",
 ];
 
 // Heredoc bodies and single-quoted text are data, never scanned.
@@ -482,10 +484,6 @@ const pythonHeredoc = "python3 - <<'PY'\n# it's Python data\nprint(1)\nPY\n";
 const herdrHeredoc = (tail = "") =>
   "hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n" + tail + "'";
 
-// Pushes only in a shell that splits an unquoted variable, with x='. push':
-// bash does, zsh does not, so an agent that runs zsh may run them.
-const bashSplitCommands = ["git -C $x log", "env -S 'git -C' .${x}origin"];
-
 // Go-only cases from the reviews of Phases 1 and 2.
 const phase2PushCases = [
   'x=C; git "-$x" . push',
@@ -566,13 +564,6 @@ describe("Go reading", () => {
   test.skipIf(!hasGo).each(["zsh", "bash", "both"])("allows every safeCommands entry (%s)", (dialect) => {
     const denied = safeCommands.filter((c) => run(c, dialect) !== null);
     expect(denied).toEqual([]);
-  });
-
-  test.skipIf(!hasGo).each(bashSplitCommands)("denies %p unless the shell is zsh", (command) => {
-    expect(run(command, "both")?.permissionDecision).toBe("deny");
-    expect(run(command, "bash")?.permissionDecision).toBe("deny");
-    expect(run(command, "zsh")).toBeNull();
-    expect(run(`setopt shwordsplit; ${command}`, "zsh")?.permissionDecision).toBe("deny");
   });
 
   test.skipIf(!hasGo)("denies the deep push cases", () => {
@@ -899,8 +890,9 @@ describe("push-guard.sh", () => {
   // with Phase 6. pushes: the same shape with a push still denies.
   const braces = (n: number) => "{a,b,c,d}".repeat(n);
   test.skipIf(!hasGo).each([
-    ["git -C $VAR log", "git -C $VAR push"],
-    ["git -C ${VAR}/sub status", "git -C ${VAR}/sub push"],
+    // VAR's value comes from the text; an inherited one still asks.
+    ["VAR=/x && git -C ${VAR}/sub status", "git -C $VAR log"],
+    ["for d in a b; do git -C $d status; done", "for d in a '. push'; do git -C $d status; done"],
     ["VAR=/x; git -C $VAR log --oneline", "VAR=/x; git -C $VAR push"],
     ['"$VENV/bin/$tool" x', '"$VENV/bin/$tool" push'],
     [`git add src/*/${braces(5)}.*`, `git push origin ${braces(5)}`],
@@ -1291,10 +1283,6 @@ const goAllowsPythonDenies: { reason: string; commands: string[] }[] = [
     ],
   },
   {
-    reason: "zsh keeps an unquoted $x one word, so these stay git -C with a folder; bash and both deny. (oracle: Phase 6 run, no push in zsh with x set to '. push')",
-    commands: bashSplitCommands.flatMap((c) => [c, `ls; ${c}`, `${c} 2>&1`, `A=$B ${c}`]),
-  },
-  {
     reason: "Python raises ValueError on the apostrophe in the heredoc passed to node through hc run. (oracle: parked run, hc unexercised, representative shell source produced no push)",
     commands: [
       "$x hc run --bg --name sample 'node - <<'\\''NODE'\\''\n// it'\\''s JavaScript data\nconsole.log(1)\nNODE\n'",
@@ -1337,7 +1325,7 @@ describe("Go reading against the Python guard", () => {
   const lists = [
     pushCommands, additionalPushCommands, deepPushCommands, dataPushText, safeCommands, expansionSafeCommands,
     quotedPushText, reviewCases, valueErrorCases, phase2PushCases, phase2SafeCases, bareExecutableSafeCases,
-    gitExecutablePushCases, wrapperPushCases, wrapperSafeCases, historicalCases, bashSplitCommands,
+    gitExecutablePushCases, wrapperPushCases, wrapperSafeCases, historicalCases,
     [pythonHeredoc, herdrHeredoc(), herdrHeredoc("git push\n")],
   ];
   const base = [...new Set(lists.flat())];

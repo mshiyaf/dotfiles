@@ -45,7 +45,6 @@ func (d dialect) lang() syntax.LangVariant {
 type reading struct {
 	dialect dialect
 	strict  bool
-	ownZsh  bool // the agent's shell is zsh, whichever dialect this reads (folder_variable.go)
 }
 
 // readingsFor turns --dialect into the readings to run. The agent's own shell
@@ -53,7 +52,7 @@ type reading struct {
 func readingsFor(name string) ([]reading, error) {
 	switch name {
 	case "zsh":
-		return []reading{{zsh, true, true}, {bash, false, true}}, nil
+		return []reading{{dialect: zsh, strict: true}, {dialect: bash}}, nil
 	case "bash":
 		return []reading{{dialect: bash, strict: true}, {dialect: zsh}}, nil
 	case "both", "":
@@ -70,7 +69,6 @@ func (in *inspection) checkString(src string, readings []reading) (f *finding) {
 		}
 	}()
 	for _, rd := range readings {
-		in.ownZsh = rd.ownZsh
 		if f := in.parseAndWalk(src, rd.dialect, rd.strict, 0, gitContext{}); f != nil {
 			return f
 		}
@@ -185,7 +183,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		constants: constants, arrays: arrays, arrayLiterals: literals, cwdChanged: cwdChanged,
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, positionals: args,
-		file: file, fileText: src, ownZsh: in.ownZsh, assigned: new(map[string][]syntax.Node),
+		file: file, fileText: src, assigned: new(map[string][]syntax.Node),
 	}
 	if in.inference {
 		w.unclear = w.unclearVars()
@@ -239,7 +237,6 @@ type walker struct {
 	initEval      *syntax.CallExpr
 	file          *syntax.File
 	fileText      string                    // the text of file
-	ownZsh        bool                      // see reading
 	printDepth    int                       // see printedByCode
 	unclear       map[string]bool           // see unclearVars
 	readTraps     bool                      // printedTexts also reads traps
