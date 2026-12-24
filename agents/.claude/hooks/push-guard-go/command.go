@@ -228,17 +228,23 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		return w.envCall(args, redirs, ctx, depth)
 	case "find":
 		for i, a := range args {
-			if a.known && findExec[a.text] {
-				end := i + 1
-				for ; end < len(args); end++ {
-					if args[end].known && (args[end].text == ";" || args[end].text == "+") {
-						break
-					}
+			if w.inference && !a.known {
+				// It can be -exec, or end with it.
+				if f := w.callWithContext(args[i+1:findCommandEnd(args, i+1)], nil, ctx, depth+1); f != nil {
+					return f
 				}
+			}
+			if a.known && findExec[a.text] {
+				end := findCommandEnd(args, i+1)
 				inner := ctx
 				inner.uncertain = inner.uncertain || strings.HasSuffix(a.text, "dir")
 				if f := w.callWithContext(args[i+1:end], nil, inner, depth+1); f != nil {
 					return f
+				}
+				if named, ok := withFileNames(args[i+1 : end]); ok && w.inference {
+					if f := w.callWithContext(named, nil, inner, depth+1); f != nil {
+						return f
+					}
 				}
 			}
 		}
@@ -429,6 +435,35 @@ func suCode(word string) (code string, attached, found bool) {
 		}
 	}
 	return "", false, false
+}
+
+// findCommandEnd finds the ; or + that ends the command of find -exec.
+func findCommandEnd(args []value, from int) int {
+	for i := from; i < len(args); i++ {
+		if args[i].known && (args[i].text == ";" || args[i].text == "+") {
+			return i
+		}
+	}
+	return len(args)
+}
+
+// withFileNames puts an unknown name in the place of each {}.
+func withFileNames(args []value) (named []value, found bool) {
+	named = slices.Clone(args)
+	for i, a := range args {
+		if !a.known || !strings.Contains(a.text, "{}") {
+			continue
+		}
+		found = true
+		named[i] = value{
+			text:   strings.ReplaceAll(a.text, "{}", ""),
+			prefix: a.text[:strings.Index(a.text, "{}")],
+			suffix: a.text[strings.LastIndex(a.text, "{}")+2:],
+			marked: strings.ReplaceAll(a.text, "{}", unknownField),
+			word:   a.word,
+		}
+	}
+	return named, found
 }
 
 var findExec = set("-exec", "-execdir", "-ok", "-okdir")

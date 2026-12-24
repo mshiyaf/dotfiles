@@ -253,3 +253,22 @@ func TestRedefinedPrinters(t *testing.T) {
 		`echo status | xargs git`,
 	})
 }
+
+// find puts file names in the place of {}, and an unknown word can be -exec.
+func TestFindExecNames(t *testing.T) {
+	expectCases(t, []string{
+		`find push -exec git {} ';'`,
+		`find . -name push -execdir git {} +`,
+		`find . -exec sh -c 'git {}' ';'`,
+		`find . $x git push ';'`,
+		`find . "$x" git push ';'`,
+		`find . -ok git push ';'`,
+		`find . -true -exec true ';' -okdir git push ';'`,
+	}, []string{
+		`find . -name '*.go' -exec git add {} ';'`,
+		`find . -name .git -exec git -C {} status ';'`,
+		`find $dir -name push`,
+		`find . -type f -exec grep -l 'git push' {} +`,
+		`find . -exec sh -c 'ls "$1"' _ {} ';'`,
+	})
+}
