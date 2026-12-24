@@ -176,6 +176,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		file: file, assigned: new(map[string][]syntax.Node),
 	}
 	if in.inference {
+		w.unclear = w.unclearVars()
 		if w.functions != nil && len(w.functions.byName["echo"])+len(w.functions.byName["printf"]) > 0 {
 			w.base.ownPrinters, outer.ownPrinters = true, true
 		}
@@ -217,6 +218,7 @@ type walker struct {
 	initEval      *syntax.CallExpr
 	file          *syntax.File
 	printDepth    int                       // see printedByCode
+	unclear       map[string]bool           // see unclearVars
 	readTraps     bool                      // printedTexts also reads traps
 	sawTrap       *bool                     // set when printedTexts skips one
 	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed

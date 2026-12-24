@@ -12,6 +12,7 @@ import (
 func (w *walker) childContext(ctx gitContext) gitContext {
 	if w.inference {
 		ctx.vars = w.constants
+		ctx.unclear = w.unclear
 	}
 	return ctx
 }

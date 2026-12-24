@@ -19,9 +19,10 @@ type gitContext struct {
 	// What code run by this command starts with (code_input.go).
 	input       *codeInput
 	vars        constants
-	args        []value // positional parameters, for the next parse only
-	interactive bool    // the shell may treat # as an ordinary character
-	generated   bool    // the code may hold unknownField
+	args        []value         // positional parameters, for the next parse only
+	interactive bool            // the shell may treat # as an ordinary character
+	generated   bool            // the code may hold unknownField
+	unclear     map[string]bool // code variables with values that vars does not hold
 	aliases     []shellAlias
 	ownPrinters bool // a function may replace echo or printf
 	aliasesDone bool // the text of the next parse has its aliases replaced

@@ -84,6 +84,42 @@ func TestPromptAndStartupVariables(t *testing.T) {
 	})
 }
 
+// A value can be put together piece by piece. When part of it is out of sight,
+// the guard asks.
+func TestAppendedCodeVariables(t *testing.T) {
+	expectCases(t, []string{
+		`GIT_SSH_COMMAND='git '; GIT_SSH_COMMAND+=push; export GIT_SSH_COMMAND; git fetch`,
+		`GIT_SSH_COMMAND='git pu'; GIT_SSH_COMMAND+=sh git fetch`,
+		`GIT_PAGER=git; GIT_PAGER+=' pu'; GIT_PAGER+=sh; git log`,
+		`GIT_PAGER='git '; GIT_PAGER="${GIT_PAGER}pu"; GIT_PAGER="${GIT_PAGER}sh"; git log`,
+		`a=pu; GIT_EDITOR='git '; GIT_EDITOR+=$a; GIT_EDITOR+=sh; git commit`,
+		`PS4='$(git pu'; PS4+='sh)'; bash -xc :`,
+		`PROMPT_COMMAND='git pu'; PROMPT_COMMAND+=sh; :`,
+		`PROMPT_COMMAND=(git); PROMPT_COMMAND+=' pu'; PROMPT_COMMAND+=sh; :`,
+		`PROMPT_COMMAND[0]='git pu'; PROMPT_COMMAND[0]+=sh; :`,
+		`export GIT_PAGER='git pu'; export GIT_PAGER+=sh; git log`,
+		`export GIT_PAGER='git pu'; builtin export GIT_PAGER+=sh; git log`,
+		`builtin export GIT_PAGER='git pu'; GIT_PAGER+=sh; git log`,
+		`export GIT_PAGER='git pu'; bash -c 'GIT_PAGER+=sh; git log'`,
+		`export GIT_PAGER='git pu'; eval 'GIT_PAGER+=sh'; git log`,
+		`env GIT_PAGER='git pu' bash -c 'GIT_PAGER+=sh; git log'`,
+		`GIT_PAGER=ls; GIT_PAGER=$(printf 'git pu'); bash -c 'GIT_PAGER+=sh; git log'`,
+		`printf -v GIT_PAGER 'git pu'; GIT_PAGER+=sh; git log`,
+		`GIT_PAGER=ls; read GIT_PAGER; GIT_PAGER+=sh; git log`,
+		`GIT_PAGER='git pu'; for i in s h; do GIT_PAGER+=$i; done; git log`,
+		`f() { GIT_PAGER+=sh; }; GIT_PAGER='git pu'; f; git log`,
+		`: ${GIT_PAGER:='git pu'}; GIT_PAGER+=sh; git log`,
+		`for GIT_PAGER in 'git pu'; do :; done; GIT_PAGER+=sh; git log`,
+		`GIT_PAGER+=sh git log`,
+	}, []string{
+		`GIT_SSH_COMMAND=ssh; GIT_SSH_COMMAND+=' -i key'; git fetch`,
+		`GIT_SSH_COMMAND="${GIT_SSH_COMMAND:-ssh} -i key" git fetch`,
+		`PS4='+ '; PS4+='$(date) '; bash -xc :`,
+		`PROMPT_COMMAND=(); PROMPT_COMMAND+=('history -a'); :`,
+		`x='git pu'; x+=sh; echo "$x"`,
+	})
+}
+
 // Git runs these values with sh, on its own or for a pager, an editor or a
 // connection.
 func TestGitProgramSettings(t *testing.T) {

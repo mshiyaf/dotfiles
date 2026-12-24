@@ -1,7 +1,9 @@
 package main
 
 import (
+	"maps"
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -198,7 +200,191 @@ func (w *walker) assignedCode(a *syntax.Assign) *finding {
 			}
 		}
 	}
+	if a.Array == nil && (a.Append || usesVar(a.Value, a.Name.Value)) {
+		return w.appendedCode(a.Name.Value, a.Append)
+	}
 	return nil
+}
+
+func usesVar(word *syntax.Word, name string) bool {
+	found := false
+	if word != nil {
+		syntax.Walk(word, func(n syntax.Node) bool {
+			x, ok := n.(*syntax.ParamExp)
+			found = found || ok && x.Param != nil && x.Param.Value == name
+			return !found
+		})
+	}
+	return found
+}
+
+// appendedCode checks the values that a variable gets piece by piece, with
+// += or by naming itself. A value the guard cannot put together asks. The one
+// exception is a variable that only the environment has set and that names
+// itself, as in PS1="$PS1 x", since += adds to a value but this can replace it.
+func (w *walker) appendedCode(name string, appends bool) *finding {
+	whole := w.wholeValues(name)
+	if whole.unknown || appends && whole.fromOutside {
+		return &finding{Rule: "code-value-unknown", Detail: "part of the value of " + name + ", which is run as code, is not known"}
+	}
+	for _, text := range whole.texts {
+		c := &codeText{texts: []string{text}, uncertain: strings.Contains(text, unknownField)}
+		c.mentions = c.uncertain && mentionsPush(strings.ReplaceAll(text, unknownField, ""))
+		if f := w.varCode(name, c, nil, w.base); f != nil {
+			return f
+		}
+	}
+	return nil
+}
+
+// wholeValue is what is known about a variable that is written piece by piece.
+type wholeValue struct {
+	texts       []string // possible values, in the order the text writes them
+	unknown     bool     // a piece was added to a value that is not known
+	fromOutside bool     // a piece was added to the value in the environment
+}
+
+// wholeValues follows the writes to a variable in the order of the text.
+func (w *walker) wholeValues(name string) wholeValue {
+	texts, written := w.base.vars[name]
+	whole := wholeValue{texts: slices.Clone(texts)}
+	hidden := w.base.unclear[name] || written && len(texts) == 0 // some possible value is not in texts
+	repeats := 0                                                 // loops and functions around the node
+	grows := func() {
+		whole.unknown = whole.unknown || hidden || repeats > 0
+		whole.fromOutside = whole.fromOutside || len(whole.texts) == 0
+	}
+	add := func(texts []string) {
+		for _, text := range texts {
+			if len(whole.texts) >= maxFieldChoices {
+				hidden, whole.unknown = true, true
+			} else if !slices.Contains(whole.texts, text) {
+				whole.texts = append(whole.texts, text)
+			}
+		}
+	}
+	extend := func(pieces []string) {
+		grows()
+		for _, text := range slices.Clone(whole.texts) {
+			for _, piece := range pieces {
+				add([]string{text + piece})
+			}
+		}
+	}
+	valueOf := func(word *syntax.Word) []string {
+		if usesVar(word, name) {
+			grows()
+			// Read the word with the values so far.
+			child := *w
+			child.constants = maps.Clone(w.constants)
+			child.constants[name] = slices.Clone(whole.texts)
+			return child.wordCode(word).texts
+		}
+		return w.wordCode(word).texts
+	}
+	var open []bool
+	syntax.Walk(w.file, func(n syntax.Node) bool {
+		if n == nil {
+			if last := len(open) - 1; open[last] {
+				repeats--
+			}
+			open = open[:len(open)-1]
+			return true
+		}
+		repeated := false
+		switch x := n.(type) {
+		case *syntax.ForClause, *syntax.WhileClause, *syntax.FuncDecl:
+			repeated = true
+		case *syntax.Assign:
+			if x.Name == nil || x.Name.Value != name || x.Naked {
+				break
+			}
+			switch {
+			case x.Array != nil:
+				for _, e := range x.Array.Elems {
+					if e.Value != nil {
+						add(w.wordCode(e.Value).texts)
+					}
+				}
+			case x.Append && x.Value != nil:
+				extend(valueOf(x.Value))
+			case x.Value != nil:
+				add(valueOf(x.Value))
+			default:
+				add([]string{""})
+			}
+		case *syntax.WordIter:
+			if x.Name != nil && x.Name.Value == name {
+				for _, item := range x.Items {
+					add(w.wordCode(item).texts)
+				}
+			}
+		case *syntax.ParamExp:
+			if x.Param != nil && x.Param.Value == name && x.Exp != nil && x.Exp.Word != nil &&
+				(x.Exp.Op == syntax.AssignUnset || x.Exp.Op == syntax.AssignUnsetOrNull) {
+				add(w.wordCode(x.Exp.Word).texts)
+			}
+		case *syntax.CallExpr:
+			for _, word := range x.Args {
+				v := evalWord(word)
+				rest, ok := strings.CutPrefix(v.text, name)
+				if !ok && strings.TrimPrefix(v.text, "-v") != name {
+					continue
+				}
+				switch {
+				case !ok || rest == "" || rest[0] == '[':
+					// read, printf -v and others can write it.
+					hidden = true
+				case rest[0] == '=' || strings.HasPrefix(rest, "+="):
+					for _, a := range w.operandValues(word) {
+						_, text, _ := strings.Cut(a.code(), "=")
+						if rest[0] == '+' {
+							extend([]string{text})
+						} else {
+							add([]string{text})
+						}
+					}
+				}
+			}
+		}
+		if repeated {
+			repeats++
+		}
+		open = append(open, repeated)
+		return true
+	})
+	return whole
+}
+
+// unclearVars lists the variables run as code that the text can give a value
+// which constants does not hold.
+func (w *walker) unclearVars() map[string]bool {
+	unclear := w.base.unclear
+	mark := func(name string) {
+		if isCodeVar(name) && !unclear[name] {
+			unclear = maps.Clone(unclear)
+			if unclear == nil {
+				unclear = map[string]bool{}
+			}
+			unclear[name] = true
+		}
+	}
+	syntax.Walk(w.file, func(n syntax.Node) bool {
+		switch x := n.(type) {
+		case *syntax.Assign:
+			if x.Name != nil && !x.Naked && !literalAssignment(x).known {
+				mark(x.Name.Value)
+			}
+		case *syntax.CallExpr:
+			for _, word := range x.Args {
+				name, _, _ := strings.Cut(evalWord(word).text, "=")
+				name, _, _ = strings.Cut(strings.TrimPrefix(name, "-v"), "[")
+				mark(strings.TrimSuffix(name, "+"))
+			}
+		}
+		return true
+	})
+	return unclear
 }
 
 // exportsFunction notes an option such as -f of export and declare. A child
@@ -252,6 +438,11 @@ func (w *walker) operandsCode(args []value, ctx gitContext) *finding {
 		}
 		if f := w.varCode(name, c, a.word, ctx); f != nil {
 			return f
+		}
+		if appends := strings.HasPrefix(a.prefix, name+"+="); appends || usesVar(a.word, name) {
+			if f := w.appendedCode(name, appends); f != nil {
+				return f
+			}
 		}
 	}
 	return nil
