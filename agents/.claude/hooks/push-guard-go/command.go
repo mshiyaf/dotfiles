@@ -637,7 +637,13 @@ func (w *walker) wrapperCodeWithArgs(args, appended []value, ctx gitContext) *fi
 	if f == nil && w.inference && slices.ContainsFunc(args, func(a value) bool { return !a.known && a.multi }) {
 		f = w.wrapperCodeReading(args, appended, ctx, true)
 	}
-	return f
+	if f != nil || !w.inference {
+		return f
+	}
+	if c := w.joinedCode(args); c.uncertain && (c.mentions || ctx.inputMentions()) {
+		return &finding{Rule: "code-mentions-push", Detail: "a command line that mentions a push has an unknown part"}
+	}
+	return nil
 }
 
 // wrapperCodeReading reads the joined words as code. With split, a word that

@@ -272,3 +272,18 @@ func TestFindExecNames(t *testing.T) {
 		`find . -exec sh -c 'ls "$1"' _ {} ';'`,
 	})
 }
+
+// The command line of watch, script and su can have a part the guard cannot
+// read.
+func TestJoinedCodeMentions(t *testing.T) {
+	expectCases(t, []string{
+		`watch "$(printf '%s' 'git push' | cat)"`,
+		`watch -n 5 "$(tr a b <<< 'git push')"`,
+		`script -qc "$(tr a b <<< 'git push')"`,
+		`su -c "$(tr a b <<< 'git push')"`,
+		`echo 'git push' | { read c; watch "$c"; }`,
+	}, []string{
+		`watch "git log $x"`,
+		`watch "ls $dir"; echo git push`,
+	})
+}
