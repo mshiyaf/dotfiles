@@ -2,6 +2,7 @@ package main
 
 import (
 	"regexp"
+	"slices"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -284,4 +285,36 @@ func valuesCode(args []value) *codeText {
 		parts[i] = a.code()
 	}
 	return &codeText{texts: []string{strings.Join(parts, " ")}}
+}
+
+// spacedBraces puts a blank after each { that starts a brace group right at
+// its first word, as in {x=git. zsh reads that word as it would after a blank,
+// so x=git is an assignment, but the parser reads it as a plain word.
+func spacedBraces(src string, file *syntax.File) (string, *syntax.File) {
+	var at []int
+	syntax.Walk(file, func(node syntax.Node) bool {
+		if b, ok := node.(*syntax.Block); ok && b.Lbrace.IsValid() {
+			if i := int(b.Lbrace.Offset()) + 1; i < len(src) && src[i-1] == '{' && !strings.ContainsRune(" \t\n;}", rune(src[i])) {
+				at = append(at, i)
+			}
+		}
+		return true
+	})
+	if len(at) == 0 {
+		return src, file
+	}
+	slices.Sort(at)
+	var b strings.Builder
+	last := 0
+	for _, i := range at {
+		b.WriteString(src[last:i])
+		b.WriteByte(' ')
+		last = i
+	}
+	b.WriteString(src[last:])
+	spaced, err := syntax.NewParser(syntax.Variant(syntax.LangZsh)).Parse(strings.NewReader(b.String()), "")
+	if err != nil {
+		return src, file
+	}
+	return b.String(), spaced
 }

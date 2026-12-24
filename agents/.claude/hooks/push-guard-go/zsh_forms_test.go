@@ -16,6 +16,20 @@ func expectZshAllow(t *testing.T, cmds ...string) {
 	}
 }
 
+// expectZshCases checks commands that push in zsh only: the zsh and both
+// readings deny them, and every reading allows the allow cases.
+func expectZshCases(t *testing.T, deny, allow []string) {
+	t.Helper()
+	for _, c := range deny {
+		for _, d := range []string{"zsh", "both"} {
+			if f := check(t, c, d); f == nil {
+				t.Errorf("%q (%s): want deny, got allow", c, d)
+			}
+		}
+	}
+	expectCases(t, nil, allow)
+}
+
 // Glob qualifiers can run code for each file that matches.
 func TestGlobQualifierCode(t *testing.T) {
 	expectCases(t, []string{
@@ -141,4 +155,18 @@ func TestChangedValues(t *testing.T) {
 		`x='echo git push'; ${=x}`,
 		`x='git log'; ${=x}`,
 	)
+}
+
+// A zsh brace group can start right at its first word, and that word is still
+// an assignment.
+func TestBraceAtFirstWord(t *testing.T) {
+	expectZshCases(t, []string{
+		"{aliases[g]=git\neval 'g push'}",
+		"{aliases[g]=git\ng push}",
+		"{aliases[g]=git\neval 'g push'\n}",
+		"{x=git\n$x push}",
+	}, []string{
+		"{aliases[g]=git\ng status}",
+		"{x=git\n$x status}",
+	})
 }

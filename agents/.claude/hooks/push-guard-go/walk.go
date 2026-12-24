@@ -131,6 +131,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 			return nil
 		}
 	}
+	if in.forms && d == zsh {
+		src, file = spacedBraces(src, file)
+	}
 	if f := checkDollarContinuation(src, file); f != nil {
 		return f
 	}
