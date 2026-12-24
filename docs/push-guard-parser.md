@@ -647,7 +647,7 @@ The first gate run had 96.
 Part (a) of Phase 3 covers code that reaches a shell.
 It is implemented on `feat/push-guard-p3a`, one commit per class or sub-shape, each with tests that failed first.
 All of it sits behind the inference switch, so the baseline reading is unchanged.
-Part (b) is covered under "Phase 3b status"; part (c) is still open.
+Parts (b) and (c) are covered under "Phase 3b status" and "Phase 3c status".
 
 ### What the Go reading covers
 
@@ -744,7 +744,7 @@ Part (b) of Phase 3 covers code that runs later or elsewhere.
 It is implemented on `feat/push-guard-p3b`, one commit per class or sub-shape, each with tests that failed first (`code_later_test.go`).
 All of it sits behind the inference switch, and every new reading runs beside main's reading, so it can only add asks.
 The new readings have bounds of their own, so what they find cannot push an older finding out of a bounded list, and a function they call still gets main's reading with unknown arguments.
-Part (c), the zsh forms, is still open.
+Part (c), the zsh forms, is covered under "Phase 3c status".
 
 ### What the Go reading covers
 
@@ -835,11 +835,132 @@ Latency is over a random sample of 600 corpus commands, both builds in the same 
 - `eval "$(ssh-agent -s)" && ssh-add` still asks, a known false positive.
   Main denies it, and allowing it would break the rule that the branch never allows what main denies.
 - Aliases from the user's own shell startup files are outside the command text.
-- `{aliases[g]=git` followed by a newline and `eval 'g push'}`, in zsh, is still allowed; the brace form without spaces is part (c).
-- A variable set inside `eval` and used as the command word later, as in `eval g=git; $g push`, is allowed, as on main.
+- `{aliases[g]=git` followed by a newline and `eval 'g push'}`, in zsh, was still allowed; Phase 3c reads it.
+- A variable set inside `eval` and used as the command word later, as in `eval g=git; $g push`, was allowed, as on main; Phase 3c reads it when the words of `eval` are literal.
 - A program that starts commands later but is not listed above, such as `at`, `crontab` or `tmux new-session`, is not read as code.
 - `git submodule foreach`, `git rebase --exec` and `git bisect run` are not read as code either.
 - Over `ssh`, code for a shell other than bash or zsh, such as PowerShell, is read as bash and can ask for no visible reason.
+
+## Phase 3c status
+
+Part (c) of Phase 3 covers the zsh forms, and the bash forms that match them.
+It is implemented on `feat/push-guard-p3c`, one commit per form or sub-shape, each with tests that failed first (`zsh_forms_test.go`).
+All of it sits behind the inference switch.
+The zsh forms are read in a third walk of their own, which runs only after main's two walks have found nothing.
+What that walk adds to a list of values therefore cannot take the place of anything the older walks read, and a list that grows past its bound there makes the word unknown instead of dropping the new values.
+
+### What the Go reading covers
+
+Many forms in the brief were already read by main: the precommand modifiers (`noglob`, `nocorrect`, `-`, `builtin`, `command`, `exec`), `=cmd`, `repeat`, `always` blocks, anonymous functions, `$@` and subscripts of known arrays, `mapfile`, `setopt shwordsplit`, `emulate sh` and `setopt aliases`.
+Part (c) adds these:
+
+- **Glob qualifiers.** The code in `*(e:...:)`, `*(e[...])`, `*(e{...})` and `*(#q...)` is read, after any other qualifiers, and so is the function that `*(+name)` runs.
+  The same holds for a pattern that a variable holds, with `$~x`, `${~x}` or `setopt globsubst`.
+- **Expansions.** Flags, modifiers, subscripts and operators are applied to the values the guard knows: `${=x}`, `${(z)x}`, `${(s:...:)x}`, `${(f)x}`, `${(P)x}`, `${(L)x}`, `${x:l}`, `$x:t`, `${x:r}`, `${x#...}`, `${x/a/b}`, `$x[2,-1]`, `${x[(w)2]}` and others.
+  `${(e)x}` expands the value again, so a value that mentions a push asks (the mention rule), and `${(%)x}` and `print -P` expand it as a prompt, after print's backslash escapes.
+- **The functions table.** `functions[f]=code`, `functions+=(...)` and `functions=(f code)` are code, and a call of `f` gets its arguments.
+- **Brace groups.** In `{x=git`, zsh still reads `x=git` as an assignment; the parser reads a plain word.
+  `nocorrect x=git` is the same, so these texts are read again with a blank after the brace and without `nocorrect`.
+- **Arrays filled by builtins.** `$argv`, and the variables that `read -A`, `set -A`, `print -v`, `zstyle -a`, `zparseopts -a` and `printf -v` fill, can supply the command, as an array does (`array-command`).
+- **Equals expansion.** An expansion that can be empty, followed by `=name` or `==name`, can name the program in zsh, as in `$(true)=git push`.
+  This closes the parked shape `$(echo \<<true)=\` followed by a newline and `git push`: zsh reads `\<` and then the redirect `<true`, which fails, so the substitution prints nothing.
+- **Comments glued to a word.** bash does not start a comment at a `#` glued to the word before it, as in `a=(1)#; git push`, which the parser reads as a comment.
+- **Code that sets variables.** The text is read again with each `eval` of literal words replaced by its code, so `eval g=git; $g push` asks, in bash too.
+  This was a known limit of Phase 3b.
+- **`script -c`.** The user's shell runs the code, so it is read as zsh as well as bash.
+- **`trap`.** A first operand that starts with `-` but is not an option, such as `'- git push'`, is code.
+
+### Gate numbers
+
+The gate ran with the same 10 seeds, 100,000 commands each, zsh dialect, `--jobs 6`, at commit `f041e7a`.
+It ran on texol, where the work moved; the oracle there needs `/usr/bin/python3`, since the mise Python lacks `os.memfd_create`.
+
+| Measure | Phase 3b | Phase 3c |
+|---|---|---|
+| Python denies, Go allows (all run in the oracle) | 25,281 | 24,930 |
+| Oracle hits | 1 | 1 |
+| Hits in part (c) classes | 0 | 0 |
+| Unchecked commands | 13 | 11 |
+| Syntax-gate failures | 15 | 12 |
+| Go failures | 0 | 0 |
+
+The one hit is the `$(ls git push)` class, out of reach by design (see "Phase 4c status").
+The 11 unchecked commands are endless loops (`while :` or `while #:`, with a `break` that never runs) or a coprocess that waits.
+
+`push_guard_fuzz.py --zsh` generates commands weighted to this part's forms, and the oracle runs every one that Go allows.
+Runs of 10,000 found the shapes fixed in the later commits (`nocorrect`, `print -P` escapes, `script -c`, `==name`, `trap '- ...'`, `eval`).
+The last six seeds, 31 to 36 at `7e864d9`, have 3 hits in 13,803 checks, all `ls` of a glob in the oracle's folder (see the known limits).
+Their two unchecked commands are `autoload` calls that load themselves without end.
+
+The syntax-gate tail shrank from 15 to 12.
+All 12 are text that `mvdan.cc/sh` accepts and every shell refuses; reading them right needs a change to the parser, which is vendored:
+
+| Shape | Count |
+|---|---|
+| Unbalanced text in a parameter expansion, as in `${(z`)x}` or `$${{=x}` | 6 |
+| A brace group after `coproc` that zsh refuses | 3 |
+| A here-document operator with no delimiter, or `}` right after it | 2 |
+| `$}` before a substitution | 1 |
+
+The `--zsh` runs add `nocorrect functions+=([f]=...)`, which `zsh -n` refuses but zsh runs: the oracle saw `functions+=([f]='git push'); f` push.
+Go reads the value, so the harmless values in these commands are allowed correctly.
+
+### No losses
+
+The private corpus is not on texol and was not copied there, so the differential ran on the Go and Bun fixtures and on generated commands; the coordinator runs the corpus part on the development machine.
+Main was at `39574b4`.
+
+- **Go against Go** (main's Go reading against the branch's, inference on, every dialect), at `7e864d9`: no command that main denies and the branch allows among the 1,686 Go fixtures, the 3,652 Bun fixtures and 321,931 commands.
+  Those are 210,313 fresh `--zsh` commands, 29,960 default, 21,558 `--later` and 29,875 `--wrappers` ones, plus the 30,225 commands of this part's gate that Go allowed.
+- **`--inference-off`:** the branch agrees with main exactly on all of them.
+
+### Corpus and latency
+
+The corpus replay needs the private corpus, so the extra asks among the corpus commands that Python allows are left to the coordinator's run on the development machine.
+
+| Measure | main | Phase 3c |
+|---|---|---|
+| Hook p50 / p95 | 34.3 / 35.8 ms | 34.4 / 35.6 ms |
+| Go reading alone p50 / p95 | 1.8 / 2.0 ms | 1.8 / 2.0 ms |
+
+Latency is over 600 generated commands (half default, half `--zsh`), both builds in the same run, on texol.
+The third walk runs only when the first two find nothing.
+
+### Known limits
+
+- The function that `*(+name)` runs, a function that `autoload` loads and a widget that `zle -N` defines come from outside the command text when the text does not define them.
+  Widgets also never run outside an interactive editor.
+- `zmodload` adds builtins and tables, of which only `zsh/parameter` (the functions and aliases tables) is read.
+- The exact text of the third parked shape (a `$(...)` that ends in an unusual heredoc, then `setopt nointeractivecomments` and a push) is not in this clone.
+  Outside an interactive zsh, comments stay on whatever the option says, so it pushes only through `zsh -i`.
+  All 51 reconstructed variants (heredoc, `-i -c`, `-ic`) deny, and 7 of them push in the oracle.
+- A substitution of `ls` with a glob prints names from the file system, as `$(ls *(e:'true':))` does in the oracle's folder of `git` and `push`.
+  That is the out-of-reach `$(ls git push)` class.
+
+## Phase 3 summary
+
+Phase 3 makes the Go reading follow code that reaches a shell (part a), code that runs later or elsewhere (part b) and the zsh forms (part c).
+Every part sits behind the inference switch and runs beside main's readings, with bounds of its own, so it can only add asks.
+
+**What Go now reads that Python never did:**
+
+- Code in heredocs, here-strings, pipelines and `exec` redirects that a shell reads, scripts from process substitutions and `/dev/stdin`, and what `echo`, `print` and `printf` print into them.
+- Code strings with known variables and arguments: shell `-c`, `eval`, `emulate -c`, Git `!` aliases, `env -S`, and the mention rule when part of the text is unknown.
+- Comments turned off, and comments glued to a word.
+- `trap`, prompts (`PS0` to `PS4`, `PROMPT_COMMAND`, zsh prompts with `promptsubst`), `BASH_ENV`, exported functions.
+- Git's code settings and variables: `core.sshCommand`, `GIT_SSH_COMMAND`, pagers, editors, `credential.helper`, and the `git config` writes that set them.
+- Shell aliases with every combination of definitions, `BASH_ALIASES`, zsh's `aliases` and `galiases` tables.
+- `ssh` remote code and local commands, `xargs` and `parallel` input and argument files, `find -exec`, `watch`, `script`, `su`.
+- zsh glob qualifiers that run code, expansion flags and modifiers on known values, `${(e)...}`, the functions table, arrays filled by builtins, equals expansion after an empty expansion, `{x=...` and `nocorrect x=...`.
+- Variables and functions set inside an `eval` of literal words.
+
+**Out of reach by design:**
+
+- Text the command does not contain: files on disk (a script written and then run, `autoload`, startup files), the environment, remote scripts, the output of programs whose output depends on the system, such as `ls` of a glob or `$(ls git push)`.
+- Text changed on the way by programs the guard does not model, such as `tr`, `rev` or `base64 -d`; the mention rule still asks when the literal text mentions a push.
+- Programs that start commands later and are not modelled: `at`, `crontab`, `tmux`, `git submodule foreach`, `git rebase --exec`, `git bisect run`.
+- Repository configuration that makes a command push, such as `gitflow.<branch>.finish.push`.
+- Code for a shell other than bash or zsh over `ssh`.
 
 ## Phase 5 status
 
