@@ -270,7 +270,7 @@ func wordLimitArgs() *finding {
 }
 
 func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
-	if limitedArgs(args) && w.readsArguments(prog) {
+	if limitedArgs(args) && w.readsArguments(prog) && !w.limitedData(prog, args) {
 		return wordLimitArgs()
 	}
 	if w.functions != nil {

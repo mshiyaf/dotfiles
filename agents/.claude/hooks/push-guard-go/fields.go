@@ -10,10 +10,6 @@ import (
 )
 
 const maxBraceFields = 256
-
-// maxBraceWords bounds the words that one word's braces expand into. They are
-// literal, so reading them all costs little.
-const maxBraceWords = 4096
 const maxFieldChoices = 64
 const maxFieldBytes = 128 << 10
 
@@ -350,13 +346,13 @@ func braceParts(parts []syntax.WordPart) ([][]syntax.WordPart, bool) {
 		} else {
 			for _, elem := range b.Elems {
 				rows, ok := braceParts(elem.Parts)
-				if !ok || len(alts)+len(rows) > maxBraceWords {
+				if !ok || len(alts)+len(rows) > maxBraceFields {
 					return nil, false
 				}
 				alts = append(alts, rows...)
 			}
 		}
-		if len(forms)*len(alts) > maxBraceWords {
+		if len(forms)*len(alts) > maxBraceFields {
 			return nil, false
 		}
 		next := make([][]syntax.WordPart, 0, len(forms)*len(alts))
@@ -408,7 +404,7 @@ func braceSequence(b *syntax.BraceExp) [][]syntax.WordPart {
 	}
 	var rows [][]syntax.WordPart
 	for n := start; (step > 0 && n <= end) || (step < 0 && n >= end); n += step {
-		if len(rows) == maxBraceWords {
+		if len(rows) == maxBraceFields {
 			return nil
 		}
 		s := fmt.Sprintf("%0*d", width, n)

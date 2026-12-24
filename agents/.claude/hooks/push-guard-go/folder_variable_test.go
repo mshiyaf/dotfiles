@@ -68,17 +68,3 @@ func TestFolderFromVariable(t *testing.T) {
 		t.Error("--client commandcode: want deny, got allow")
 	}
 }
-
-// A brace expansion of a few thousand words is read whole.
-func TestLongBraceExpansions(t *testing.T) {
-	digits := "{0,1,2,3,4,5,6,7,8,9}"
-	expectCases(t, []string{
-		`git push {1..300}`,
-		`sudo rm /var/log/*.` + digits + digits + digits + digits + digits,
-		`xargs ls {1..300}; git push`,
-	}, []string{
-		`sudo rm -f /var/log/*/*.` + digits + digits + digits,
-		`git add src/*/{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}{a,b,c,d}.*`,
-		`timeout 5 ls {1..300}`,
-	})
-}
