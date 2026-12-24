@@ -43,7 +43,7 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 				continue
 			}
 			git := a.known && (programName(a.text) == "git" || strings.HasPrefix(programName(a.text), "git-")) ||
-				!a.known && a.text != "" && a.couldName("git")
+				!a.known && a.text != "" && a.couldName("git") || anyInFolder(a)
 			// An array can hold the push that the text mentions.
 			if f.Rule == "push" || git || f.Rule == "array-command" && w.inspection.pushText {
 				return f
@@ -53,17 +53,25 @@ func (w *walker) laterWords(args []value, redirs []*syntax.Redirect, ctx gitCont
 	})
 }
 
-// unknownInFolder reads the arguments of a program whose folder is known to be
-// there but whose name is not, as in "$DIR/$tool" push, as those of git. Only a
-// literal push counts: every script that runs "$VENV/bin/$tool" "$x" would ask
-// otherwise. A bare $x push stays allowed, since nothing in it says a program
-// of the shell's PATH such as git is meant.
+// anyInFolder reports a program whose folder is known to be there but whose name
+// is not, as in "$DIR/$tool". It can be git.
+func anyInFolder(a value) bool {
+	return !a.known && a.suffix == "" && strings.HasSuffix(a.text, "/")
+}
+
+// unknownInFolder reads the arguments of such a program as those of git. A word
+// that can be git's push counts, but not an unknown alias such as x, or every
+// script that runs "$VENV/bin/$tool" x would ask. A bare $x push stays allowed,
+// since nothing in it says a program of the shell's PATH such as git is meant.
 func (w *walker) unknownInFolder(a value, args []value, ctx gitContext) *finding {
-	if a.glob || !strings.HasSuffix(a.text, "/") || a.suffix != "" {
+	if !anyInFolder(a) {
 		return nil
 	}
-	if f := w.git(args, ctx, ctx.aliasDepth); f != nil && f.Rule == "push" {
-		return f
+	if f := w.git(args, ctx, ctx.aliasDepth); f != nil {
+		switch f.Rule {
+		case "push", "git-unknown-subcommand", "git-option-fields", "word-limit":
+			return f
+		}
 	}
 	return nil
 }
