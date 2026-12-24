@@ -166,6 +166,9 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		if f := in.commentsOff(src, d, depth+1, base); f != nil {
 			return f
 		}
+		if f := in.gluedComments(src, d, depth+1, base); f != nil {
+			return f
+		}
 	}
 	constants, arrays, literals, indirectCalls, cwdChanged := collectConstants(file, in.inference)
 	constants.inheritConstants(base.vars)

@@ -71,3 +71,43 @@ func interactiveShell(args []value) bool {
 	}
 	return false
 }
+
+// gluedComments reads the code again with each # that the parser takes for a
+// comment right after other text, as in a=(1)#, read as an ordinary
+// character: the shell reads a comment only at the start of a word. Only the
+// walk for the zsh forms does this.
+func (in *inspection) gluedComments(src string, d dialect, depth int, base gitContext) *finding {
+	if !in.forms || !strings.ContainsRune(src, '#') {
+		return nil
+	}
+	file, err := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(true)).Parse(strings.NewReader(src), "")
+	if err != nil {
+		return nil
+	}
+	var at []int
+	syntax.Walk(file, func(n syntax.Node) bool {
+		if c, isComment := n.(*syntax.Comment); isComment {
+			if i := int(c.Hash.Offset()); i > 0 && i < len(src) && src[i] == '#' && !strings.ContainsRune(" \t\n;&|<>", rune(src[i-1])) {
+				at = append(at, i)
+			}
+		}
+		return true
+	})
+	if len(at) == 0 {
+		return nil
+	}
+	slices.Sort(at)
+	at = slices.Compact(at)
+	// After an array assignment the # starts a word of its own, which the
+	// parser accepts only after a separator.
+	for _, mark := range []string{`\`, `;\`} {
+		text := src
+		for _, i := range slices.Backward(at) {
+			text = text[:i] + mark + text[i:]
+		}
+		if parses(text, d) {
+			return in.walkSource(text, d, false, depth, base, nil)
+		}
+	}
+	return nil
+}

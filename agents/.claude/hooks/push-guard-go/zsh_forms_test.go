@@ -237,3 +237,15 @@ func TestEmptyBeforeEquals(t *testing.T) {
 		`$x=git status`,
 	})
 }
+
+// A # right after a word, as after an array assignment, does not start a
+// comment in bash, although the parser reads one.
+func TestGluedHash(t *testing.T) {
+	expectRule(t, `a=(1)#; git push`, "bash", "push")
+	expectRule(t, `a=(1)#; git push`, "both", "push")
+	expectCases(t, nil, []string{
+		`a=(1) # git push`,
+		`a=(1)#; git status`,
+		`echo x;# git push`,
+	})
+}
