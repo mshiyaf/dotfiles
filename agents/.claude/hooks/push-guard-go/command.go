@@ -261,6 +261,9 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 		case "ssh", "autossh":
 			return w.ssh(prog, args, ctx)
 		case "export", "declare", "typeset", "local", "readonly":
+			for _, a := range args {
+				w.exportsFunction(a)
+			}
 			return w.operandsCode(args, ctx)
 		case "read", "printf", "mapfile", "readarray", "getopts", "vared":
 			return w.writesCodeVar(args)

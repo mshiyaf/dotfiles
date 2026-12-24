@@ -197,6 +197,14 @@ func (w *walker) assignedCode(a *syntax.Assign) *finding {
 	return nil
 }
 
+// exportsFunction notes an option such as -f of export and declare. A child
+// shell can then call the function with any arguments.
+func (w *walker) exportsFunction(option value) {
+	if w.functions != nil && strings.HasPrefix(option.prefix, "-") && strings.Contains(option.text, "f") {
+		w.functions.indirect = true
+	}
+}
+
 func (w *walker) operandValues(word *syntax.Word) []value {
 	if word == nil || !strings.Contains(evalWord(word).text, "=") {
 		return nil
@@ -266,6 +274,7 @@ func (w *walker) declaredCode(x *syntax.DeclClause) *finding {
 	reference := x.Variant.Value == "nameref"
 	for _, a := range x.Args {
 		if a.Naked && a.Value != nil {
+			w.exportsFunction(evalWord(a.Value))
 			t := evalWord(a.Value).text
 			reference = reference || strings.HasPrefix(t, "-") && strings.Contains(t, "n")
 		} else if reference && a.Value != nil {

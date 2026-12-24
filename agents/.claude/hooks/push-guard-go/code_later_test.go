@@ -287,3 +287,17 @@ func TestJoinedCodeMentions(t *testing.T) {
 		`watch "ls $dir"; echo git push`,
 	})
 }
+
+// A function passed to a child shell can get any arguments there.
+func TestExportedFunctions(t *testing.T) {
+	expectCases(t, []string{
+		`f() { git "$@"; }; f status; export -f f; bash -c 'f push'`,
+		`f() { git "$@"; }; f status; declare -fx f; bash -c 'f push'`,
+		`f() { git "$@"; }; f status; typeset -xf f; bash -c 'f push'`,
+		`f() { git "$@"; }; f status; builtin export -f f; bash -c 'f push'`,
+		`f() { git push; }; export -f f; bash -c f`,
+	}, []string{
+		`f() { git "$@"; }; f status; export x=1`,
+		`f() { git log "$@"; }; f status; export -f f; bash -c 'f x'`,
+	})
+}
