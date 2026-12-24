@@ -279,6 +279,17 @@ func (w *walker) namedCall(prog string, args []value, redirs []*syntax.Redirect,
 	if d, ok := shells[prog]; ok {
 		return w.shell(d, args, redirs, ctx, true)
 	}
+	if w.inference && prog == "xargs" {
+		// The older table reads the value of -d as the command.
+		for _, a := range args {
+			if a.known && strings.HasPrefix(a.text, "-") && !strings.HasPrefix(a.text, "--") && strings.Contains(a.text, "d") {
+				if f := w.xargsDelimiter(args, redirs, ctx, depth); f != nil {
+					return f
+				}
+				break
+			}
+		}
+	}
 	if wr, ok := w.lookupWrapper(prog); ok {
 		invocation, f := wrapperCommand(prog, wr, args)
 		if f != nil {

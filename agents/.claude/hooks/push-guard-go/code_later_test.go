@@ -43,6 +43,8 @@ func TestPromptAndStartupVariables(t *testing.T) {
 		`PS4='$(git push)' bash -xc :`,
 		`export PS4='$(git push)'; bash -xc :`,
 		`PS4='$(git push)'; set -x; true`,
+		`PS4='$(g=git; $g push)' bash -xc :`,
+		"PS4='$(shopt -s expand_aliases\nalias g=git\ng push)' bash -xc :",
 		"PS4='`git push`' bash -xc :",
 		`PS4='${x:-$(git push)}' bash -xc :`,
 		`PS4='\044(git push)' bash -xc :`,
@@ -231,11 +233,23 @@ func TestParallelWithoutTemplate(t *testing.T) {
 		"parallel <<'E'\ngit push\nE",
 		`cat f | sed 's/^/git push /' | parallel`,
 		`c='git push'; parallel ::: "$c"`,
+		`parallel {} ::: 'git push'`,
+		`parallel {1} ::: 'git push'`,
+		`parallel {}\ push ::: git`,
+		`parallel git {} ::: push`,
+		`parallel git {2} ::: a ::: push`,
+		`parallel git {/} ::: x/push`,
+		`parallel git {.} ::: push.x`,
+		`parallel sh -c {} ::: 'git push'`,
+		`echo 'git push' | tr a b | parallel {}`,
 	}, []string{
 		`parallel ::: ls 'git status'`,
 		`echo 'git status' | parallel`,
 		`parallel echo ::: 'git push'`,
 		`cat jobs | parallel`,
+		`cat jobs | parallel {}`,
+		`parallel echo {} ::: 'git push'`,
+		`parallel git add {} ::: push`,
 	})
 }
 
@@ -251,6 +265,20 @@ func TestRedefinedPrinters(t *testing.T) {
 	}, []string{
 		`f() { printf push; }; echo status | xargs git`,
 		`echo status | xargs git`,
+	})
+}
+
+// -d takes a value.
+func TestXargsDelimiter(t *testing.T) {
+	expectCases(t, []string{
+		`echo 'git push' | xargs -d '\n' sh -c`,
+		`echo push | xargs -d '\n' git`,
+		`echo push | xargs -0d '\n' git`,
+		`echo x | xargs -rd '\n' git push`,
+		`echo x | xargs -d'\n' git push`,
+	}, []string{
+		`echo x | xargs -d '\n' git add`,
+		`echo push | xargs -d '\n' ls`,
 	})
 }
 

@@ -136,29 +136,19 @@ func (w *walker) promptCode(c *codeText, ctx gitContext) *finding {
 	if c.uncertain && c.mentions {
 		return &finding{Rule: "code-mentions-push", Detail: "a prompt that mentions a push has an unknown part"}
 	}
-	if w.depth >= maxDepth {
-		return &finding{Rule: "depth", Detail: "too many nested prompts"}
-	}
-	child := *w
-	child.base = w.childContext(ctx)
-	child.depth++
-	child.positionals, child.callArgs, child.aliasArgs = nil, nil, nil
+	ctx.generated = true
 	for _, text := range c.texts {
 		for _, src := range []string{text, promptOctal.ReplaceAllStringFunc(text, decodeANSIC)} {
 			if !strings.ContainsAny(src, "$`") {
 				continue
 			}
 			for _, d := range []dialect{bash, zsh} {
-				child.dialect = d
-				doc, err := syntax.NewParser(syntax.Variant(d.lang())).Document(strings.NewReader(src))
-				if err != nil {
-					if mentionsPush(src) {
-						return &finding{Rule: "code-mentions-push", Detail: "a prompt that mentions a push and does not parse"}
-					}
-					continue
+				// A here-document has the same expansions and no others.
+				doc := ": <<" + promptEnd + "\n" + src + "\n" + promptEnd
+				if mentionsPush(src) && !parses(doc, d) {
+					return &finding{Rule: "code-mentions-push", Detail: "a prompt that mentions a push and does not parse"}
 				}
-				markUnknownFields(doc)
-				if f := child.word(doc); f != nil {
+				if f := w.inspection.walkSource(doc, d, false, w.depth+1, w.childContext(ctx), nil); f != nil {
 					return f
 				}
 			}
@@ -166,6 +156,8 @@ func (w *walker) promptCode(c *codeText, ctx gitContext) *finding {
 	}
 	return nil
 }
+
+const promptEnd = "__push_guard_end"
 
 var promptOctal = regexp.MustCompile(`\\[0-7]{1,3}`)
 

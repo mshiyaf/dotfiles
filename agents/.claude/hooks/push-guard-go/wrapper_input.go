@@ -1,6 +1,10 @@
 package main
 
 import (
+	"path"
+	"regexp"
+	"slices"
+	"strconv"
 	"strings"
 
 	"mvdan.cc/sh/v3/syntax"
@@ -177,7 +181,82 @@ func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitCon
 			return f
 		}
 	}
+	if w.inference {
+		return w.replacedJobs(template, choices, ctx)
+	}
 	return nil
+}
+
+// replacedJob puts a job's arguments in the place of parallel's replacement
+// strings, as they are or quoted. ok is false when the template has none.
+func replacedJob(template string, job []string, quoted bool) (text string, ok bool) {
+	text = parallelReplacement.ReplaceAllStringFunc(template, func(s string) string {
+		ok = true
+		m := parallelReplacement.FindStringSubmatch(s)
+		arg := strings.Join(job, " ")
+		if n, err := strconv.Atoi(m[1]); err == nil {
+			if n < 1 || n > len(job) {
+				return ""
+			}
+			arg = job[n-1]
+		}
+		switch m[2] {
+		case "/", "/.":
+			arg = arg[strings.LastIndexByte(arg, '/')+1:]
+		case "//":
+			arg = path.Dir(arg)
+		}
+		if strings.HasSuffix(m[2], ".") {
+			arg = strings.TrimSuffix(arg, path.Ext(arg))
+		}
+		if quoted && !strings.Contains(arg, unknownField) {
+			arg = "'" + strings.ReplaceAll(arg, "'", `'\''`) + "'"
+		}
+		return arg
+	})
+	return text, ok
+}
+
+var parallelReplacement = regexp.MustCompile(`\{(\d*)(\.|/|//|/\.)?\}`)
+
+// replacedJobs reads the template with each job in its replacement strings.
+func (w *walker) replacedJobs(template []value, jobs [][]value, ctx gitContext) *finding {
+	c := w.joinedCode(template)
+	for _, job := range jobs {
+		words := make([]string, len(job))
+		uncertain := c.uncertain
+		for i, v := range job {
+			words[i] = v.code()
+			uncertain = uncertain || !v.known
+		}
+		for _, quoted := range []bool{false, true} {
+			text, ok := replacedJob(c.texts[0], words, quoted)
+			if !ok {
+				return nil
+			}
+			code := &codeText{texts: []string{text}, uncertain: uncertain, mentions: c.mentions}
+			if strings.HasPrefix(c.texts[0], "{") {
+				// The input supplies the command itself.
+				code.mentions = code.mentions || ctx.inputMentions() ||
+					slices.ContainsFunc(job, func(v value) bool { return mentionsPush(v.text) || w.wordMentions(v.word) })
+			}
+			if f := w.laterCode(code, bash, ctx); f != nil {
+				return f
+			}
+		}
+	}
+	return nil
+}
+
+// xargsDelimiter reads xargs with -d as an option that takes a value.
+func (w *walker) xargsDelimiter(args []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	wr := wrappers["xargs"]
+	wr.short += "d"
+	invocation, f := wrapperCommand("xargs", wr, args)
+	if f != nil {
+		return f
+	}
+	return w.xargs(args[invocation.pos:], invocation, redirs, ctx, depth)
 }
 
 func parallelInputStart(args []value) int {

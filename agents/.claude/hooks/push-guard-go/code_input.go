@@ -28,8 +28,8 @@ const (
 	unknownMark      = "\x00"
 )
 
-func markUnknownFields(root syntax.Node) {
-	syntax.Walk(root, func(n syntax.Node) bool {
+func markUnknownFields(file *syntax.File) {
+	syntax.Walk(file, func(n syntax.Node) bool {
 		switch x := n.(type) {
 		case *syntax.ParamExp:
 			if x.Param != nil && x.Param.Value == unknownFieldName {
