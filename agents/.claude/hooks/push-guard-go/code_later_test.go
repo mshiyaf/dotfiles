@@ -10,6 +10,18 @@ import (
 // status"). The oracle confirmed a push for the deny cases it can run; it does
 // not run pagers, editors, git svn or git flow, and has no real remote host.
 
+// expectPushRule checks that each command denies because the guard found the push
+// itself, not because some part of the command is unclear. The oracle cannot
+// run these cases, so the rule is the evidence.
+func expectPushRule(t *testing.T, cmds ...string) {
+	t.Helper()
+	for _, d := range allDialects {
+		for _, c := range cmds {
+			expectRule(t, c, d, "push")
+		}
+	}
+}
+
 // trap runs its first operand when the signal arrives or the shell ends.
 func TestTrapCode(t *testing.T) {
 	expectCases(t, []string{
@@ -100,19 +112,23 @@ func TestPromptAndStartupVariables(t *testing.T) {
 // A value can be put together piece by piece. When part of it is out of sight,
 // the guard asks.
 func TestAppendedCodeVariables(t *testing.T) {
-	expectCases(t, []string{
+	expectPushRule(t,
 		`GIT_SSH_COMMAND='git '; GIT_SSH_COMMAND+=push; export GIT_SSH_COMMAND; git fetch`,
 		`GIT_SSH_COMMAND='git pu'; GIT_SSH_COMMAND+=sh git fetch`,
 		`GIT_PAGER=git; GIT_PAGER+=' pu'; GIT_PAGER+=sh; git log`,
 		`GIT_PAGER='git '; GIT_PAGER="${GIT_PAGER}pu"; GIT_PAGER="${GIT_PAGER}sh"; git log`,
-		`a=pu; GIT_EDITOR='git '; GIT_EDITOR+=$a; GIT_EDITOR+=sh; git commit`,
-		`PS4='$(git pu'; PS4+='sh)'; bash -xc :`,
 		`PROMPT_COMMAND='git pu'; PROMPT_COMMAND+=sh; :`,
 		`PROMPT_COMMAND=(git); PROMPT_COMMAND+=' pu'; PROMPT_COMMAND+=sh; :`,
 		`PROMPT_COMMAND[0]='git pu'; PROMPT_COMMAND[0]+=sh; :`,
 		`export GIT_PAGER='git pu'; export GIT_PAGER+=sh; git log`,
 		`export GIT_PAGER='git pu'; builtin export GIT_PAGER+=sh; git log`,
 		`builtin export GIT_PAGER='git pu'; GIT_PAGER+=sh; git log`,
+		`: ${GIT_PAGER:='git pu'}; GIT_PAGER+=sh; git log`,
+		`for GIT_PAGER in 'git pu'; do :; done; GIT_PAGER+=sh; git log`,
+	)
+	expectCases(t, []string{
+		`a=pu; GIT_EDITOR='git '; GIT_EDITOR+=$a; GIT_EDITOR+=sh; git commit`,
+		`PS4='$(git pu'; PS4+='sh)'; bash -xc :`,
 		`export GIT_PAGER='git pu'; bash -c 'GIT_PAGER+=sh; git log'`,
 		`export GIT_PAGER='git pu'; eval 'GIT_PAGER+=sh'; git log`,
 		`env GIT_PAGER='git pu' bash -c 'GIT_PAGER+=sh; git log'`,
@@ -121,8 +137,6 @@ func TestAppendedCodeVariables(t *testing.T) {
 		`GIT_PAGER=ls; read GIT_PAGER; GIT_PAGER+=sh; git log`,
 		`GIT_PAGER='git pu'; for i in s h; do GIT_PAGER+=$i; done; git log`,
 		`f() { GIT_PAGER+=sh; }; GIT_PAGER='git pu'; f; git log`,
-		`: ${GIT_PAGER:='git pu'}; GIT_PAGER+=sh; git log`,
-		`for GIT_PAGER in 'git pu'; do :; done; GIT_PAGER+=sh; git log`,
 		`GIT_PAGER+=sh git log`,
 	}, []string{
 		`GIT_SSH_COMMAND=ssh; GIT_SSH_COMMAND+=' -i key'; git fetch`,
@@ -136,7 +150,7 @@ func TestAppendedCodeVariables(t *testing.T) {
 // Git runs these values with sh, on its own or for a pager, an editor or a
 // connection.
 func TestGitProgramSettings(t *testing.T) {
-	expectCases(t, []string{
+	expectPushRule(t,
 		`GIT_SSH_COMMAND='git push' git fetch`,
 		`GIT_SSH_COMMAND='git push; ssh' git fetch`,
 		`GIT_SSH=git-push git fetch`,
@@ -145,7 +159,6 @@ func TestGitProgramSettings(t *testing.T) {
 		`GIT_EDITOR='git push' git commit`,
 		`EDITOR='sh -c "git push"' git commit`,
 		`GIT_SEQUENCE_EDITOR='git push #' git rebase -i HEAD~2`,
-		`c='git push'; GIT_PAGER=$c git log`,
 		`env GIT_PAGER='git push' git log`,
 		`git -c core.pager='git push' log`,
 		`git -c core.sshCommand='git push' fetch`,
@@ -154,10 +167,8 @@ func TestGitProgramSettings(t *testing.T) {
 		`git -c pager.log='git push' log`,
 		`git -c credential.helper='!git push' fetch`,
 		`c='git push'; git -c "core.pager=$c" log`,
-		`git -c "$k=git push" log`,
 		`V='git push' git --config-env=core.pager=V log`,
 		`V='git push' git --config-env core.pager=V log`,
-		`env V='git push' git --config-env core.pager=V log`,
 		`GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=core.pager GIT_CONFIG_VALUE_0='git push' git log`,
 		`export GIT_CONFIG_VALUE_0='git push'; git log`,
 		`GIT_CONFIG_PARAMETERS="'core.pager'='git push'" git log`,
@@ -175,15 +186,11 @@ func TestGitProgramSettings(t *testing.T) {
 		`git config -f get core.pager 'git push'`,
 		`git config --comment get core.pager 'git push'`,
 		`git config $o --get core.pager 'git push'`,
-		`git config --add core.pager 'git push'`,
-		`git config --global core.pager 'git push'`,
-		`git config --replace-all core.pager 'git push' x`,
-		`git config core.pager 'git push' --get`,
-		`git config --comment --get core.pager 'git push'`,
-		`git config --file --get core.pager 'git push'`,
-		`git config -f get core.pager 'git push'`,
-		`git config --comment get core.pager 'git push'`,
-		`git config $o --get core.pager 'git push'`,
+	)
+	expectCases(t, []string{
+		`c='git push'; GIT_PAGER=$c git log`,
+		`git -c "$k=git push" log`,
+		`env V='git push' git --config-env core.pager=V log`,
 	}, []string{
 		`GIT_SSH_COMMAND='ssh -i key' git fetch`,
 		`GIT_EDITOR=true git commit`,
@@ -194,15 +201,6 @@ func TestGitProgramSettings(t *testing.T) {
 		`git -c user.name='git push' commit`,
 		`git -c "user.name=$x" commit -m push`,
 		`git config core.pager`,
-		`git config --get core.pager 'git push'`,
-		`git config --global --get core.pager 'git push'`,
-		`git config --get-all core.pager 'git push'`,
-		`git config --get-regexp core.pager 'git push'`,
-		`git config --unset core.pager 'git push'`,
-		`git config get core.pager 'git push'`,
-		`git config get --all core.pager 'git push'`,
-		`git config unset core.pager 'git push'`,
-		`git config --get alias.p push`,
 		`git config --get core.pager 'git push'`,
 		`git config --global --get core.pager 'git push'`,
 		`git config --get-all core.pager 'git push'`,
@@ -578,13 +576,12 @@ func TestExportedFunctions(t *testing.T) {
 }
 
 func TestMorePublishingForms(t *testing.T) {
-	expectCases(t, []string{
+	expectPushRule(t,
 		`git for-each-repo --config=maintenance.repo push`,
 		`git for-each-repo --config maintenance.repo push`,
 		`git for-each-repo --keep-going --config=x push origin`,
 		`git for-each-repo --config=x -- push`,
 		`git for-each-repo --config=x -c alias.p=push p`,
-		`git for-each-repo --config=x "$c"`,
 		`git svn tag v1`,
 		`git svn --username x tag v1`,
 		`git svn commit-diff a b url`,
@@ -593,6 +590,9 @@ func TestMorePublishingForms(t *testing.T) {
 		`git flow feature delete --remote x`,
 		`git flow bugfix delete -fr x`,
 		`git flow release delete $x v1`,
+	)
+	expectCases(t, []string{
+		`git for-each-repo --config=x "$c"`,
 	}, []string{
 		`git for-each-repo --config=maintenance.repo maintenance run`,
 		`git for-each-repo --config=maintenance.repo status`,
