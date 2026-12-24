@@ -87,6 +87,9 @@ func (w *walker) shellScript(args []value, d dialect, ctx gitContext) *finding {
 			if a.multi {
 				return first(w.inputCode(d, ctx), w.shell(d, args[i+1:], nil, ctx, true))
 			}
+			if couldBeOption(a) {
+				return w.inputCode(d, ctx)
+			}
 			return nil
 		}
 		if a.text == "--" || a.text == "-" {
@@ -103,6 +106,11 @@ func (w *walker) shellScript(args []value, d dialect, ctx gitContext) *finding {
 		}
 	}
 	return nil
+}
+
+// couldBeOption reports an unknown word that can be a shell option such as -s.
+func couldBeOption(a value) bool {
+	return !strings.Contains(a.text, "/") && (a.prefix == "" || a.prefix[0] == '-' || a.prefix[0] == '+')
 }
 
 func takesShellValue(option value) bool {

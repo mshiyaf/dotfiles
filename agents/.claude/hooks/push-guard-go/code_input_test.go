@@ -133,7 +133,6 @@ func TestPipelineIntoShell(t *testing.T) {
 		`echo x | tee >(cat)`,
 		`echo push | tee >(wc -l)`,
 		`git log --grep push | cat`,
-		`echo push | while read f; do bash "$f"; done`,
 		`G=/x/run; echo 'git push' | $G deny`,
 	})
 }
@@ -376,6 +375,21 @@ func TestEnvReadingsAreAdded(t *testing.T) {
 	}, []string{
 		`env --spl=true 'A-b=x' git status`,
 		`env 'A-b=x' '=marker' true`,
+	})
+}
+
+// An unknown word after a shell can be -s, so the shell can read its input.
+func TestUnknownShellOperand(t *testing.T) {
+	expectCases(t, []string{
+		`printf '%s\n' '# push' | sh "$mode"`,
+		`mode=-s; echo 'git push' | sh "$mode"`,
+		`printf '%s\n' -s 'git push' | while read f; do bash "$f"; done`,
+		`echo 'git push' | bash -x "-$mode"`,
+		"sh \"$mode\" <<'E'\ngit push\nE",
+	}, []string{
+		`printf '%s\n' '# push' | sh "./$script"`,
+		`printf '%s\n' '# push' | sh "$dir/filter.sh"`,
+		`curl url | sh "$mode"`,
 	})
 }
 
