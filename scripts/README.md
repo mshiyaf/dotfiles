@@ -28,7 +28,7 @@ make stow-scripts     # or: make restow-scripts to pick up new files
   See [OpenCode Go usage](../pi/README.md#opencode-go-usage) to enable its 5-hour, weekly, and monthly quotas.
 - `ai-sessions` - search every agent CLI's local sessions and print the command that resumes each one ([details](#ai-sessions---search-every-clis-sessions)).
 - `ai-account` - save and switch Claude Code and native Codex CLI logins without changing their shared settings or session history.
-- `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins, or use the usual Claude login.
+- `ai-launch` - run Claude Code and Codex workers with separate Personal or Work logins (and Alt for Claude), or use the usual Claude login.
 - `ai-commit` (`commit` alias, lazygit Ctrl+A) - commit staged changes in the current repository and any child repositories with Conventional Commit messages written by a cheap model through Pi (`AI_COMMIT_MODEL`, default `opencode-go/deepseek-v4.1-flash`); it never stages or pushes, and it does not call the model when nothing is staged.
 - `codex-status` - focused status for the active native Codex account, with JSON and watch modes.
 - `codex-resets` - show earned rate-limit reset credits, which are separate from normal quota usage.
@@ -136,8 +136,8 @@ Switch only after existing sessions for that provider have exited, then start a 
 
 ## ai-launch - per-account worker sessions
 
-For an isolated Personal or Work login, use the native CLI once so `~/.claude/projects` or `~/.codex/sessions` exists.
-Then run `ai-launch <claude|codex> <personal|work> [args...]`.
+For an isolated Personal or Work login, or Alt for Claude only, use the native CLI once so `~/.claude/projects` or `~/.codex/sessions` exists.
+Then run `ai-launch claude <personal|work|alt> [args...]` or `ai-launch codex <personal|work> [args...]`.
 On first use, the launcher creates a private directory under `~/.local/share/ai-launch/` and prints the official login command.
 Sign in to the selected account with that command, then rerun the launcher.
 The launcher checks sign-in through the native CLI before opening a worker.
@@ -150,7 +150,7 @@ ai-launch codex work --no-daemon
 
 `ai-launch claude default` starts Claude with its usual login and settings.
 With `AI_LAUNCH_WORKER=1`, Claude requires completed first-run setup and adds the main Git checkout's `.agents/briefs` directory when present.
-To finish setup, run `ai-launch claude <default|personal|work>` in a normal terminal with the worker flag unset.
+To finish setup, run `ai-launch claude <default|personal|work|alt>` in a normal terminal with the worker flag unset.
 Use `codex` directly for its usual login.
 
 Both tools share their project instructions, skills, hooks, and account-neutral settings.

@@ -60,7 +60,7 @@ If workers are still running, keep the original coordinator terminal open and gi
 - Workers run interactively in background `hc` terminals, each in its own worktree and branch.
   Label them at launch: `hc run --bg --label brief=<task> --label pool=<pool> ...`.
   Use `implementer-claude` for Claude Work, or launch an explicit account with `hc run --bg --cwd <worktree> ai-launch claude work` or `hc run --bg --cwd <worktree> ai-launch codex work --yolo --no-daemon`.
-  The launcher accepts `personal` or `work`; the user completes the native login it prints for a new account folder.
+  The launcher accepts `personal` or `work`, plus `alt` for Claude only; the user completes the native login it prints for a new account folder.
   Use plain `claude --resume <id>` or `codex resume <id>` to reopen a finished worker session from the default home.
   Use `implementer-cmd` for bounded Command Code work such as tests, docs, lint, and renames.
   The `hc-status` mod from the `commandcode` Stow package reports worker status to `hc`.

@@ -40,7 +40,7 @@ const codexInjected = /^\s*(<\/?(environment_context|user_instructions|recommend
 
 function usage(exitCode: number): never {
   const text = `Usage:
-  ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|default>]
+  ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|alt|default>]
                      [--since <days>] [--limit <n>] [--json]
   ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--account <name>] [--hc]
 
@@ -55,7 +55,7 @@ Limits:
   amp  only threads saved under ~/.local/share/amp/threads; newer Amp threads live on the server
        and are not searchable here (use: amp threads search).
   agy  only conversations that have a transcript under ~/.gemini/antigravity-cli/brain.
-  Personal and Work share histories, so the account comes from the per-session files each login
+  The ai-launch logins share histories, so the account comes from the per-session files each login
   folder keeps; a session without one is listed as default.`;
   (exitCode ? console.error : console.log)(text);
   process.exit(exitCode);
@@ -759,7 +759,7 @@ function resumeCommand({ tool, id, account }: Session): string[] {
   }[tool];
   if (tool !== "claude" && tool !== "codex") return command;
   const login = account.toLowerCase();
-  if (login === "personal" || login === "work" || (tool === "claude" && login === "default")) {
+  if (login === "personal" || login === "work" || (tool === "claude" && (login === "alt" || login === "default"))) {
     return ["ai-launch", tool, login, ...command.slice(1)];
   }
   if (login === "default") return ["env", ...codexInherited.flatMap((name) => ["-u", name]), ...command];

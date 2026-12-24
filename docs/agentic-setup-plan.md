@@ -48,7 +48,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | Agents | Claude Code (default coordinator and worker), Codex (backup coordinator and worker), Amp, Command Code, agy, Pi on OpenCode Go | Pi recovery after SIGKILL waits on herdr-core#565 |
 | Instructions and skills | One `agents/AGENTS.md` linked into every agent; 62 shared skills incl. `herdr-core`; `make agents-sync` passes again | None |
 | Worker templates | Six roles tracked in the `herdr-core` package | None (stowed; nine templates incl. Pi, agy and Command Code) |
-| Accounts | `ai-account` tracks the default login | None: `ai-launch` starts native workers on the Personal and Work logins |
+| Accounts | `ai-account` tracks the default login | None: `ai-launch` starts native workers on the Personal and Work logins, plus Alt for Claude |
 | Quota | `ai-usage --json` ranks Claude, Codex, Amp, Command Code, OpenCode Go and agy (`agy usage --json`) | None: one shared cache with rate-limit backoff |
 
 The Phase 3 pilot updates decision 12 for Command Code.
@@ -102,7 +102,7 @@ Test before relying on it: a fresh session given only the brief should name the 
 | Pi | `implementer-pi` template | Evaluate OpenCode Go models on bounded worker tasks | Defaults to Kimi K3.1 Pro and reports status to `hc` directly |
 | agy | `implementer-agy`, `reviewer-agy` | UI, large-context reading, research; third review model | Auto-approves in its worktree; quota from `agy usage --json` |
 
-**Login-folder launcher.** `ai-launch <claude|codex> <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
+**Login-folder launcher.** `ai-launch claude <personal|work|alt>` or `ai-launch codex <personal|work>` uses a private folder at `~/.local/share/ai-launch/<tool>-<account>/`.
 It links an explicit list of author files and the transcript directory.
 Credentials and other account-specific state stay local to each folder.
 Codex opens the SQLite databases at the canonical default-home location and uses a fixed link to its sessions directory.

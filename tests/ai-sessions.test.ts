@@ -669,6 +669,18 @@ describe("ai-sessions resume commands", () => {
     expect(search(space, "compressed-marker")[0]!.resume).toEqual(codexDefault(ids.codexZst));
   });
 
+  test("go through ai-launch for the Claude alt login, which Codex does not have", () => {
+    const space = workspace();
+    fs.mkdirSync(path.join(space.launch, "claude-alt", "session-env", ids.claude), { recursive: true });
+    write(path.join(space.launch, "codex-alt", "sessions/rollout-only.jsonl"),
+      codexRollout("only-codex", space.work, 2, "lonely-codex", "ok"));
+    expect(search(space, "zebra migration", "--account", "alt")[0]).toMatchObject({
+      account: "Alt", resume: ["ai-launch", "claude", "alt", "--resume", ids.claude],
+    });
+    expect(resumeOf(space, "lonely-codex")).toEqual(
+      ["env", `CODEX_HOME=${path.join(space.launch, "codex-alt")}`, "codex", "resume", "only-codex"]);
+  });
+
   test("keep one row per login when two hold the same id, each with its own match", () => {
     const space = workspace();
     const claude = path.join(space.launch, "claude-work");

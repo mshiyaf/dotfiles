@@ -157,8 +157,10 @@ describe("ai-launch", () => {
     expect(fs.existsSync(path.join(home, ".local/share/ai-accounts"))).toBe(false);
   });
 
-  test.each(["claude", "codex"] as const)("%s keeps a private login and forwards arguments idempotently", (tool) => {
-    const { toolHome, profile, defaults, run } = fixture(tool, "personal");
+  test.each([
+    ["claude", "personal"], ["claude", "alt"], ["codex", "personal"],
+  ] as const)("%s %s keeps a private login and forwards arguments idempotently", (tool, account) => {
+    const { toolHome, profile, defaults, run } = fixture(tool, account);
     expect(run().exitCode).toBe(1);
     const login = path.join(profile, defaults.credential);
     fs.writeFileSync(login, "isolated fixture only", { mode: 0o600 });
@@ -205,6 +207,22 @@ describe("ai-launch", () => {
     const result = run();
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     expect(JSON.parse(result.stdout.toString()).args).toEqual([]);
+  });
+
+  test("Claude alt accepts a login folder that was linked by hand", () => {
+    const { toolHome, profile, defaults, login, run } = fixture("claude", "alt");
+    fs.mkdirSync(profile, { recursive: true, mode: 0o700 });
+    fs.chmodSync(path.dirname(profile), 0o700);
+    for (const name of defaults.shared) fs.symlinkSync(path.join(toolHome, name), path.join(profile, name));
+    for (const name of ["sessions", "plugins"]) fs.mkdirSync(path.join(profile, name));
+    login();
+    const entries = fs.readdirSync(profile).sort();
+    const result = run("--model", "opus");
+    expect(result.exitCode, result.stderr.toString()).toBe(0);
+    expect(JSON.parse(result.stdout.toString())).toEqual({
+      args: ["--model", "opus"], claudeHome: profile, inheritedAuth: false, inheritedSelectors: [],
+    });
+    expect(fs.readdirSync(profile).sort()).toEqual(entries);
   });
 
   test("Claude default runs the native CLI without creating an account folder", () => {
@@ -901,11 +919,13 @@ fs.lstatSync = ((file, options) => {
     expect(result.stderr.toString()).toContain("mcp_servers.example.env.NODE_REPL_TRUSTED_SERVICES");
   });
 
-  test("rejects unapproved profile names before creating a folder", () => {
-    const { home, run } = fixture("claude", "../work");
+  test.each([
+    ["claude", "../work"], ["codex", "alt"], ["codex", "default"],
+  ] as const)("rejects the unapproved account %s %s before creating a folder", (tool, account) => {
+    const { home, run } = fixture(tool, account);
     const result = run();
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("ai-launch claude <default|personal|work>");
+    expect(result.stderr.toString()).toContain("ai-launch claude <default|personal|work|alt>");
     expect(result.stderr.toString()).toContain("ai-launch codex <personal|work>");
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
   });

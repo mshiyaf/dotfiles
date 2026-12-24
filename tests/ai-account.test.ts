@@ -497,6 +497,7 @@ exit 2
 
     expect(statusline(path.join(home, ".local/share/ai-launch/claude-work"))).toContain("acct:work");
     expect(statusline(path.join(home, ".local/share/ai-launch/claude-work") + "/")).toContain("acct:work");
+    expect(statusline(path.join(home, ".local/share/ai-launch/claude-alt"))).toContain("acct:alt");
     expect(statusline(path.join(home, ".local/share/ai-launch/claude-work/nested"))).toContain("acct:personal");
     expect(statusline(path.join(home, "elsewhere/claude-work"))).toContain("acct:personal");
     expect(statusline()).toContain("acct:personal");

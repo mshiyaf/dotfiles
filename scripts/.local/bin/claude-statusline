@@ -8,7 +8,7 @@ cwd=$(jq -r '.workspace.current_dir // .cwd // env.PWD' <<<"$input" 2>/dev/null 
 base=$(basename "$cwd")
 # An ai-launch login folder (~/.local/share/ai-launch/claude-<account>) names the account this
 # session really uses; the global ai-account marker is only the fallback for ~/.claude sessions.
-# Both paths are resolved, since ai-launch resolves a symlinked home; only its two accounts count.
+# Both paths are resolved, since ai-launch resolves a symlinked home; only its own accounts count.
 account=""
 if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   launch_root=$(realpath -m -- "$HOME/.local/share/ai-launch")
@@ -16,6 +16,7 @@ if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
   case "$config_dir" in
     "$launch_root"/claude-personal) account="personal" ;;
     "$launch_root"/claude-work) account="work" ;;
+    "$launch_root"/claude-alt) account="alt" ;;
   esac
 fi
 if [ -z "$account" ]; then
