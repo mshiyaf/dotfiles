@@ -12,8 +12,51 @@ import (
 // substCode checks the output of a process substitution read as a script.
 func (w *walker) substCode(x *syntax.ProcSubst, d dialect, ctx gitContext) *finding {
 	in := &codeInput{w: w, stmts: x.Stmts}
+	if f := w.checkCode(in.content(), d, ctx); f != nil || w.ignoresInput(x, d) {
+		return f
+	}
 	// The substitution can pass the input on, as in bash <(cat).
-	return first(w.checkCode(in.content(), d, ctx), w.inputCode(d, ctx))
+	return w.inputCode(d, ctx)
+}
+
+// neverReads holds commands that never read their input.
+var neverReads = set(":", "true", "false", "echo", "printf", "exit", "return", "pwd")
+
+// ignoresInput reports a substitution that prints one known script, when
+// neither of them can read the input.
+func (w *walker) ignoresInput(x *syntax.ProcSubst, d dialect) bool {
+	if len(x.Stmts) != 1 || !w.neverReads(x.Stmts) {
+		return false
+	}
+	args := make([]value, 0, 2)
+	for _, word := range x.Stmts[0].Cmd.(*syntax.CallExpr).Args {
+		args = append(args, evalWord(word))
+	}
+	texts := printedBy(args)
+	for _, text := range texts {
+		file, err := syntax.NewParser(syntax.Variant(d.lang())).Parse(strings.NewReader(text), "")
+		if err != nil || !w.neverReads(file.Stmts) {
+			return false
+		}
+	}
+	return len(texts) > 0
+}
+
+// neverReads reports simple commands with known words, all from the list.
+func (w *walker) neverReads(stmts []*syntax.Stmt) bool {
+	for _, s := range stmts {
+		call, ok := s.Cmd.(*syntax.CallExpr)
+		if !ok || len(s.Redirs) > 0 || len(call.Assigns) > 0 || len(call.Args) == 0 {
+			return false
+		}
+		for i, word := range call.Args {
+			v := evalWord(word)
+			if !v.known || i == 0 && (!neverReads[v.text] || w.functions != nil && len(w.functions.byName[v.text]) > 0) {
+				return false
+			}
+		}
+	}
+	return true
 }
 
 // scriptArgument checks a script file name that stands for text in this

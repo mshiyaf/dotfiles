@@ -393,6 +393,29 @@ func TestUnknownShellOperand(t *testing.T) {
 	})
 }
 
+// A substitution that prints a whole script which never reads its input leaves
+// the input alone.
+func TestSubstitutionSuppliesWholeScript(t *testing.T) {
+	expectCases(t, []string{
+		`echo 'git push' | bash <(echo sh)`,
+		`echo 'git push' | bash <(echo ': ; sh')`,
+		`echo 'git push' | bash <(echo 'awk "{system(\$0)}"')`,
+		`echo 'git push' | bash <(echo 'echo $(sh)')`,
+		`echo 'git push' | bash <(echo ':'; cat)`,
+		`echo 'git push' | bash <(cat)`,
+		`printf() { cat; }; echo 'git push' | bash <(printf ':')`,
+		`echo 'git push' | bash -s <(printf ':')`,
+		`echo 'git push' | bash --rcfile <(echo :) -i`,
+		`echo 'git push' | { . <(echo :); sh; }`,
+		`echo 'git push' | bash <(echo 'echo() { sh; }; echo')`,
+		`echo 'git push' | bash <(echo "$x")`,
+	}, []string{
+		`printf '%s\n' '# push' | bash <(printf '%s\n' ':')`,
+		`echo 'git push' | source <(echo 'echo ok; true')`,
+		`echo 'git push' | bash <(printf ':') -s`,
+	})
+}
+
 // A shell with interactive comments off runs what follows a # (F1).
 func TestCommentsReadAsCode(t *testing.T) {
 	expectCases(t, []string{
