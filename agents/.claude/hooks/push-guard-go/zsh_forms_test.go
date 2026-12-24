@@ -294,3 +294,17 @@ func TestDoubleEquals(t *testing.T) {
 		"setopt promptsubst; print -P '$($(echo \\<<true)=\\\n=git push)'",
 	}, nil)
 }
+
+// trap reads a first operand that starts with - but is no option as code.
+func TestTrapDashCode(t *testing.T) {
+	expectCases(t, []string{
+		`trap '- git push' 0`,
+		`trap "- git push" EXIT`,
+		`trap '-x; git push' EXIT`,
+	}, []string{
+		`trap - EXIT`,
+		`trap -p EXIT`,
+		`trap -l`,
+		`trap -- - EXIT`,
+	})
+}

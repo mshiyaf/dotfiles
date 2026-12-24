@@ -53,13 +53,18 @@ func (w *walker) laterCode(c *codeText, d dialect, ctx gitContext) *finding {
 	return nil
 }
 
+// trapOption matches the words that make trap print or reset traps. Any other
+// word, such as '- git push', is code; only the walk for the zsh forms uses
+// this.
+var trapOption = regexp.MustCompile(`^-[lpP]*$`)
+
 // trap reads the code operand of trap, for any signal.
 func (w *walker) trap(args []value, ctx gitContext) *finding {
 	for _, a := range args {
 		if a.known && a.text == "--" {
 			continue
 		}
-		if a.known && strings.HasPrefix(a.text, "-") {
+		if a.known && strings.HasPrefix(a.text, "-") && (w.forms == nil || trapOption.MatchString(a.text)) {
 			return nil // It prints or resets traps.
 		}
 		if a.known && w.strict && !parses(a.text, w.dialect) {
