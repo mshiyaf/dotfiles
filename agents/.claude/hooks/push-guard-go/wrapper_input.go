@@ -133,7 +133,46 @@ func (w *walker) xargs(child []value, invocation wrapperInvocation, redirs []*sy
 	} else {
 		args = append(args, unknownInput())
 	}
-	return w.callWithContext(args, redirs, ctx, depth+1)
+	if f := w.callWithContext(args, redirs, ctx, depth+1); f != nil || !w.inference {
+		return f
+	}
+	return w.xargsLines(child, invocation, redirs, ctx, depth)
+}
+
+// xargsLines reads the command once for each line of the known input texts.
+func (w *walker) xargsLines(child []value, invocation wrapperInvocation, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	seen := map[string]bool{}
+	for in := ctx.input; in != nil; in = in.outer {
+		for _, text := range in.content().texts {
+			if !strings.Contains(strings.TrimSpace(text), "\n") {
+				continue // One line, which the whole input covers.
+			}
+			for line := range strings.SplitSeq(text, "\n") {
+				line = strings.TrimSpace(line)
+				if line == "" || seen[line] || strings.Contains(line, unknownField) {
+					continue
+				}
+				if len(seen) == maxFieldChoices {
+					return nil
+				}
+				seen[line] = true
+				args := slices.Clone(child)
+				if replacement := invocation.replace; replacement == nil || !replacement.known || replacement.text == "" {
+					args = append(args, knownValue(line))
+				} else {
+					for i, a := range args {
+						if a.known {
+							args[i] = knownValue(strings.ReplaceAll(a.text, replacement.text, line))
+						}
+					}
+				}
+				if f := w.callWithContext(args, redirs, ctx, depth+1); f != nil {
+					return f
+				}
+			}
+		}
+	}
+	return nil
 }
 
 func (w *walker) parallel(args []value, invocation wrapperInvocation, ctx gitContext) *finding {

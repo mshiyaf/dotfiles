@@ -43,6 +43,7 @@ func TestPromptAndStartupVariables(t *testing.T) {
 		`PS4='$(git push)' bash -xc :`,
 		`export PS4='$(git push)'; bash -xc :`,
 		`PS4='$(git push)'; set -x; true`,
+		`PS4='$(git [p]ush \)' bash -xc :`,
 		`PS4='$(g=git; $g push)' bash -xc :`,
 		"PS4='$(shopt -s expand_aliases\nalias g=git\ng push)' bash -xc :",
 		"PS4='`git push`' bash -xc :",
@@ -289,6 +290,33 @@ func TestXargsDelimiter(t *testing.T) {
 	}, []string{
 		`echo x | xargs -d '\n' git add`,
 		`echo push | xargs -d '\n' ls`,
+	})
+}
+
+// xargs runs a command for each input line, whatever the lines mean together.
+func TestXargsLines(t *testing.T) {
+	expectCases(t, []string{
+		"printf '%s\\n' 'cat <<E' 'git [p]ush' E | xargs -I{} sh -c {}",
+		"echo 'cat <<E\n git [p]ush\nE' | xargs -I{} sh -c {}",
+		"xargs -I% sh -c % <<'E'\ncat <<X\ngit [p]ush\nX\nE",
+	}, []string{
+		"printf '%s\\n' 'cat <<E' 'git log' E | xargs -I{} sh -c {}",
+		"printf '%s\\n' a b | xargs -I{} git add {}",
+	})
+}
+
+// The words a substitution prints can be the command.
+func TestPrintedCommandWords(t *testing.T) {
+	expectCases(t, []string{
+		"$(cat <<E\ngit push\nE\n)",
+		"$(cat <<E\ngit ${y:-push}\nE\n) origin",
+		"alias q='`cat <<E\ngit ${y:-push} 2>&1\nE`'\nq",
+		"$(cat <<< 'git push')",
+		"$(cat <<< git) push",
+	}, []string{
+		"$(cat <<E\ngit status\nE\n)",
+		"echo $(cat <<E\ngit push\nE\n)",
+		`"$(cat <<< 'git push')"`,
 	})
 }
 

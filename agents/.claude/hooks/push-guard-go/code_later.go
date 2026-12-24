@@ -151,11 +151,14 @@ func (w *walker) promptCode(c *codeText, ctx gitContext) *finding {
 			if !strings.ContainsAny(src, "$`") {
 				continue
 			}
+			unparsed := 0
 			for _, d := range []dialect{bash, zsh} {
 				// A here-document has the same expansions and no others.
 				doc := ": <<" + promptEnd + "\n" + src + "\n" + promptEnd
-				if !parses(doc, d) && mentionsPush(strings.ReplaceAll(src, unknownField, "")) {
-					return &finding{Rule: "code-mentions-push", Detail: "a prompt that mentions a push and does not parse"}
+				if !parses(doc, d) {
+					if unparsed++; unparsed == 2 || mentionsPush(strings.ReplaceAll(src, unknownField, "")) {
+						return &finding{Rule: "parse-error", Detail: "a prompt whose code does not parse"}
+					}
 				}
 				if f := w.inspection.walkSource(doc, d, false, w.depth+1, w.childContext(ctx), nil); f != nil {
 					return f

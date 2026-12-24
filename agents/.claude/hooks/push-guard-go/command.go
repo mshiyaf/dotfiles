@@ -74,7 +74,7 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 			}
 		}
 		if w.inference {
-			if f := w.possibleShell(a, args[i+1:], redirs, ctx); f != nil {
+			if f := first(w.possibleShell(a, args[i+1:], redirs, ctx), w.printedCommand(a, args[i+1:], redirs, ctx, depth)); f != nil {
 				return f
 			}
 		}
@@ -86,6 +86,40 @@ func (w *walker) callWithContext(args []value, redirs []*syntax.Redirect, ctx gi
 				if f := w.inspection.parseAndWalk(next.text, w.dialect, false, w.depth+1, ctx); f != nil {
 					return f
 				}
+			}
+		}
+	}
+	return nil
+}
+
+// printedCommand reads an unquoted substitution in command position as the
+// words it is known to print, such as those of a here-document.
+func (w *walker) printedCommand(a value, rest []value, redirs []*syntax.Redirect, ctx gitContext, depth int) *finding {
+	if a.word == nil || len(a.word.Parts) != 1 || !a.multi {
+		return nil
+	}
+	x, ok := a.word.Parts[0].(*syntax.CmdSubst)
+	if !ok {
+		return nil
+	}
+	for i, text := range w.printedCode(stmtNodes(x.Stmts)) {
+		if i == maxFieldChoices {
+			break
+		}
+		var words []value
+		for _, field := range strings.Fields(text) {
+			v := knownValue(field)
+			if before, _, unknown := strings.Cut(field, unknownField); unknown {
+				v = value{
+					text: strings.ReplaceAll(field, unknownField, ""), prefix: before,
+					suffix: field[strings.LastIndex(field, unknownField)+len(unknownField):], marked: field, multi: true,
+				}
+			}
+			words = append(words, v)
+		}
+		if len(words) > 0 && words[0].known {
+			if f := w.callWithContext(append(words, rest...), redirs, ctx, depth+1); f != nil {
+				return f
 			}
 		}
 	}
