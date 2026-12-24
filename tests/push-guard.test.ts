@@ -1061,44 +1061,28 @@ describe("push-guard.sh", () => {
     }
   });
 
-  // R7: without readlink -f the hook runs as the old wrapper did (Python beside
-  // the invoked script), unless a Go binary is known to be there.
-  test("runs Python alone when the real path cannot be resolved and no binary is beside the hook", () => {
+  // Without its real path the hook cannot tell whether a binary is built, and
+  // Python alone would miss what only the Go reading finds (git send-pack).
+  test("denies when the real path cannot be resolved", () => {
     const fs = require("node:fs");
-    const noReadlink = (name: string, bin?: string) => {
-      const hook = hooksLayout(name, bin === undefined ? {} : { bin });
+    const noReadlink = (hook: string, name: string) => {
       const script = fs.readFileSync(hook, "utf8");
       expect(script).toContain("command -p readlink");
-      fs.writeFileSync(hook, script.replaceAll("command -p readlink", "command -p no-such-readlink"));
-      return hook;
+      const copy = resolve(hook, `../${name}`);
+      fs.writeFileSync(copy, script.replaceAll("command -p readlink", "command -p no-such-readlink"), { mode: 0o755 });
+      return copy;
     };
-    const plain = noReadlink("no-readlink");
-    expect(run("ls", plain)).toBeNull();
-    expect(run("git push", plain)?.permissionDecision).toBe("deny");
-    const helperGone = noReadlink("no-readlink-no-helper");
+    // As stowed (the binary is only in the checkout), with a binary beside the
+    // hook, with nothing built and without a helper.
+    const helperGone = hooksLayout("no-readlink-no-helper");
     fs.rmSync(resolve(helperGone, "../push-guard.py"));
-    expect(run("ls", helperGone)?.permissionDecisionReason).toContain("helper missing");
-    // U3: a fresh checkout has the tracked Go source but no built binary; only
-    // the binary's path decides, so this is Python alone too.
-    const fresh = noReadlink("no-readlink-fresh");
-    fs.mkdirSync(resolve(fresh, "../push-guard-go"));
-    fs.writeFileSync(resolve(fresh, "../push-guard-go/main.go"), "package main\n");
-    expect(run("ls", fresh)).toBeNull();
-    expect(run("git push", fresh)?.permissionDecision).toBe("deny");
-    fs.mkdirSync(resolve(fresh, "../push-guard-go/bin"));
-    expect(run("ls", fresh)).toBeNull();
-    // A Go directory that cannot be searched denies.
-    fs.chmodSync(resolve(fresh, "../push-guard-go"), 0o600);
-    try {
-      expect(run("ls", fresh)?.permissionDecision).toBe("deny");
-    } finally {
-      fs.chmodSync(resolve(fresh, "../push-guard-go"), 0o755);
-    }
-    // Anything at the binary's place beside the invoked script denies.
-    for (const [name, bin] of [["no-readlink-bin", "echo allow"], ["no-readlink-empty-bin", ""]]) {
-      const decision = run("ls", noReadlink(name, bin));
-      expect(decision?.permissionDecision).toBe("deny");
-      expect(decision?.permissionDecisionReason).toContain("could not find the hook's real path");
+    const hooks = [hooksLayout("no-readlink"), hooksLayout("no-readlink-bin", { bin: "echo allow" }), helperGone, stowed("no-readlink-stowed")];
+    for (const hook of hooks) {
+      for (const command of ["ls", "git push", "git send-pack origin"]) {
+        const decision = run(command, noReadlink(hook, "no-readlink.sh"));
+        expect(decision?.permissionDecision).toBe("deny");
+        expect(decision?.permissionDecisionReason).toContain("could not find the hook's real path");
+      }
     }
   });
 

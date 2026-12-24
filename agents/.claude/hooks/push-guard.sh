@@ -15,13 +15,11 @@
 # stopped running the Python guard needs that.
 #
 # Only a binary that does not exist falls back to the Python guard alone,
-# push-guard.py (shlex tokenizer, see its
-# header), failing closed if python3 is missing or the helper crashes. A binary
-# that is there but cannot run (not an executable ELF file, or its exec fails),
-# or a path that cannot be looked up (any error but ENOENT), denies. Without
-# readlink the real path is unknown: Python alone, as the old wrapper, unless
-# push-guard-go/bin/push-guard is beside the invoked script (or cannot be looked
-# up), which denies.
+# push-guard.py (shlex tokenizer, see its header), failing closed if python3 is
+# missing or the helper crashes. A binary that is there but cannot run (not an
+# executable ELF file, or its exec fails), or a path that cannot be looked up (any
+# error but ENOENT), denies. So does a real path that readlink cannot give: the
+# binary may exist, and Python alone reads fewer spellings.
 # The first argument must be exactly ask or deny (none means ask), the others
 # only --dialect bash|zsh|both and --client commandcode; anything else denies,
 # with or without the binary. --client commandcode (Command Code's hook) makes either
@@ -52,7 +50,7 @@ ask | deny) ;;
 esac
 # The other arguments: only --dialect bash|zsh|both and --client commandcode (or
 # either with =), as the binary accepts. Checked here too, so the Python-alone fallback denies what the
-# binary would (a test-only --go-only included).
+# binary would.
 client=()
 i=2
 while [ "$i" -le "$#" ]; do
@@ -135,16 +133,12 @@ run_go() {
 	fail "go reading not runnable"
 }
 
-# readlink comes from the system's default PATH. Without it (or if it fails) the
-# hook runs the Python guard beside the invoked script, unless a Go binary is there: then it is known to exist but cannot be
-# reached through the real path, and that denies. Only the binary's path decides,
+# readlink comes from the system's default PATH. Only the binary's path decides,
 # so a fresh checkout (Go source, nothing built) runs Python alone.
 args=("$@")
-if real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ]; then
-	run_go "${real%/*}"
-else
-	absent "${BASH_SOURCE[0]%/*}/push-guard-go/bin/push-guard" || fail "could not find the hook's real path"
-fi
+real=$(command -p readlink -f -- "${BASH_SOURCE[0]}" 2>/dev/null) && [ -n "$real" ] ||
+	fail "could not find the hook's real path"
+run_go "${real%/*}"
 
 # No binary: the Python guard alone.
 [ -f "$helper" ] || fail "helper missing"
