@@ -8,10 +8,11 @@
 - [x] Close four older gaps both readings allow on main: `git for-each-repo --config=<key> push`, `ssh host 'git push'` (Phase 3b), zsh glob qualifier `ls *(e:'git push':)`, `x="git push"; echo ${(e)x}` (Phase 3c, merged 2026-12-25 at `a78ae61`).
 - [x] Push guard Phase 6 (graduation), merged 2026-12-25 at `eb9be20`: with the Go binary built the Go reading decides alone; `push-guard.py` runs only when the binary is missing.
   Hook p95 39.8 ms -> 6.9 ms; the Python false positives (`git -C $VAR` with VAR set in the text, ValueError on apostrophes and heredocs, the brace word limit for data programs) stop; corpus 126 of 522 main denials now allowed, none pushes in the oracle.
-- [ ] Decide whether an inherited program word should always ask (`$g push`, `"$D/$t" x` where the text does not set them).
-  Main allows these, and Phase 6 keeps that; the Phase 6 fuzz with variables set found 13 of 41,880 settings that push only this way.
-  Asking for every inherited program word would close them at the cost of new asks; size it on the corpus first.
-- [ ] Close the forms that neither the Go reading nor `push-guard.py` covers: programs that start a command later or elsewhere (`git submodule foreach 'git push'`, `git rebase --exec 'git push'`, `git bisect run git push`, `tmux new -d 'git push'`, `at`), and git itself in an inherited variable (`$g push`, where the text does not set `g`).
+- [x] Decided 2026-12-25: an inherited program word (`$g push`, `"$D/$t" x` where the text does not set them) stays allowed, as on main.
+  Each agent Bash call starts a fresh shell, so the agent cannot set the value in one call and use it in the next; always asking would prompt on `$EDITOR file`, `$PYTHON x` and similar.
+  The Phase 6 fuzz with variables set found 13 of 41,880 settings that push only this way.
+- [ ] Close the forms that neither the Go reading nor `push-guard.py` covers: programs that start a command later or elsewhere (`git submodule foreach 'git push'`, `git rebase --exec 'git push'`, `git bisect run git push`, `tmux new -d 'git push'`, `at`).
+  Git itself in an inherited variable (`$g push`) stays allowed by decision (see above).
   Main allowed all of these before Phase 6 too; see "Phase 6 status" in `docs/push-guard-parser.md`.
 - [x] Close the ai-account sign-in edge cases left open at merge (2026-12-11): cancel while waiting for the lock, failed daemon restart after commit, daemon status timeout, stale-lock race, panel switch timeout. Details in `.agents/briefs/done/agents-panel-fixes.md`.
   Follow-up NITs (review 2026-12-11): `switch` ignores Ctrl-C during the 45 s lock wait (ai-account:290); the panel's switching flag has no fallback if the stream ends without the exit marker (service.luau:345); the panel test only scrapes source.

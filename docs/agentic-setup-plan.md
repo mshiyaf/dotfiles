@@ -40,7 +40,7 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 21 | 12-23 | Build cross-CLI session search (`ai-sessions`) | Feature 9 below, the last open item worth taking |
 | 22 | 12-24 | Coordination and workers move to texol: Claude Work workers, Codex Personal read-only reviews, fuzz and oracle gates at `--jobs 6`; the private corpus copied there privately | Keeps your PC free; usage stays per account |
 | 23 | 12-25 | Push guard graduates (Phase 6): with the Go binary built the Go reading decides alone, `push-guard.py` is only the missing-binary fallback, and a failed real-path lookup denies | Hook p95 39.8 to 6.9 ms and the Python false positives stop; the gate and oracle found no push among the dropped denials |
-| 24 | 12-25 | An inherited program word (`$g push`, `"$D/$t" x` where the text does not set them) stays allowed, as on main; deciding to ask for it is a TODO | Asking everywhere would add asks; 13 of 41,880 fuzz settings with variables set push only this way |
+| 24 | 12-25 | An inherited program word (`$g push`, `"$D/$t" x` where the text does not set them) stays allowed, as on main (your decision, 12-25) | Each agent Bash call starts a fresh shell; asking everywhere would prompt on `$EDITOR file` and similar; 13 of 41,880 fuzz settings with variables set push only this way |
 
 ## Current setup
 
