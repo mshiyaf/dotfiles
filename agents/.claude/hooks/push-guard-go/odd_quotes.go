@@ -16,7 +16,14 @@ import (
 // it took for git, and git -C $x with a folder that the text shows.
 
 func (in *inspection) inheritedPush() *finding {
-	if !in.oldDenial || !in.inherited {
+	if !in.inherited {
+		return nil
+	}
+	// Read only now, since few commands get here.
+	for text := range in.sources {
+		in.oldDenial = in.oldDenial || deniedBefore(text)
+	}
+	if !in.oldDenial {
 		return nil
 	}
 	return &finding{Rule: "inherited-program", Detail: "a variable supplies a program or code, in a command with unpaired quotes (in a comment, a here-document or $'...'), an empty argument, or a word that could be a git push"}

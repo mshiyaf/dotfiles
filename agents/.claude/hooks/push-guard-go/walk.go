@@ -117,7 +117,10 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		src += ` "$@"`
 	}
 	if in.inference && !base.elsewhere {
-		in.oldDenial = in.oldDenial || deniedBefore(src)
+		if in.sources == nil {
+			in.sources = map[string]bool{}
+		}
+		in.sources[src] = true
 	}
 	parser := syntax.NewParser(syntax.Variant(d.lang()), syntax.KeepComments(false))
 	file, err := parser.Parse(strings.NewReader(src), "")

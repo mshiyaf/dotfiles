@@ -25,9 +25,10 @@ type inspection struct {
 	forms     bool // the walk that also reads the zsh forms (zsh_forms.go)
 	reads     map[string]aliasRead
 	deadline  time.Time
-	pushText  bool // some text read so far mentions a push
-	oldDenial bool // see odd_quotes.go
-	inherited bool // see odd_quotes.go
+	pushText  bool            // some text read so far mentions a push
+	oldDenial bool            // see odd_quotes.go
+	inherited bool            // see odd_quotes.go
+	sources   map[string]bool // texts for deniedBefore
 }
 
 type aliasRead struct {

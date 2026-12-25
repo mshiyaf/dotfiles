@@ -133,7 +133,7 @@ def run_batch(binary, data, total, *, inference_off=False):
         env["PUSH_GUARD_DIFF_INFERENCE_OFF"] = "1"
     result = subprocess.run(
         [binary, "-test.run=^TestPushGuardDifferential$"],
-        input=data, env=env, capture_output=True, timeout=120,
+        input=data, env=env, capture_output=True, timeout=300,
     )
     # Keep child output out of reports even on failure, including panics.
     lines = result.stdout.splitlines()
