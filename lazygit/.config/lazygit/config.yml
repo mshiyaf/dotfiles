@@ -38,7 +38,7 @@ os:
 customCommands:
   - key: <c-a>
     context: files
-    description: AI commit staged changes (Pi, cheap model)
+    description: AI commit staged changes (Claude Haiku)
     command: ai-commit
     output: terminal
     loadingText: Generating AI commit...

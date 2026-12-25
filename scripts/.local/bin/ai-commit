@@ -1,24 +1,24 @@
 #!/usr/bin/env bash
 #
-# ai-commit - commit staged changes with a cheap model through Pi.
+# ai-commit - commit staged changes with Claude Code on a small model.
 #
 # Finds the git repository at the current directory and any child repositories,
-# collects their status and staged diffs, and asks Pi (OpenCode Go provider) to
-# write Conventional Commit messages and commit each repository with staged
-# changes. It never stages files and never pushes.
+# collects their status and staged diffs, and asks Claude to write
+# Conventional Commit messages and commit each repository with staged changes.
+# It never stages files and never pushes.
 #
 # Usage:
 #   ai-commit
 #
-# Model: AI_COMMIT_MODEL (default opencode-go/deepseek-v4.1-flash).
+# Model: AI_COMMIT_MODEL (default haiku; any `claude --model` value).
 # Used by the `commit` alias and lazygit's Ctrl+A custom command.
 
 set -euo pipefail
 
-model="${AI_COMMIT_MODEL:-opencode-go/deepseek-v4.1-flash}"
+model="${AI_COMMIT_MODEL:-haiku}"
 
-command -v pi >/dev/null 2>&1 || {
-	printf 'ai-commit: pi is not installed (mise use -g npm:@earendil-works/pi-coding-agent)\n' >&2
+command -v claude >/dev/null 2>&1 || {
+	printf 'ai-commit: claude is not installed (https://claude.com/claude-code)\n' >&2
 	exit 1
 }
 
@@ -29,7 +29,7 @@ trap 'rm -rf "$tmp"' EXIT
 # Exit 2: no repository; 3: nothing staged; 4: a git command failed;
 # 5: a staged file looks like a secret (nothing is sent to the model).
 set +e
-python3 - >"$tmp/context.md" <<'PY'
+python3 - "$tmp/rules" >"$tmp/context.md" <<'PY'
 from pathlib import Path
 import fnmatch
 import os
@@ -120,6 +120,15 @@ for repo in ordered:
 if not staged_any:
     fail(3, 'nothing is staged; stage the changes to commit first')
 
+# Permission rules name each repository exactly: a wildcard there would also allow git
+# options such as `-c`, which can run other programs.
+rules = ['Bash(git commit *)', 'Bash(git status *)']
+for repo in ordered:
+    label = label_of(repo)
+    for path in (label, f'"{label}"'):
+        rules += [f'Bash(git -C {path} commit *)', f'Bash(git -C {path} status *)']
+Path(sys.argv[1]).write_text(''.join(rule + '\0' for rule in rules))
+
 for repo in ordered:
     print(f'## Repository: {label_of(repo)}')
     for title, args in [
@@ -139,16 +148,25 @@ status=$?
 set -e
 [ "$status" -eq 0 ] || exit "$status"
 
-pi -p --model "$model" "@$tmp/context.md" "Use the git-commit skill.
-The attached file lists every git repository at or under the current directory with its status and staged diff.
+mapfile -d '' -t rules <"$tmp/rules"
+
+# Runs without the user's settings, hooks, plugins and MCP servers: it starts fast,
+# and only the git commands below are allowed. The pushInsteadOf rule makes any push fail.
+GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=url.ai-commit-never-push:///.pushInsteadOf GIT_CONFIG_VALUE_0= \
+	claude -p --model "$model" --safe-mode --setting-sources "" --strict-mcp-config \
+	--no-session-persistence --permission-mode dontAsk --tools Bash \
+	--allowedTools "${rules[@]}" \
+	-- "The text on stdin lists every git repository at or under the current directory with its status and staged diff.
 
 Create git commits from the currently staged changes.
 Rules:
-- Commit each repository with staged changes separately, using \`git -C <repo> commit ...\` when it is not the current directory.
+- Commit each repository with staged changes separately, using \`git -C \"<repo>\" commit ...\` with the repository path exactly as listed when it is not the current directory.
 - Skip a repository with nothing staged; never stage files yourself. Say what still needs staging.
 - Never push, amend, rebase, reset or change any file.
 - Do not commit secrets, credentials, \`.env\` files, or unrelated generated artifacts; stop and say so instead.
 - Use a concise Conventional Commit subject plus a short body (1-3 bullets or sentences on what changed and why); omit the body only for truly trivial changes.
 - Never add a Co-Authored-By or other attribution trailer, and never use em dashes.
 - Run \`git commit\` with separate subject and body arguments, for example \`git commit -m \"type(scope): subject\" -m \"body\"\`, then run \`git status --short\` for each committed repository.
-- If a commit hook fails, report the failure and what needs fixing."
+- Run one plain git command per tool call; other commands, pipes and command substitution are denied.
+- If a commit hook fails, report the failure and what needs fixing.
+- Finish with one line per commit: its repository and subject." <"$tmp/context.md"

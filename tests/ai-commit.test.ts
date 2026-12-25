@@ -30,10 +30,10 @@ function setup(options: { stub?: boolean } = {}) {
     if (found) fs.symlinkSync(found, path.join(bin, tool));
   }
   if (options.stub !== false) {
-    // Records every argument and copies the @context file, then exits 0.
+    // Records every argument and saves the context from stdin, then exits 0.
     fs.writeFileSync(
-      path.join(bin, "pi"),
-      `#!/bin/bash\nfor a in "$@"; do printf '%s\\n---\\n' "$a" >> "${root}/args"; case "$a" in @*) cp "\${a#@}" "${root}/context";; esac; done\n`,
+      path.join(bin, "claude"),
+      `#!/bin/bash\nfor a in "$@"; do printf '%s\\n---\\n' "$a" >> "${root}/args"; done\ncat > "${root}/context"\n`,
       { mode: 0o755 },
     );
   }
@@ -58,7 +58,7 @@ function run(env: { root: string; bin: string; work: string }, extra: Record<str
 }
 
 describe("ai-commit", () => {
-  test("sends the staged diff to pi on the default cheap model", () => {
+  test("sends the staged diff to Claude on the default small model", () => {
     const env = setup();
     repo(env.work);
     fs.writeFileSync(path.join(env.work, "a.txt"), "hello staged\n");
@@ -67,10 +67,10 @@ describe("ai-commit", () => {
     const result = run(env);
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const args = fs.readFileSync(path.join(env.root, "args"), "utf8").split("\n---\n");
-    expect(args.slice(0, 3)).toEqual(["-p", "--model", "opencode-go/deepseek-v4.1-flash"]);
-    expect(args[3]).toStartWith("@");
-    expect(args[4]).toContain("Use the git-commit skill.");
-    expect(args[4]).toContain("Never push");
+    expect(args.slice(0, 3)).toEqual(["-p", "--model", "haiku"]);
+    expect(args[args.indexOf("--permission-mode") + 1]).toBe("dontAsk");
+    expect(args[args.indexOf("--tools") + 1]).toBe("Bash");
+    expect(args[args.indexOf("--") + 1]).toContain("Never push");
     const context = fs.readFileSync(path.join(env.root, "context"), "utf8");
     expect(context).toContain("## Repository: .");
     expect(context).toContain("+hello staged");
@@ -82,10 +82,10 @@ describe("ai-commit", () => {
     fs.writeFileSync(path.join(env.work, "a.txt"), "x\n");
     git(env.work, "add", "a.txt");
 
-    const result = run(env, { AI_COMMIT_MODEL: "opencode-go/glm-5.3-flash" });
+    const result = run(env, { AI_COMMIT_MODEL: "sonnet" });
     expect(result.exitCode, result.stderr.toString()).toBe(0);
     const args = fs.readFileSync(path.join(env.root, "args"), "utf8").split("\n---\n");
-    expect(args[2]).toBe("opencode-go/glm-5.3-flash");
+    expect(args[2]).toBe("sonnet");
   });
 
   test("includes child repositories with staged changes", () => {
@@ -99,9 +99,12 @@ describe("ai-commit", () => {
     const context = fs.readFileSync(path.join(env.root, "context"), "utf8");
     expect(context).toContain("## Repository: child");
     expect(context).toContain("+child change");
+    const args = fs.readFileSync(path.join(env.root, "args"), "utf8").split("\n---\n");
+    expect(args).toContain("Bash(git -C child commit *)");
+    expect(args.filter((arg) => arg.startsWith("Bash(git -C *"))).toEqual([]);
   });
 
-  test("does not call pi when nothing is staged", () => {
+  test("does not call claude when nothing is staged", () => {
     const env = setup();
     repo(env.work);
     fs.writeFileSync(path.join(env.work, "a.txt"), "unstaged\n");
@@ -112,7 +115,7 @@ describe("ai-commit", () => {
     expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
   });
 
-  test("does not call pi outside a git repository", () => {
+  test("does not call claude outside a git repository", () => {
     const env = setup();
     const result = run(env);
     expect(result.exitCode).toBe(2);
@@ -120,12 +123,12 @@ describe("ai-commit", () => {
     expect(fs.existsSync(path.join(env.root, "args"))).toBe(false);
   });
 
-  test("fails clearly when pi is missing", () => {
+  test("fails clearly when claude is missing", () => {
     const env = setup({ stub: false });
     repo(env.work);
     const result = run(env);
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("pi is not installed");
+    expect(result.stderr.toString()).toContain("claude is not installed");
   });
 
   test("refuses to send a staged secret file to the model", () => {
