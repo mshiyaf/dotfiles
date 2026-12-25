@@ -38,6 +38,9 @@ Inputs: `TODO.md`, the Amp research [Agentic development setup: Herdr, Claude, a
 | 19 | 12-23 | Phase 3 adoption: Command Code is the bulk tier for tests, docs, lint and renames; agy only for large-context reading and UI; Amp orbs are overflow capacity when the machine is busy; Pi on OpenCode Go runs `ai-commit` and bulk evaluation | Each saved time on its live pilot; none replaces Claude or Codex for code that needs review |
 | 20 | 12-23 | `dropterm` stays on the Herdr TUI | It is a single dropdown shell, not an agent space, and the TUI starts faster |
 | 21 | 12-23 | Build cross-CLI session search (`ai-sessions`) | Feature 9 below, the last open item worth taking |
+| 22 | 12-24 | Coordination and workers move to texol: Claude Work workers, Codex Personal read-only reviews, fuzz and oracle gates at `--jobs 6`; the private corpus copied there privately | Keeps your PC free; usage stays per account |
+| 23 | 12-25 | Push guard graduates (Phase 6): with the Go binary built the Go reading decides alone, `push-guard.py` is only the missing-binary fallback, and a failed real-path lookup denies | Hook p95 39.8 to 6.9 ms and the Python false positives stop; the gate and oracle found no push among the dropped denials |
+| 24 | 12-25 | An inherited program word (`$g push`, `"$D/$t" x` where the text does not set them) stays allowed, as on main; deciding to ask for it is a TODO | Asking everywhere would add asks; 13 of 41,880 fuzz settings with variables set push only this way |
 
 ## Current setup
 
@@ -272,3 +275,6 @@ Each phase starts only after the one before works in daily use.
 4. Phase 3: pilots: Command Code bulk tier, agy, Amp orb overflow, Pi; all four verified on live tasks 2026-12-07.
    Adopt only what saves time; keep the rest as fallbacks.
    Decided 2026-12-23 (decision 19): all four adopted for their narrow roles; Pi's automatic recovery after SIGKILL still waits on herdr-core#565.
+5. Phase 4, done 2026-12-25: the shared push guard's Go reading (Phases 3a-3c and 4a-4c of `docs/push-guard-parser.md`) and its graduation (Phase 6, decision 23).
+   Every merge went through a different-model review, one fix round and the coordinator's rerun of the corpus differential; the reviews caught blocking losses the tests missed in Phase 3a (2), 3b (4), 3c (1), 6 (5), the Command Code guard (2) and `ai-sessions` (4).
+   The agentic setup in this plan is complete; open follow-ups are in `TODO.md`.
