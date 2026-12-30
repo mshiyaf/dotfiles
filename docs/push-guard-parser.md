@@ -1032,6 +1032,8 @@ Done: with the Go binary built, the Go reading decides alone.
     Such a value is one word in every shell, so the rule holds for `zsh`, `bash` and `both` alike.
     It still asks when the text also runs an inherited program (see above).
     An inherited VAR still asks: `VAR='. push'` pushes in a shell that splits it.
+    Since 2026-12-30 the value can also be made of other such variables (`W=$R/x`), and the text may have the name of the variable as data: in the arguments of a program or a here-document (`settled.go`).
+    A variable whose values are all full paths then has no unknown reading anywhere in the text, so `$D/check.sh` and `hc run --cwd $M-x` are no inherited programs.
   - The brace limit is 256 words again, as on main.
     A word past it is allowed only as an operand of a program that runs nothing (`rm`, `ls`, `cp`, `mkdir`, `chmod`, ...), also behind `sudo`, `nice`, `timeout` and the like, or of `git add`, `rm`, `mv` and `ls-files` (`limited_data.go`).
 

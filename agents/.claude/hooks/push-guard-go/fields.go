@@ -514,6 +514,14 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 				alts = [][]fieldPart{{{value: knownValue("")}}}
 			}
 		case *syntax.ParamExp:
+			if folders := w.settledFolders(parts, i); folders != nil {
+				// It has no other reading: each is one word in every shell.
+				if len(rows)*len(folders) > maxFieldChoices {
+					return nil, false
+				}
+				rows = joinParts(rows, folders)
+				continue
+			}
 			if alt := literalParameterAlternative(p); alt.known {
 				alts = append(alts, []fieldPart{{value: alt, split: !quoted}})
 			} else if w.inference && parameterOperand(p) != nil {
@@ -603,6 +611,25 @@ func (w *walker) fieldParts(parts []syntax.WordPart, quoted bool) ([][]fieldPart
 		rows = joinParts(rows, alts)
 	}
 	return rows, true
+}
+
+// settledFolders are the values of a settled variable that holds full paths. No
+// path is git's push or an option, so other values keep their unknown reading.
+func (w *walker) settledFolders(parts []syntax.WordPart, i int) [][]fieldPart {
+	values := w.settledValues(parts[i].(*syntax.ParamExp))
+	if i+1 < len(parts) {
+		if lit, ok := parts[i+1].(*syntax.Lit); ok && modifies(parts[i], lit) {
+			return nil
+		}
+	}
+	var alts [][]fieldPart
+	for _, v := range values {
+		if !strings.HasPrefix(v, "/") {
+			return nil
+		}
+		alts = append(alts, []fieldPart{{value: knownValue(v)}})
+	}
+	return alts
 }
 
 // kshGlobAt reports a literal ending in a ksh glob operator that the group

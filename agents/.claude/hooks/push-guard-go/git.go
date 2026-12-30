@@ -202,6 +202,7 @@ func (w *walker) gitOptions(args []value, ctx gitContext, aliasDepth, branches i
 					return gitOptionFields()
 				}
 			}
+			w.inspection.oldDenial = w.inspection.oldDenial || opt.path && folderFromVariable(v)
 			if f := w.optionCode(name, v, ctx); f != nil {
 				return f
 			}

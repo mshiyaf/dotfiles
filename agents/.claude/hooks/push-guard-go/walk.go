@@ -194,6 +194,7 @@ func (in *inspection) walkSource(src string, d dialect, strict bool, depth int, 
 		functions: collectFunctions(file), indirectCalls: indirectCalls,
 		aliasArgsAt: aliasArgsAt, aliasArgs: aliasArgs, positionals: args,
 		file: file, fileText: src, assigned: new(map[string][]syntax.Node),
+		settled: new(map[*syntax.ParamExp][]string),
 	}
 	if in.inference {
 		w.unclear = w.unclearVars()
@@ -246,15 +247,16 @@ type walker struct {
 	stdin         value
 	initEval      *syntax.CallExpr
 	file          *syntax.File
-	fileText      string                    // the text of file
-	printDepth    int                       // see printedByCode
-	unclear       map[string]bool           // see unclearVars
-	readTraps     bool                      // printedTexts also reads traps
-	sawTrap       *bool                     // set when printedTexts skips one
-	assigned      *map[string][]syntax.Node // what each variable is assigned, once needed
-	current       *syntax.Stmt              // the statement being walked
-	forms         *formState                // nil unless this walk reads the zsh forms
-	laterRead     bool                      // laterWords reads every word already
+	fileText      string                         // the text of file
+	printDepth    int                            // see printedByCode
+	unclear       map[string]bool                // see unclearVars
+	readTraps     bool                           // printedTexts also reads traps
+	sawTrap       *bool                          // set when printedTexts skips one
+	assigned      *map[string][]syntax.Node      // what each variable is assigned, once needed
+	current       *syntax.Stmt                   // the statement being walked
+	forms         *formState                     // nil unless this walk reads the zsh forms
+	settled       *map[*syntax.ParamExp][]string // see settledValues, once needed
+	laterRead     bool                           // laterWords reads every word already
 }
 
 func unsupported(n any) *finding {

@@ -414,12 +414,24 @@ link_report() {
   done
 }
 
+# A push guard older than its source asks about commands the source allows.
+push_guard_report() {
+  step "Push guard"
+  local dir=$REPO/agents/.claude/hooks/push-guard-go
+  local bin=$dir/bin/push-guard newer
+  if [ ! -e "$bin" ]; then warn "not built, the slower Python guard runs (make push-guard)"; return; fi
+  newer=$(find "$dir" -path "$dir/bin" -prune -o -type f ! -name '*_test.go' -newer "$bin" -print -quit)
+  if [ -n "$newer" ]; then warn "older than its source, such as ${newer##*/} (make push-guard)"
+  else ok "up to date"; fi
+}
+
 # --- main ------------------------------------------------------------------
 
 check_system
 choose_profile
 if [ "$MODE" = check ]; then
   link_report
+  push_guard_report
   check_deps
   echo
   (( UNLINKED == 0 && MISS_REQ == 0 )) && { ok "all set"; exit 0; }
