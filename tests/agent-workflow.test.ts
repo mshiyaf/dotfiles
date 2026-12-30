@@ -377,9 +377,10 @@ describe("Amp shell tool integration", () => {
       prompts += 1;
       return true;
     };
+    // The Go reading says "could not parse", the Python guard "could not check".
     expect(await check("echo 'unterminated", "Bash", approve)).toMatchObject({
       action: "reject-and-continue",
-      message: expect.stringContaining("could not check this command"),
+      message: expect.stringMatching(/could not (check this command|parse as)/),
     });
     expect(prompts).toBe(0);
   });

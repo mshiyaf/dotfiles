@@ -145,7 +145,8 @@ describe("Pi push guard extension", () => {
 
   test("blocks if the shared parser cannot check the command", async () => {
     linkSharedGuard();
-    expect(await check("echo 'unterminated")).toMatchObject({ block: true, reason: expect.stringContaining("could not check") });
+    // The Go reading says "could not parse", the Python guard "could not check".
+    expect(await check("echo 'unterminated")).toMatchObject({ block: true, reason: expect.stringMatching(/could not (check this command|parse as)/) });
   });
 
   test("blocks a non-string command before running the guard", async () => {
