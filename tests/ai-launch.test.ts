@@ -158,7 +158,7 @@ describe("ai-launch", () => {
   });
 
   test.each([
-    ["claude", "personal"], ["claude", "alt"], ["codex", "personal"],
+    ["claude", "personal"], ["claude", "alt"], ["claude", "sprdh"], ["codex", "personal"],
   ] as const)("%s %s keeps a private login and forwards arguments idempotently", (tool, account) => {
     const { toolHome, profile, defaults, run } = fixture(tool, account);
     expect(run().exitCode).toBe(1);
@@ -920,12 +920,12 @@ fs.lstatSync = ((file, options) => {
   });
 
   test.each([
-    ["claude", "../work"], ["codex", "alt"], ["codex", "default"],
+    ["claude", "../work"], ["codex", "alt"], ["codex", "sprdh"], ["codex", "default"],
   ] as const)("rejects the unapproved account %s %s before creating a folder", (tool, account) => {
     const { home, run } = fixture(tool, account);
     const result = run();
     expect(result.exitCode).toBe(1);
-    expect(result.stderr.toString()).toContain("ai-launch claude <default|personal|work|alt>");
+    expect(result.stderr.toString()).toContain("ai-launch claude <default|personal|work|alt|sprdh>");
     expect(result.stderr.toString()).toContain("ai-launch codex <personal|work>");
     expect(fs.existsSync(path.join(home, ".local"))).toBe(false);
   });

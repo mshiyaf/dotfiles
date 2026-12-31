@@ -681,6 +681,14 @@ describe("ai-sessions resume commands", () => {
       ["env", `CODEX_HOME=${path.join(space.launch, "codex-alt")}`, "codex", "resume", "only-codex"]);
   });
 
+  test("go through ai-launch for the Claude sprdh login", () => {
+    const space = workspace();
+    fs.mkdirSync(path.join(space.launch, "claude-sprdh", "session-env", ids.claude), { recursive: true });
+    expect(search(space, "zebra migration", "--account", "sprdh")[0]).toMatchObject({
+      account: "Sprdh", resume: ["ai-launch", "claude", "sprdh", "--resume", ids.claude],
+    });
+  });
+
   test("keep one row per login when two hold the same id, each with its own match", () => {
     const space = workspace();
     const claude = path.join(space.launch, "claude-work");

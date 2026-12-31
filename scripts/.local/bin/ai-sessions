@@ -40,7 +40,7 @@ const codexInjected = /^\s*(<\/?(environment_context|user_instructions|recommend
 
 function usage(exitCode: number): never {
   const text = `Usage:
-  ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|alt|default>]
+  ai-sessions search <query> [--regex] [--tool <name>] [--account <personal|work|alt|sprdh|default>]
                      [--since <days>] [--limit <n>] [--json]
   ai-sessions open <claude|codex|pi|agy|amp> <session-id> [--account <name>] [--hc]
 
@@ -759,7 +759,7 @@ function resumeCommand({ tool, id, account }: Session): string[] {
   }[tool];
   if (tool !== "claude" && tool !== "codex") return command;
   const login = account.toLowerCase();
-  if (login === "personal" || login === "work" || (tool === "claude" && (login === "alt" || login === "default"))) {
+  if (login === "personal" || login === "work" || (tool === "claude" && ["alt", "sprdh", "default"].includes(login))) {
     return ["ai-launch", tool, login, ...command.slice(1)];
   }
   if (login === "default") return ["env", ...codexInherited.flatMap((name) => ["-u", name]), ...command];

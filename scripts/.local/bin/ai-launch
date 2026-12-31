@@ -8,7 +8,7 @@ import { Readable } from "node:stream";
 
 const tools = {
   claude: {
-    accounts: ["personal", "work", "alt"],
+    accounts: ["personal", "work", "alt", "sprdh"],
     credential: ".credentials.json",
     history: "projects",
     files: ["CLAUDE.md", "settings.json"],
@@ -40,7 +40,7 @@ const selectorEnvKey = /(?:^|_)(?:account|tenant|workspace|profile|org(?:anizati
 const homeEnvKey = /^(?:CODEX_HOME|CODEX_SQLITE_HOME|CLAUDE_CONFIG_DIR)$/i;
 
 function usage(): never {
-  throw new Error("Usage: ai-launch claude <default|personal|work|alt> [args...]\n       ai-launch codex <personal|work> [args...]");
+  throw new Error("Usage: ai-launch claude <default|personal|work|alt|sprdh> [args...]\n       ai-launch codex <personal|work> [args...]");
 }
 
 function shellQuote(value: string): string {

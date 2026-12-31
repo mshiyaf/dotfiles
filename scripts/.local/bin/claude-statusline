@@ -17,6 +17,7 @@ if [ -n "${CLAUDE_CONFIG_DIR:-}" ]; then
     "$launch_root"/claude-personal) account="personal" ;;
     "$launch_root"/claude-work) account="work" ;;
     "$launch_root"/claude-alt) account="alt" ;;
+    "$launch_root"/claude-sprdh) account="sprdh" ;;
   esac
 fi
 if [ -z "$account" ]; then
